@@ -7,7 +7,9 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Jetlag App</string>
+	<string>Jet Lag: Hide &amp; Seek</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Used to show your position on the map and place Radar, Thermometer, and Measuring questions at your current location.</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

@@ -1,0 +1,522 @@
+import 'geo_models.dart';
+import 'lobby_models.dart';
+import 'question_models.dart';
+import 'station_models.dart';
+
+enum PlayerRole {
+  seeker('Seeker'),
+  hider('Hider');
+
+  const PlayerRole(this.label);
+  final String label;
+}
+
+enum DeckCardType {
+  timeBonus('Time Bonus'),
+  powerup('Powerup'),
+  curse('Curse');
+
+  const DeckCardType(this.label);
+  final String label;
+}
+
+class HiderCard {
+  const HiderCard({
+    required this.id,
+    required this.name,
+    required this.type,
+    required this.description,
+    this.bonusMinutes = 0,
+    this.isInHand = true,
+    this.isPlayed = false,
+  });
+
+  final String id;
+  final String name;
+  final DeckCardType type;
+  final String description;
+  final int bonusMinutes;
+  final bool isInHand;
+  final bool isPlayed;
+
+  HiderCard copyWith({
+    bool? isInHand,
+    bool? isPlayed,
+  }) =>
+      HiderCard(
+        id: id,
+        name: name,
+        type: type,
+        description: description,
+        bonusMinutes: bonusMinutes,
+        isInHand: isInHand ?? this.isInHand,
+        isPlayed: isPlayed ?? this.isPlayed,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'type': type.name,
+        'description': description,
+        'bonusMinutes': bonusMinutes,
+        'isInHand': isInHand,
+        'isPlayed': isPlayed,
+      };
+
+  factory HiderCard.fromJson(Map<String, dynamic> json) => HiderCard(
+        id: json['id'] as String,
+        name: json['name'] as String,
+        type: DeckCardType.values.firstWhere(
+          (t) => t.name == json['type'],
+          orElse: () => DeckCardType.powerup,
+        ),
+        description: json['description'] as String? ?? '',
+        bonusMinutes: json['bonusMinutes'] as int? ?? 0,
+        isInHand: json['isInHand'] as bool? ?? true,
+        isPlayed: json['isPlayed'] as bool? ?? false,
+      );
+}
+
+class CountdownTimerState {
+  const CountdownTimerState({
+    required this.totalSeconds,
+    required this.remainingSeconds,
+    required this.isRunning,
+    this.lastStartedAtEpochMs,
+  });
+
+  final int totalSeconds;
+  final int remainingSeconds;
+  final bool isRunning;
+  final int? lastStartedAtEpochMs;
+
+  int effectiveRemainingSeconds([DateTime? now]) {
+    if (!isRunning || lastStartedAtEpochMs == null) return remainingSeconds;
+    final currentMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    final elapsedSeconds = ((currentMs - lastStartedAtEpochMs!) / 1000).floor();
+    return (remainingSeconds - elapsedSeconds).clamp(0, totalSeconds);
+  }
+
+  CountdownTimerState copyWith({
+    int? totalSeconds,
+    int? remainingSeconds,
+    bool? isRunning,
+    int? lastStartedAtEpochMs,
+    bool clearStart = false,
+  }) =>
+      CountdownTimerState(
+        totalSeconds: totalSeconds ?? this.totalSeconds,
+        remainingSeconds: remainingSeconds ?? this.remainingSeconds,
+        isRunning: isRunning ?? this.isRunning,
+        lastStartedAtEpochMs: clearStart
+            ? null
+            : (lastStartedAtEpochMs ?? this.lastStartedAtEpochMs),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'totalSeconds': totalSeconds,
+        'remainingSeconds': remainingSeconds,
+        'isRunning': isRunning,
+        'lastStartedAtEpochMs': lastStartedAtEpochMs,
+      };
+
+  factory CountdownTimerState.fromJson(Map<String, dynamic> json) =>
+      CountdownTimerState(
+        totalSeconds: json['totalSeconds'] as int? ?? 1800,
+        remainingSeconds: json['remainingSeconds'] as int? ?? 1800,
+        isRunning: json['isRunning'] as bool? ?? false,
+        lastStartedAtEpochMs: json['lastStartedAtEpochMs'] as int?,
+      );
+}
+
+class JetLagGame {
+  const JetLagGame({
+    required this.id,
+    required this.name,
+    required this.updatedAt,
+    required this.size,
+    required this.role,
+    required this.gameAreaPoints,
+    required this.questions,
+    required this.hidingTimer,
+    required this.questionTimer,
+    required this.runElapsedSeconds,
+    required this.runTimerRunning,
+    required this.cards,
+    this.runLastStartedAtEpochMs,
+    this.hidingStation,
+    this.stationSourceMode = StationSourceMode.api,
+    this.apiStations = const [],
+    this.customStations = const [],
+    this.showStationsOnMap = true,
+    this.showStationHidingZones = false,
+    this.stationsFetchedAt,
+    this.isSetupComplete = false,
+    this.selectedRegions = const [],
+    this.cachedLandmarks = const {},
+    this.lobby = const GameLobbyState(),
+  });
+
+  final String id;
+  final String name;
+  final DateTime updatedAt;
+  final GameSize size;
+  final PlayerRole role;
+  final List<GeoPoint> gameAreaPoints;
+  final List<TrackedQuestion> questions;
+  final CountdownTimerState hidingTimer;
+  final CountdownTimerState questionTimer;
+  final int runElapsedSeconds;
+  final bool runTimerRunning;
+  final int? runLastStartedAtEpochMs;
+  final List<HiderCard> cards;
+  final GeoPoint? hidingStation;
+  final StationSourceMode stationSourceMode;
+  final List<TrainStation> apiStations;
+  final List<TrainStation> customStations;
+  final bool showStationsOnMap;
+  final bool showStationHidingZones;
+  final DateTime? stationsFetchedAt;
+  final bool isSetupComplete;
+  final List<SelectedRegion> selectedRegions;
+  final Map<String, List<LandmarkPin>> cachedLandmarks;
+  final GameLobbyState lobby;
+
+  List<LandmarkPin> landmarksForCategory(MeasuringCategory category) =>
+      cachedLandmarks[category.name] ?? const [];
+
+  int get totalCachedLandmarkCount => cachedLandmarks.values
+      .fold(0, (sum, list) => sum + list.length);
+
+  factory JetLagGame.createDefault({
+    required String id,
+    String name = 'New Hide & Seek Game',
+    GameSize size = GameSize.medium,
+  }) {
+    final hidingSeconds = size.hidingPeriodMinutes * 60;
+    return JetLagGame(
+      id: id,
+      name: name,
+      updatedAt: DateTime.now(),
+      size: size,
+      role: PlayerRole.seeker,
+      gameAreaPoints: const [],
+      questions: const [],
+      hidingTimer: CountdownTimerState(
+        totalSeconds: hidingSeconds,
+        remainingSeconds: hidingSeconds,
+        isRunning: false,
+      ),
+      questionTimer: const CountdownTimerState(
+        totalSeconds: 300,
+        remainingSeconds: 300,
+        isRunning: false,
+      ),
+      runElapsedSeconds: 0,
+      runTimerRunning: false,
+      cards: const [],
+    );
+  }
+
+  int effectiveRunElapsedSeconds([DateTime? now]) {
+    if (!runTimerRunning || runLastStartedAtEpochMs == null) {
+      return runElapsedSeconds;
+    }
+    final currentMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    final delta = ((currentMs - runLastStartedAtEpochMs!) / 1000).floor();
+    return runElapsedSeconds + (delta < 0 ? 0 : delta);
+  }
+
+  int get totalBonusMinutes => cards
+      .where((c) => c.type == DeckCardType.timeBonus && c.isInHand)
+      .fold(0, (sum, c) => sum + c.bonusMinutes);
+
+  List<TrainStation> get activeStations => switch (stationSourceMode) {
+        StationSourceMode.api => apiStations,
+        StationSourceMode.custom => customStations,
+        StationSourceMode.both => [...apiStations, ...customStations],
+      };
+
+  /// All outer polygon rings that form the active play region.
+  List<List<GeoPoint>> get effectiveRegionPolygons {
+    if (selectedRegions.isNotEmpty) {
+      return selectedRegions
+          .where((r) => r.points.length >= 3)
+          .map((r) => r.points)
+          .toList();
+    }
+    if (gameAreaPoints.length >= 3) {
+      return [gameAreaPoints];
+    }
+    return const [];
+  }
+
+  bool get hasGameArea => effectiveRegionPolygons.isNotEmpty;
+
+  List<GeoPoint> get allRegionBoundaryPoints => [
+        for (final poly in effectiveRegionPolygons) ...poly,
+      ];
+
+  JetLagGame copyWith({
+    String? name,
+    DateTime? updatedAt,
+    GameSize? size,
+    PlayerRole? role,
+    List<GeoPoint>? gameAreaPoints,
+    List<TrackedQuestion>? questions,
+    CountdownTimerState? hidingTimer,
+    CountdownTimerState? questionTimer,
+    int? runElapsedSeconds,
+    bool? runTimerRunning,
+    int? runLastStartedAtEpochMs,
+    bool clearRunStart = false,
+    List<HiderCard>? cards,
+    GeoPoint? hidingStation,
+    bool clearHidingStation = false,
+    StationSourceMode? stationSourceMode,
+    List<TrainStation>? apiStations,
+    List<TrainStation>? customStations,
+    bool? showStationsOnMap,
+    bool? showStationHidingZones,
+    DateTime? stationsFetchedAt,
+    bool clearStationsFetchedAt = false,
+    bool? isSetupComplete,
+    List<SelectedRegion>? selectedRegions,
+    Map<String, List<LandmarkPin>>? cachedLandmarks,
+    GameLobbyState? lobby,
+  }) =>
+      JetLagGame(
+        id: id,
+        name: name ?? this.name,
+        updatedAt: updatedAt ?? this.updatedAt,
+        size: size ?? this.size,
+        role: role ?? this.role,
+        gameAreaPoints: gameAreaPoints ?? this.gameAreaPoints,
+        questions: questions ?? this.questions,
+        hidingTimer: hidingTimer ?? this.hidingTimer,
+        questionTimer: questionTimer ?? this.questionTimer,
+        runElapsedSeconds: runElapsedSeconds ?? this.runElapsedSeconds,
+        runTimerRunning: runTimerRunning ?? this.runTimerRunning,
+        runLastStartedAtEpochMs: clearRunStart
+            ? null
+            : (runLastStartedAtEpochMs ?? this.runLastStartedAtEpochMs),
+        cards: cards ?? this.cards,
+        hidingStation: clearHidingStation
+            ? null
+            : (hidingStation ?? this.hidingStation),
+        stationSourceMode: stationSourceMode ?? this.stationSourceMode,
+        apiStations: apiStations ?? this.apiStations,
+        customStations: customStations ?? this.customStations,
+        showStationsOnMap: showStationsOnMap ?? this.showStationsOnMap,
+        showStationHidingZones:
+            showStationHidingZones ?? this.showStationHidingZones,
+        stationsFetchedAt: clearStationsFetchedAt
+            ? null
+            : (stationsFetchedAt ?? this.stationsFetchedAt),
+        isSetupComplete: isSetupComplete ?? this.isSetupComplete,
+        selectedRegions: selectedRegions ?? this.selectedRegions,
+        cachedLandmarks: cachedLandmarks ?? this.cachedLandmarks,
+        lobby: lobby ?? this.lobby,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'updatedAt': updatedAt.toIso8601String(),
+        'size': size.name,
+        'role': role.name,
+        'gameAreaPoints': gameAreaPoints.map((p) => p.toJson()).toList(),
+        'questions': questions.map((q) => q.toJson()).toList(),
+        'hidingTimer': hidingTimer.toJson(),
+        'questionTimer': questionTimer.toJson(),
+        'runElapsedSeconds': runElapsedSeconds,
+        'runTimerRunning': runTimerRunning,
+        'runLastStartedAtEpochMs': runLastStartedAtEpochMs,
+        'cards': cards.map((c) => c.toJson()).toList(),
+        'hidingStation': hidingStation?.toJson(),
+        'stationSourceMode': stationSourceMode.name,
+        'apiStations': apiStations.map((s) => s.toJson()).toList(),
+        'customStations': customStations.map((s) => s.toJson()).toList(),
+        'showStationsOnMap': showStationsOnMap,
+        'showStationHidingZones': showStationHidingZones,
+        'stationsFetchedAt': stationsFetchedAt?.toIso8601String(),
+        'isSetupComplete': isSetupComplete,
+        'selectedRegions': selectedRegions.map((r) => r.toJson()).toList(),
+        'cachedLandmarks': cachedLandmarks.map(
+          (k, list) => MapEntry(k, list.map((p) => p.toJson()).toList()),
+        ),
+        'lobby': lobby.toJson(),
+      };
+
+  factory JetLagGame.fromJson(Map<String, dynamic> json) {
+    final areaPoints = (json['gameAreaPoints'] as List<dynamic>? ?? const [])
+        .map((e) => GeoPoint.fromJson(e as Map<String, dynamic>))
+        .toList();
+    final regions = (json['selectedRegions'] as List<dynamic>? ?? const [])
+        .map((e) => SelectedRegion.fromJson(e as Map<String, dynamic>))
+        .toList();
+    final rawCachedLandmarks =
+        json['cachedLandmarks'] as Map<String, dynamic>? ?? const {};
+    final parsedLandmarks = <String, List<LandmarkPin>>{
+      for (final entry in rawCachedLandmarks.entries)
+        if (entry.value is List<dynamic>)
+          entry.key: (entry.value as List<dynamic>)
+              .map((e) => LandmarkPin.fromJson(e as Map<String, dynamic>))
+              .toList(),
+    };
+    return JetLagGame(
+      id: json['id'] as String,
+      name: json['name'] as String,
+      updatedAt: DateTime.parse(json['updatedAt'] as String),
+      size: GameSize.values.firstWhere(
+        (s) => s.name == json['size'],
+        orElse: () => GameSize.medium,
+      ),
+      role: PlayerRole.values.firstWhere(
+        (r) => r.name == json['role'],
+        orElse: () => PlayerRole.seeker,
+      ),
+      gameAreaPoints: areaPoints,
+      questions: (json['questions'] as List<dynamic>? ?? const [])
+          .map((e) => TrackedQuestion.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      hidingTimer: json['hidingTimer'] != null
+          ? CountdownTimerState.fromJson(
+              json['hidingTimer'] as Map<String, dynamic>,
+            )
+          : const CountdownTimerState(
+              totalSeconds: 3600,
+              remainingSeconds: 3600,
+              isRunning: false,
+            ),
+      questionTimer: json['questionTimer'] != null
+          ? CountdownTimerState.fromJson(
+              json['questionTimer'] as Map<String, dynamic>,
+            )
+          : const CountdownTimerState(
+              totalSeconds: 300,
+              remainingSeconds: 300,
+              isRunning: false,
+            ),
+      runElapsedSeconds: json['runElapsedSeconds'] as int? ?? 0,
+      runTimerRunning: json['runTimerRunning'] as bool? ?? false,
+      runLastStartedAtEpochMs: json['runLastStartedAtEpochMs'] as int?,
+      cards: (json['cards'] as List<dynamic>? ?? const [])
+          .map((e) => HiderCard.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      hidingStation: json['hidingStation'] != null
+          ? GeoPoint.fromJson(json['hidingStation'] as Map<String, dynamic>)
+          : null,
+      stationSourceMode: StationSourceMode.values.firstWhere(
+        (m) => m.name == json['stationSourceMode'],
+        orElse: () => StationSourceMode.api,
+      ),
+      apiStations: (json['apiStations'] as List<dynamic>? ?? const [])
+          .map((e) => TrainStation.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      customStations: (json['customStations'] as List<dynamic>? ?? const [])
+          .map((e) => TrainStation.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      showStationsOnMap: json['showStationsOnMap'] as bool? ?? true,
+      showStationHidingZones: json['showStationHidingZones'] as bool? ?? false,
+      stationsFetchedAt: json['stationsFetchedAt'] != null
+          ? DateTime.tryParse(json['stationsFetchedAt'] as String)
+          : null,
+      isSetupComplete: json['isSetupComplete'] as bool? ??
+          (areaPoints.length >= 3 || regions.isNotEmpty),
+      selectedRegions: regions,
+      cachedLandmarks: parsedLandmarks,
+      lobby: json['lobby'] != null
+          ? GameLobbyState.fromJson(json['lobby'] as Map<String, dynamic>)
+          : const GameLobbyState(),
+    );
+  }
+}
+
+/// Catalog of standard cards inspired by Jet Lag: Hide & Seek / lifack.ch.
+class CardCatalog {
+  static const List<HiderCard> templates = [
+    HiderCard(
+      id: 'bonus_2',
+      name: '+2 Min Time Bonus',
+      type: DeckCardType.timeBonus,
+      description: 'Adds 2 minutes (Small) / 3 min (Med) / 5 min (Large) to your final hiding time.',
+      bonusMinutes: 2,
+    ),
+    HiderCard(
+      id: 'bonus_4',
+      name: '+4 Min Time Bonus',
+      type: DeckCardType.timeBonus,
+      description: 'Adds 4 minutes to your final hiding time if kept in hand when caught.',
+      bonusMinutes: 4,
+    ),
+    HiderCard(
+      id: 'bonus_8',
+      name: '+8 Min Time Bonus',
+      type: DeckCardType.timeBonus,
+      description: 'Adds 8 minutes to your final hiding time if kept in hand when caught.',
+      bonusMinutes: 8,
+    ),
+    HiderCard(
+      id: 'bonus_12',
+      name: '+12 Min Time Bonus',
+      type: DeckCardType.timeBonus,
+      description: 'Adds 12 minutes to your final hiding time if kept in hand when caught.',
+      bonusMinutes: 12,
+    ),
+    HiderCard(
+      id: 'veto',
+      name: 'Veto Question',
+      type: DeckCardType.powerup,
+      description: 'Cancel the current question without answering. Seekers do not get a refund.',
+    ),
+    HiderCard(
+      id: 'randomize',
+      name: 'Randomize Question',
+      type: DeckCardType.powerup,
+      description: 'Force the seekers to ask a randomly chosen question from the same category.',
+    ),
+    HiderCard(
+      id: 'duplicate',
+      name: 'Duplicate Card',
+      type: DeckCardType.powerup,
+      description: 'Duplicate another card currently in your hand.',
+    ),
+    HiderCard(
+      id: 'move',
+      name: 'Move',
+      type: DeckCardType.powerup,
+      description: 'Establish a new hiding zone within a fresh travel window.',
+    ),
+    HiderCard(
+      id: 'curse_ransom',
+      name: 'Curse of the Ransom Note',
+      type: DeckCardType.curse,
+      description: 'Seekers must spell out their next question using letters cut or photographed from public signs.',
+    ),
+    HiderCard(
+      id: 'curse_chalice',
+      name: 'Curse of the Overflowing Chalice',
+      type: DeckCardType.curse,
+      description: 'Measuring/selected questions draw extra cards until the curse is cleared.',
+    ),
+    HiderCard(
+      id: 'curse_gambler',
+      name: "Curse of the Gambler's Feet",
+      type: DeckCardType.curse,
+      description: 'Seekers must roll a die before taking steps or boarding transit.',
+    ),
+    HiderCard(
+      id: 'curse_bird',
+      name: 'Curse of the Bird Guide',
+      type: DeckCardType.curse,
+      description: 'Seekers must film and identify a bird before asking their next question.',
+    ),
+    HiderCard(
+      id: 'curse_hangman',
+      name: 'Curse of the Hidden Hangman',
+      type: DeckCardType.curse,
+      description: 'Seekers must win a game of Hangman before asking another question.',
+    ),
+  ];
+}
