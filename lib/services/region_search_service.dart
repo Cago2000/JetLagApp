@@ -48,6 +48,10 @@ class RegionSearchService {
 
   static final Uri _nominatimSearchUri =
       Uri.parse('https://nominatim.openstreetmap.org/search');
+  static const List<String> _overpassEndpoints = [
+    'https://overpass-api.de/api/interpreter',
+    'https://maps.vk.com/osm/tools/overpass/api/interpreter',
+  ];
 
   Future<RegionSearchResult> searchPlaces(String query) async {
     final trimmed = query.trim();
@@ -244,5 +248,197 @@ class RegionSearchService {
       maxLng = math.max(maxLng, p.longitude);
     }
     return (maxLat - minLat) * (maxLng - minLng);
+  }
+
+  /// Fetches city districts (Stadtteile / suburbs / quarters) inside [regionPolygons]
+  /// from the Overpass API. Returns an empty list if none are found or on error.
+  Future<List<DistrictBoundary>> fetchDistrictsInRegions(
+    List<List<GeoPoint>> regionPolygons,
+  ) async {
+    final validPolys =
+        regionPolygons.where((p) => p.length >= 3).toList();
+    if (validPolys.isEmpty) return const [];
+
+    final allPts = [for (final poly in validPolys) ...poly];
+    final bbox = MapGeometryEngine.boundingBox(allPts);
+    if (bbox == null) return const [];
+
+    final query = '[out:json][timeout:18];('
+        'relation["boundary"="administrative"]["admin_level"~"^(9|10)\$"]["name"](${bbox.minLat},${bbox.minLng},${bbox.maxLat},${bbox.maxLng});'
+        'relation["place"~"^(suburb|quarter|city_district|borough)\$"]["name"](${bbox.minLat},${bbox.minLng},${bbox.maxLat},${bbox.maxLng});'
+        ');out geom;';
+
+    for (final endpoint in _overpassEndpoints) {
+      try {
+        final response = await _client
+            .post(
+              Uri.parse(endpoint),
+              headers: const {
+                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                'User-Agent': 'JetLagHideAndSeekTracker/1.0',
+              },
+              body: {'data': query},
+            )
+            .timeout(const Duration(seconds: 20));
+        if (response.statusCode != 200) continue;
+
+        final text = utf8.decode(response.bodyBytes, allowMalformed: true);
+        if (!text.trimLeft().startsWith('{')) continue;
+
+        final decoded = jsonDecode(text);
+        if (decoded is! Map<String, dynamic>) continue;
+        if (decoded['remark'] is String &&
+            (decoded['remark'] as String).toLowerCase().contains('error')) {
+          continue;
+        }
+        return parseOverpassDistricts(decoded, validPolys);
+      } catch (_) {
+        // Try fallback Overpass mirror
+      }
+    }
+    return const [];
+  }
+
+  /// Parses Overpass JSON `elements` into [DistrictBoundary] polygons inside [regionPolygons].
+  static List<DistrictBoundary> parseOverpassDistricts(
+    Map<String, dynamic> json,
+    List<List<GeoPoint>> regionPolygons,
+  ) {
+    final elements = json['elements'];
+    if (elements is! List) return const [];
+
+    final level10 = <DistrictBoundary>[];
+    final fallback = <DistrictBoundary>[];
+    final seenLevel10 = <String>{};
+    final seenFallback = <String>{};
+
+    for (final el in elements) {
+      if (el is! Map<String, dynamic>) continue;
+      final tags = el['tags'];
+      if (tags is! Map<String, dynamic>) continue;
+      final name = (tags['name'] as String?)?.trim() ?? '';
+      if (name.isEmpty) continue;
+
+      List<GeoPoint>? ring;
+      if (el['type'] == 'relation' && el['members'] is List) {
+        ring = _assembleOuterRing(el['members'] as List<dynamic>);
+      } else if (el['geometry'] is List) {
+        ring = _parseOverpassWayGeometry(el['geometry'] as List<dynamic>);
+      }
+      if (ring == null || ring.length < 3) continue;
+
+      final centroid = ringCentroid(ring);
+      final inside = regionPolygons.any(
+        (poly) => MapGeometryEngine.isPointInRing(centroid, poly),
+      );
+      if (!inside) continue;
+
+      final simplified = MapGeometryEngine.simplifyRing(ring, maxPoints: 80);
+      if (simplified.length < 3) continue;
+
+      final id = '${el['type'] ?? 'rel'}_${el['id'] ?? name}';
+      final district = DistrictBoundary(
+        id: id,
+        name: name,
+        points: simplified,
+      );
+      final key = name.toLowerCase();
+      final adminLevel = tags['admin_level']?.toString();
+      if (adminLevel == '10') {
+        if (seenLevel10.add(key)) {
+          level10.add(district);
+        }
+      } else {
+        if (seenFallback.add(key)) {
+          fallback.add(district);
+        }
+      }
+    }
+
+    final districts = level10.isNotEmpty ? level10 : fallback;
+    districts.sort((a, b) => a.name.compareTo(b.name));
+    return districts;
+  }
+
+  static List<GeoPoint>? _parseOverpassWayGeometry(List<dynamic> geometry) {
+    final pts = <GeoPoint>[];
+    for (final node in geometry) {
+      if (node is! Map<String, dynamic>) continue;
+      final lat = (node['lat'] as num?)?.toDouble();
+      final lon = (node['lon'] as num?)?.toDouble();
+      if (lat != null && lon != null) {
+        pts.add(GeoPoint(lat, lon));
+      }
+    }
+    if (pts.length >= 2 && pts.first == pts.last) {
+      pts.removeLast();
+    }
+    return pts.length >= 3 ? pts : null;
+  }
+
+  static List<GeoPoint>? _assembleOuterRing(List<dynamic> members) {
+    final segments = <List<GeoPoint>>[];
+    for (final m in members) {
+      if (m is! Map<String, dynamic>) continue;
+      final role = (m['role'] as String?) ?? '';
+      if (role.isNotEmpty && role != 'outer') continue;
+      final geom = m['geometry'];
+      if (geom is! List || geom.isEmpty) continue;
+      final seg = <GeoPoint>[];
+      for (final node in geom) {
+        if (node is! Map<String, dynamic>) continue;
+        final lat = (node['lat'] as num?)?.toDouble();
+        final lon = (node['lon'] as num?)?.toDouble();
+        if (lat != null && lon != null) {
+          seg.add(GeoPoint(lat, lon));
+        }
+      }
+      if (seg.length >= 2) {
+        segments.add(seg);
+      }
+    }
+    if (segments.isEmpty) return null;
+
+    final ring = List<GeoPoint>.from(segments.removeAt(0));
+    while (segments.isNotEmpty) {
+      final tail = ring.last;
+      var matchedIndex = -1;
+      var reverse = false;
+      for (var i = 0; i < segments.length; i++) {
+        final seg = segments[i];
+        if (_closePoints(tail, seg.first)) {
+          matchedIndex = i;
+          reverse = false;
+          break;
+        }
+        if (_closePoints(tail, seg.last)) {
+          matchedIndex = i;
+          reverse = true;
+          break;
+        }
+      }
+      if (matchedIndex == -1) break;
+      final next = segments.removeAt(matchedIndex);
+      final ordered = reverse ? next.reversed.toList() : next;
+      ring.addAll(ordered.skip(1));
+    }
+    if (ring.length >= 2 && _closePoints(ring.first, ring.last)) {
+      ring.removeLast();
+    }
+    return ring.length >= 3 ? ring : null;
+  }
+
+  static bool _closePoints(GeoPoint a, GeoPoint b) =>
+      (a.latitude - b.latitude).abs() < 1e-4 &&
+      (a.longitude - b.longitude).abs() < 1e-4;
+
+  static GeoPoint ringCentroid(List<GeoPoint> ring) {
+    var sumLat = 0.0;
+    var sumLng = 0.0;
+    for (final p in ring) {
+      sumLat += p.latitude;
+      sumLng += p.longitude;
+    }
+    return GeoPoint(sumLat / ring.length, sumLng / ring.length);
   }
 }

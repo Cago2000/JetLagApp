@@ -65,11 +65,15 @@ class LobbyPanel extends StatefulWidget {
     required this.controller,
     this.showPickOnMap = false,
     this.onPickedMapTool,
+    this.showEnableSwitch = true,
+    this.showHostJoinToggle = true,
   });
 
   final GameController controller;
   final bool showPickOnMap;
   final VoidCallback? onPickedMapTool;
+  final bool showEnableSwitch;
+  final bool showHostJoinToggle;
 
   @override
   State<LobbyPanel> createState() => _LobbyPanelState();
@@ -185,44 +189,47 @@ class _LobbyPanelState extends State<LobbyPanel> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SwitchListTile.adaptive(
-              contentPadding: EdgeInsets.zero,
-              title: const Text(
-                'Multiplayer Lobby & 2-Group GPS',
-                style: TextStyle(fontWeight: FontWeight.w700),
+            if (widget.showEnableSwitch)
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Multiplayer Lobby & 2-Group GPS',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                subtitle: const Text(
+                  'Host a room or join a host to pull setup, pick Seekers/Hiders, and share team GPS.',
+                ),
+                value: lobby.enabled,
+                onChanged: (val) => controller.updateLobbyConfig(
+                  enabled: val,
+                  isHost: val ? !_joinModeSelected : lobby.isHost,
+                ),
               ),
-              subtitle: const Text(
-                'Host a room or join a host to pull setup, pick Seekers/Hiders, and share team GPS.',
-              ),
-              value: lobby.enabled,
-              onChanged: (val) => controller.updateLobbyConfig(
-                enabled: val,
-                isHost: val ? !_joinModeSelected : lobby.isHost,
-              ),
-            ),
             if (lobby.enabled) ...[
-              const Divider(),
-              SegmentedButton<bool>(
-                segments: const [
-                  ButtonSegment(
-                    value: true,
-                    icon: Icon(Icons.dns_outlined),
-                    label: Text('Host Lobby'),
-                  ),
-                  ButtonSegment(
-                    value: false,
-                    icon: Icon(Icons.login),
-                    label: Text('Join Lobby'),
-                  ),
-                ],
-                selected: {isHostMode},
-                onSelectionChanged: (sel) {
-                  final nextHost = sel.first;
-                  setState(() => _joinModeSelected = !nextHost);
-                  controller.updateLobbyConfig(isHost: nextHost);
-                },
-              ),
-              const SizedBox(height: 10),
+              if (widget.showEnableSwitch) const Divider(),
+              if (widget.showHostJoinToggle) ...[
+                SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(
+                      value: true,
+                      icon: Icon(Icons.dns_outlined),
+                      label: Text('Host Lobby'),
+                    ),
+                    ButtonSegment(
+                      value: false,
+                      icon: Icon(Icons.login),
+                      label: Text('Join Lobby'),
+                    ),
+                  ],
+                  selected: {isHostMode},
+                  onSelectionChanged: (sel) {
+                    final nextHost = sel.first;
+                    setState(() => _joinModeSelected = !nextHost);
+                    controller.updateLobbyConfig(isHost: nextHost);
+                  },
+                ),
+                const SizedBox(height: 10),
+              ],
               if (isHostMode) ...[
                 Text(
                   'Configure region/stations/landmarks on this host device, then host & publish the room code for other devices.',

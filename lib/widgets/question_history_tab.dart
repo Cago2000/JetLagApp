@@ -250,6 +250,10 @@ class _QuestionCard extends StatelessWidget {
                 Icons.straighten,
                 m.isCloser ? Colors.teal : Colors.deepPurple,
               ),
+            MatchingQuestion m => (
+                Icons.compare_arrows,
+                m.isSame ? Colors.teal : Colors.deepPurple,
+              ),
           };
 
     final timeStr =

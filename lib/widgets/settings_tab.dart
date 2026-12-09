@@ -5,9 +5,14 @@ import '../state/game_controller.dart';
 
 /// User-facing visual settings tab.
 class SettingsTab extends StatelessWidget {
-  const SettingsTab({super.key, required this.controller});
+  const SettingsTab({
+    super.key,
+    required this.controller,
+    this.onReturnToHome,
+  });
 
   final GameController controller;
+  final VoidCallback? onReturnToHome;
 
   @override
   Widget build(BuildContext context) {
@@ -38,6 +43,58 @@ class SettingsTab extends StatelessWidget {
                     ),
                     const SizedBox(height: 6),
                     MapVisualSettingsSection(controller: controller),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Session & Mode',
+                      style: Theme.of(context)
+                          .textTheme
+                          .titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Your game and lobby settings remain saved.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final confirmed = await showDialog<bool>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('Return to Home Screen?'),
+                            content: const Text(
+                              'Your current game and lobby settings will remain saved.',
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.of(ctx).pop(false),
+                                child: const Text('Cancel'),
+                              ),
+                              FilledButton(
+                                onPressed: () => Navigator.of(ctx).pop(true),
+                                child: const Text('Return'),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (confirmed == true) {
+                          (onReturnToHome ?? controller.reopenSetup)();
+                        }
+                      },
+                      icon: const Icon(Icons.home_outlined),
+                      label: const Text('Return to Home Screen'),
+                    ),
                   ],
                 ),
               ),

@@ -1,3 +1,4 @@
+import '../geometry/map_geometry_engine.dart';
 import 'geo_models.dart';
 
 /// Live or simulated GPS fix for either the Seekers or Hiders group.
@@ -184,6 +185,86 @@ class AutoAnswerEngine {
       isCloser: hiderMin < seekerMin,
       seekerMinMeters: seekerMin,
       hiderMinMeters: hiderMin,
+    );
+  }
+
+  /// Evaluates Matching (Landmarks): true (Same) if Hider's nearest landmark
+  /// is the same landmark as Seeker's nearest landmark.
+  static ({
+    bool isSame,
+    int seekerNearestIndex,
+    int hiderNearestIndex,
+    double seekerMinMeters,
+    double hiderMinMeters,
+  })? evaluateMatchingLandmark({
+    required GeoPoint seekerPosition,
+    required GeoPoint hiderPosition,
+    required List<GeoPoint> landmarks,
+  }) {
+    if (landmarks.isEmpty) return null;
+    var seekerIdx = 0;
+    var hiderIdx = 0;
+    var seekerMin = double.infinity;
+    var hiderMin = double.infinity;
+    for (var i = 0; i < landmarks.length; i++) {
+      final sd = GeoMath.haversineMeters(seekerPosition, landmarks[i]);
+      final hd = GeoMath.haversineMeters(hiderPosition, landmarks[i]);
+      if (sd < seekerMin) {
+        seekerMin = sd;
+        seekerIdx = i;
+      }
+      if (hd < hiderMin) {
+        hiderMin = hd;
+        hiderIdx = i;
+      }
+    }
+    if (!seekerMin.isFinite || !hiderMin.isFinite) return null;
+    return (
+      isSame: seekerIdx == hiderIdx,
+      seekerNearestIndex: seekerIdx,
+      hiderNearestIndex: hiderIdx,
+      seekerMinMeters: seekerMin,
+      hiderMinMeters: hiderMin,
+    );
+  }
+
+  /// Evaluates Matching (District): true (Same) if Hider lies inside the same
+  /// [DistrictBoundary] as Seeker.
+  static ({
+    bool isSame,
+    DistrictBoundary seekerDistrict,
+    DistrictBoundary? hiderDistrict,
+  })? evaluateMatchingDistrict({
+    required GeoPoint seekerPosition,
+    required GeoPoint hiderPosition,
+    required List<DistrictBoundary> districts,
+    DistrictBoundary? overrideSeekerDistrict,
+  }) {
+    DistrictBoundary? findFor(GeoPoint p) {
+      for (final d in districts) {
+        if (d.points.length >= 3 &&
+            MapGeometryEngine.isPointInRing(p, d.points)) {
+          return d;
+        }
+      }
+      return null;
+    }
+
+    final seekerDistrict = overrideSeekerDistrict ?? findFor(seekerPosition);
+    if (seekerDistrict == null) return null;
+    final hiderDistrict = findFor(hiderPosition);
+    final isSame = hiderDistrict != null
+        ? (hiderDistrict.id == seekerDistrict.id ||
+            hiderDistrict.name.toLowerCase() ==
+                seekerDistrict.name.toLowerCase())
+        : MapGeometryEngine.isPointInRing(
+            hiderPosition,
+            seekerDistrict.points,
+          );
+    return (
+      isSame: isSame,
+      seekerDistrict: seekerDistrict,
+      hiderDistrict: hiderDistrict,
     );
   }
 }

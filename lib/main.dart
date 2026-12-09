@@ -4,12 +4,12 @@ import 'models/game_models.dart';
 import 'state/game_controller.dart';
 import 'widgets/debug_menu_sheet.dart';
 import 'widgets/game_manager_sheet.dart';
-import 'widgets/game_setup_screen.dart';
 import 'widgets/hider_question_dialog.dart';
 import 'widgets/lobby_sheet.dart';
 import 'widgets/map_tracker_tab.dart';
 import 'widgets/question_history_tab.dart';
 import 'widgets/settings_tab.dart';
+import 'widgets/start_flow_screen.dart';
 import 'widgets/timers_and_cards_tab.dart';
 
 void main() {
@@ -33,12 +33,15 @@ class JetLagApp extends StatefulWidget {
 
 class _JetLagAppState extends State<JetLagApp> {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  final GlobalKey<ScaffoldMessengerState> _scaffoldMessengerKey =
+      GlobalKey<ScaffoldMessengerState>();
   final Set<String> _promptedPendingQuestionIds = <String>{};
   bool _showingHiderPopup = false;
 
   late final GameController _controller;
   late final bool _ownsController;
   int _tabIndex = 0;
+  bool _reopenedSetupFromMap = false;
 
   @override
   void initState() {
@@ -61,8 +64,28 @@ class _JetLagAppState extends State<JetLagApp> {
   void _maybeShowIncomingHiderPopup() {
     if (!mounted ||
         !_controller.isInitialized ||
-        !_controller.activeGame.isSetupComplete ||
-        _controller.activeGame.role != PlayerRole.hider ||
+        !_controller.activeGame.isSetupComplete) {
+      return;
+    }
+    if (_controller.activeGame.role == PlayerRole.seeker) {
+      final arrived = _controller.pendingSeekerAnswerAlerts.firstOrNull;
+      if (arrived != null) {
+        _controller.dismissSeekerAnswerAlert(arrived.id);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _scaffoldMessengerKey.currentState?.showSnackBar(
+            SnackBar(
+              content: Text(
+                'Answer arrived: ${arrived.title} — ${arrived.answerLabel}',
+              ),
+            ),
+          );
+          _maybeShowIncomingHiderPopup();
+        });
+      }
+      return;
+    }
+    if (_controller.activeGame.role != PlayerRole.hider ||
         _showingHiderPopup) {
       return;
     }
@@ -130,6 +153,7 @@ class _JetLagAppState extends State<JetLagApp> {
   Widget build(BuildContext context) {
     return MaterialApp(
       navigatorKey: _navigatorKey,
+      scaffoldMessengerKey: _scaffoldMessengerKey,
       title: 'Jet Lag: Hide & Seek',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
@@ -157,11 +181,15 @@ class _JetLagAppState extends State<JetLagApp> {
 
           final game = _controller.activeGame;
           if (!game.isSetupComplete) {
-            return GameSetupScreen(
+            return StartFlowScreen(
               controller: _controller,
               mapBuilder: widget.mapBuilder,
+              initialStep: _reopenedSetupFromMap
+                  ? StartFlowStep.gameSetup
+                  : StartFlowStep.modeSelect,
             );
           }
+          _reopenedSetupFromMap = false;
 
           final activeQuestions =
               game.questions.where((q) => q.isActive).length;
@@ -209,7 +237,10 @@ class _JetLagAppState extends State<JetLagApp> {
                 ),
                 IconButton(
                   tooltip: 'Game Setup (Region & Stations)',
-                  onPressed: _controller.reopenSetup,
+                  onPressed: () {
+                    setState(() => _reopenedSetupFromMap = true);
+                    _controller.reopenSetup();
+                  },
                   icon: const Icon(Icons.tune),
                 ),
                 IconButton(
@@ -229,7 +260,16 @@ class _JetLagAppState extends State<JetLagApp> {
                 ),
                 QuestionHistoryTab(controller: _controller),
                 TimersAndCardsTab(controller: _controller),
-                SettingsTab(controller: _controller),
+                SettingsTab(
+                  controller: _controller,
+                  onReturnToHome: () {
+                    setState(() {
+                      _reopenedSetupFromMap = false;
+                      _tabIndex = 0;
+                    });
+                    _controller.reopenSetup();
+                  },
+                ),
               ],
             ),
             bottomNavigationBar: NavigationBar(

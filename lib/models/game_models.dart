@@ -165,6 +165,7 @@ class JetLagGame {
     this.stationsFetchedAt,
     this.isSetupComplete = false,
     this.selectedRegions = const [],
+    this.districts = const [],
     this.cachedLandmarks = const {},
     this.lobby = const GameLobbyState(),
   });
@@ -191,6 +192,7 @@ class JetLagGame {
   final DateTime? stationsFetchedAt;
   final bool isSetupComplete;
   final List<SelectedRegion> selectedRegions;
+  final List<DistrictBoundary> districts;
   final Map<String, List<LandmarkPin>> cachedLandmarks;
   final GameLobbyState lobby;
 
@@ -298,6 +300,7 @@ class JetLagGame {
     bool clearStationsFetchedAt = false,
     bool? isSetupComplete,
     List<SelectedRegion>? selectedRegions,
+    List<DistrictBoundary>? districts,
     Map<String, List<LandmarkPin>>? cachedLandmarks,
     GameLobbyState? lobby,
   }) =>
@@ -331,6 +334,7 @@ class JetLagGame {
             : (stationsFetchedAt ?? this.stationsFetchedAt),
         isSetupComplete: isSetupComplete ?? this.isSetupComplete,
         selectedRegions: selectedRegions ?? this.selectedRegions,
+        districts: districts ?? this.districts,
         cachedLandmarks: cachedLandmarks ?? this.cachedLandmarks,
         lobby: lobby ?? this.lobby,
       );
@@ -358,6 +362,7 @@ class JetLagGame {
         'stationsFetchedAt': stationsFetchedAt?.toIso8601String(),
         'isSetupComplete': isSetupComplete,
         'selectedRegions': selectedRegions.map((r) => r.toJson()).toList(),
+        'districts': districts.map((d) => d.toJson()).toList(),
         'cachedLandmarks': cachedLandmarks.map(
           (k, list) => MapEntry(k, list.map((p) => p.toJson()).toList()),
         ),
@@ -441,6 +446,9 @@ class JetLagGame {
       isSetupComplete: json['isSetupComplete'] as bool? ??
           (areaPoints.length >= 3 || regions.isNotEmpty),
       selectedRegions: regions,
+      districts: (json['districts'] as List<dynamic>? ?? const [])
+          .map((e) => DistrictBoundary.fromJson(e as Map<String, dynamic>))
+          .toList(),
       cachedLandmarks: parsedLandmarks,
       lobby: json['lobby'] != null
           ? GameLobbyState.fromJson(json['lobby'] as Map<String, dynamic>)
