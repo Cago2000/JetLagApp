@@ -1,121 +1,235 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'models/game_models.dart';
+import 'state/game_controller.dart';
+import 'widgets/debug_menu_sheet.dart';
+import 'widgets/game_manager_sheet.dart';
+import 'widgets/game_setup_screen.dart';
+import 'widgets/hider_question_dialog.dart';
+import 'widgets/lobby_sheet.dart';
+import 'widgets/map_tracker_tab.dart';
+import 'widgets/question_history_tab.dart';
+import 'widgets/settings_tab.dart';
+import 'widgets/timers_and_cards_tab.dart';
+
 void main() {
-  runApp(const MyApp());
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const JetLagApp());
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+class JetLagApp extends StatefulWidget {
+  const JetLagApp({
+    super.key,
+    this.controller,
+    this.mapBuilder,
+  });
 
-  // This widget is the root of your application.
+  final GameController? controller;
+  final MapCanvasBuilder? mapBuilder;
+
   @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Flutter Demo',
-      theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
-        colorScheme: .fromSeed(seedColor: Colors.deepPurple),
-      ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
-    );
+  State<JetLagApp> createState() => _JetLagAppState();
+}
+
+class _JetLagAppState extends State<JetLagApp> {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  final Set<String> _promptedPendingQuestionIds = <String>{};
+  bool _showingHiderPopup = false;
+
+  late final GameController _controller;
+  late final bool _ownsController;
+  int _tabIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _ownsController = widget.controller == null;
+    _controller = widget.controller ?? GameController();
+    _controller.addListener(_maybeShowIncomingHiderPopup);
+    _controller.initialize();
   }
-}
-
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
-
-  // This widget is the home page of your application. It is stateful, meaning
-  // that it has a State object (defined below) that contains fields that affect
-  // how it looks.
-
-  // This class is the configuration for the state. It holds the values (in this
-  // case the title) provided by the parent (in this case the App widget) and
-  // used by the build method of the State. Fields in a Widget subclass are
-  // always marked "final".
-
-  final String title;
 
   @override
-  State<MyHomePage> createState() => _MyHomePageState();
-}
+  void dispose() {
+    _controller.removeListener(_maybeShowIncomingHiderPopup);
+    if (_ownsController) {
+      _controller.dispose();
+    }
+    super.dispose();
+  }
 
-class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
+  void _maybeShowIncomingHiderPopup() {
+    if (!mounted ||
+        !_controller.isInitialized ||
+        !_controller.activeGame.isSetupComplete ||
+        _controller.activeGame.role != PlayerRole.hider ||
+        _showingHiderPopup) {
+      return;
+    }
+    final pending = _controller.activeGame.questions
+        .where((q) =>
+            q.isWaitingForAnswer &&
+            !_promptedPendingQuestionIds.contains(q.id))
+        .firstOrNull;
+    if (pending == null) return;
 
-  void _incrementCounter() {
-    setState(() {
-      // This call to setState tells the Flutter framework that something has
-      // changed in this State, which causes it to rerun the build method below
-      // so that the display can reflect the updated values. If we changed
-      // _counter without calling setState(), then the build method would not be
-      // called again, and so nothing would appear to happen.
-      _counter++;
+    _promptedPendingQuestionIds.add(pending.id);
+    _showingHiderPopup = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final navCtx = _navigatorKey.currentContext;
+      if (navCtx == null || !mounted) {
+        _showingHiderPopup = false;
+        return;
+      }
+      try {
+        await showHiderQuestionPopup(navCtx, _controller, pending);
+      } finally {
+        _showingHiderPopup = false;
+      }
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    // This method is rerun every time setState is called, for instance as done
-    // by the _incrementCounter method above.
-    //
-    // The Flutter framework has been optimized to make rerunning build methods
-    // fast, so that you can just rebuild anything that needs updating rather
-    // than having to individually change instances of widgets.
-    return Scaffold(
-      appBar: AppBar(
-        // TRY THIS: Try changing the color here to a specific color (to
-        // Colors.amber, perhaps?) and trigger a hot reload to see the AppBar
-        // change color while the other colors stay the same.
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        // Here we take the value from the MyHomePage object that was created by
-        // the App.build method, and use it to set our appbar title.
-        title: Text(widget.title),
-      ),
-      body: Center(
-        // Center is a layout widget. It takes a single child and positions it
-        // in the middle of the parent.
-        child: Column(
-          // Column is also a layout widget. It takes a list of children and
-          // arranges them vertically. By default, it sizes itself to fit its
-          // children horizontally, and tries to be as tall as its parent.
-          //
-          // Column has various properties to control how it sizes itself and
-          // how it positions its children. Here we use mainAxisAlignment to
-          // center the children vertically; the main axis here is the vertical
-          // axis because Columns are vertical (the cross axis would be
-          // horizontal).
-          //
-          // TRY THIS: Invoke "debug painting" (choose the "Toggle Debug Paint"
-          // action in the IDE, or press "p" in the console), to see the
-          // wireframe for each widget.
-          mainAxisAlignment: .center,
-          children: [
-            const Text('You have pushed the button this many times:'),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
-            ),
-          ],
+    return MaterialApp(
+      navigatorKey: _navigatorKey,
+      title: 'Jet Lag: Hide & Seek',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: Colors.teal,
+          brightness: Brightness.light,
         ),
+        useMaterial3: true,
       ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
+      darkTheme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: Colors.teal,
+          brightness: Brightness.dark,
+        ),
+        useMaterial3: true,
+      ),
+      home: ListenableBuilder(
+        listenable: _controller,
+        builder: (context, _) {
+          if (!_controller.isInitialized) {
+            return const Scaffold(
+              body: Center(child: CircularProgressIndicator()),
+            );
+          }
+
+          final game = _controller.activeGame;
+          if (!game.isSetupComplete) {
+            return GameSetupScreen(
+              controller: _controller,
+              mapBuilder: widget.mapBuilder,
+            );
+          }
+
+          final activeQuestions =
+              game.questions.where((q) => q.isActive).length;
+
+          return Scaffold(
+            appBar: AppBar(
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    game.name,
+                    style: const TextStyle(fontSize: 17),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    '${game.size.label} • ${game.role.label} • Metric (m/km)',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+              actions: [
+                IconButton(
+                  tooltip: 'Debug Menu',
+                  onPressed: () => showDebugMenuSheet(context, _controller),
+                  icon: Badge(
+                    isLabelVisible: _controller.debugRevealHiderToSeeker ||
+                        _controller.debugDisableQuestionWait ||
+                        _controller.useMockGps,
+                    backgroundColor: Colors.amber.shade800,
+                    child: const Icon(Icons.bug_report),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Lobby & Group GPS',
+                  onPressed: () => showLobbySheet(context, _controller),
+                  icon: Badge(
+                    isLabelVisible: _controller.lobby.enabled,
+                    backgroundColor: _controller.lobby.hiderGroupGps != null &&
+                            _controller.lobby.seekerGroupGps != null
+                        ? Colors.green
+                        : Colors.amber.shade700,
+                    child: const Icon(Icons.groups),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Game Setup (Region & Stations)',
+                  onPressed: _controller.reopenSetup,
+                  icon: const Icon(Icons.tune),
+                ),
+                IconButton(
+                  tooltip: 'Saved Games & Scale',
+                  onPressed: () =>
+                      showGameManagerSheet(context, _controller),
+                  icon: const Icon(Icons.folder_open),
+                ),
+              ],
+            ),
+            body: IndexedStack(
+              index: _tabIndex,
+              children: [
+                MapTrackerTab(
+                  controller: _controller,
+                  mapBuilder: widget.mapBuilder,
+                ),
+                QuestionHistoryTab(controller: _controller),
+                TimersAndCardsTab(controller: _controller),
+                SettingsTab(controller: _controller),
+              ],
+            ),
+            bottomNavigationBar: NavigationBar(
+              selectedIndex: _tabIndex,
+              onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
+              destinations: [
+                const NavigationDestination(
+                  icon: Icon(Icons.map_outlined),
+                  selectedIcon: Icon(Icons.map),
+                  label: 'Map',
+                ),
+                NavigationDestination(
+                  icon: Badge(
+                    isLabelVisible: activeQuestions > 0,
+                    label: Text('$activeQuestions'),
+                    child: const Icon(Icons.quiz_outlined),
+                  ),
+                  selectedIcon: Badge(
+                    isLabelVisible: activeQuestions > 0,
+                    label: Text('$activeQuestions'),
+                    child: const Icon(Icons.quiz),
+                  ),
+                  label: 'Questions',
+                ),
+                const NavigationDestination(
+                  icon: Icon(Icons.timer_outlined),
+                  selectedIcon: Icon(Icons.timer),
+                  label: 'Timers & Cards',
+                ),
+                const NavigationDestination(
+                  icon: Icon(Icons.settings_outlined),
+                  selectedIcon: Icon(Icons.settings),
+                  label: 'Settings',
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }
