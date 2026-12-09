@@ -292,11 +292,6 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             children: [
-              if (game.lobby.enabled) ...[
-                LobbyPanel(controller: widget.controller),
-                const SizedBox(height: 12),
-              ],
-
               // 1. Game Details & Role
               _SetupSectionCard(
                 stepNumber: '1',
@@ -982,10 +977,6 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                     ],
                   ),
                 ),
-              ],
-              if (!game.lobby.enabled) ...[
-                const SizedBox(height: 12),
-                LobbyPanel(controller: widget.controller),
               ],
             ],
           ),

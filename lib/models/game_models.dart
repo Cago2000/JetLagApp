@@ -29,6 +29,8 @@ class HiderCard {
     this.bonusMinutes = 0,
     this.isInHand = true,
     this.isPlayed = false,
+    this.clearedByRole,
+    this.clearedAtEpochMs,
   });
 
   final String id;
@@ -38,10 +40,14 @@ class HiderCard {
   final int bonusMinutes;
   final bool isInHand;
   final bool isPlayed;
+  final String? clearedByRole;
+  final int? clearedAtEpochMs;
 
   HiderCard copyWith({
     bool? isInHand,
     bool? isPlayed,
+    String? clearedByRole,
+    int? clearedAtEpochMs,
   }) =>
       HiderCard(
         id: id,
@@ -51,6 +57,8 @@ class HiderCard {
         bonusMinutes: bonusMinutes,
         isInHand: isInHand ?? this.isInHand,
         isPlayed: isPlayed ?? this.isPlayed,
+        clearedByRole: clearedByRole ?? this.clearedByRole,
+        clearedAtEpochMs: clearedAtEpochMs ?? this.clearedAtEpochMs,
       );
 
   Map<String, dynamic> toJson() => {
@@ -61,6 +69,8 @@ class HiderCard {
         'bonusMinutes': bonusMinutes,
         'isInHand': isInHand,
         'isPlayed': isPlayed,
+        if (clearedByRole != null) 'clearedByRole': clearedByRole,
+        if (clearedAtEpochMs != null) 'clearedAtEpochMs': clearedAtEpochMs,
       };
 
   factory HiderCard.fromJson(Map<String, dynamic> json) => HiderCard(
@@ -74,6 +84,8 @@ class HiderCard {
         bonusMinutes: json['bonusMinutes'] as int? ?? 0,
         isInHand: json['isInHand'] as bool? ?? true,
         isPlayed: json['isPlayed'] as bool? ?? false,
+        clearedByRole: json['clearedByRole'] as String?,
+        clearedAtEpochMs: json['clearedAtEpochMs'] as int?,
       );
 }
 
@@ -230,6 +242,10 @@ class JetLagGame {
   int get totalBonusMinutes => cards
       .where((c) => c.type == DeckCardType.timeBonus && c.isInHand)
       .fold(0, (sum, c) => sum + c.bonusMinutes);
+
+  List<HiderCard> get activeCurses => cards
+      .where((c) => c.type == DeckCardType.curse && !c.isPlayed)
+      .toList();
 
   List<TrainStation> get activeStations => switch (stationSourceMode) {
         StationSourceMode.api => apiStations,
@@ -435,6 +451,9 @@ class JetLagGame {
 
 /// Catalog of standard cards inspired by Jet Lag: Hide & Seek / lifack.ch.
 class CardCatalog {
+  static List<HiderCard> get curses =>
+      templates.where((c) => c.type == DeckCardType.curse).toList();
+
   static const List<HiderCard> templates = [
     HiderCard(
       id: 'bonus_2',

@@ -1,9 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../models/game_models.dart';
 import '../models/geo_models.dart';
 import '../models/station_models.dart';
 import '../state/game_controller.dart';
-import 'question_sheets.dart';
 
 /// Opens the Train Stations management bottom sheet (API region fetch & custom GPS list).
 Future<void> showStationsSheet(
@@ -28,9 +28,8 @@ Future<void> showStationsSheet(
 Future<void> showStationDetailSheet(
   BuildContext context,
   GameController controller,
-  TrainStation station, {
-  void Function(GeoPoint point)? onFocusPoint,
-}) {
+  TrainStation station,
+) {
   final hasArea = controller.activeGame.hasGameArea;
   final isValid = controller.isStationInValidRegion(station);
   final radiusLabel =
@@ -59,22 +58,11 @@ Future<void> showStationDetailSheet(
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      station.name,
-                      style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                    ),
-                    Text(
-                      '${station.location.latitude.toStringAsFixed(5)}, ${station.location.longitude.toStringAsFixed(5)}'
-                      ' • ${station.source.label}'
-                      '${station.operatorName != null ? ' • ${station.operatorName}' : ''}',
-                      style: Theme.of(ctx).textTheme.bodySmall,
-                    ),
-                  ],
+                child: Text(
+                  station.name,
+                  style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                 ),
               ),
               if (hasArea)
@@ -87,75 +75,43 @@ Future<void> showStationDetailSheet(
             ],
           ),
           const SizedBox(height: 14),
-          FilledButton.icon(
-            onPressed: () async {
-              await controller.setHidingStation(station.location);
-              if (ctx.mounted) Navigator.of(ctx).pop();
-            },
-            icon: const Icon(Icons.adjust),
-            label: Text('Set as Hiding Station ($radiusLabel zone)'),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () {
-                    controller.setDraftRadarCenter(station.location);
-                    Navigator.of(ctx).pop();
-                    showRadarSheet(
-                      context,
-                      controller,
-                      fallbackCenter: station.location,
-                    );
-                  },
-                  icon: const Icon(Icons.radar, size: 18),
-                  label: const Text('Radar Center'),
-                ),
+          if (controller.activeGame.role == PlayerRole.hider) ...[
+            if (controller.activeGame.hidingStation == station.location)
+              OutlinedButton.icon(
+                onPressed: () async {
+                  await controller.setHidingStation(null);
+                  if (ctx.mounted) Navigator.of(ctx).pop();
+                },
+                icon: const Icon(Icons.clear),
+                label: Text('Remove Hiding Zone ($radiusLabel)'),
+              )
+            else
+              FilledButton.icon(
+                onPressed: () async {
+                  await controller.setHidingStation(station.location);
+                  if (ctx.mounted) Navigator.of(ctx).pop();
+                },
+                icon: const Icon(Icons.adjust),
+                label: Text('Choose as Hiding Zone ($radiusLabel)'),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () {
-                    controller.addDraftMeasuringLandmark(
-                      station.location,
-                      label: station.name,
-                    );
-                    Navigator.of(ctx).pop();
-                    showMeasuringSheet(context, controller);
-                  },
-                  icon: const Icon(Icons.straighten, size: 18),
-                  label: const Text('Landmark'),
-                ),
-              ),
-            ],
-          ),
-          if (onFocusPoint != null || station.source == StationSource.custom) ...[
+            const SizedBox(height: 8),
+          ],
+          if (station.source == StationSource.custom) ...[
             const SizedBox(height: 6),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                if (onFocusPoint != null)
-                  TextButton.icon(
-                    onPressed: () {
-                      Navigator.of(ctx).pop();
-                      onFocusPoint(station.location);
-                    },
-                    icon: const Icon(Icons.center_focus_strong, size: 18),
-                    label: const Text('Center Map'),
+                TextButton.icon(
+                  onPressed: () async {
+                    await controller.removeCustomStation(station.id);
+                    if (ctx.mounted) Navigator.of(ctx).pop();
+                  },
+                  icon: const Icon(Icons.delete_outline, color: Colors.red),
+                  label: const Text(
+                    'Remove',
+                    style: TextStyle(color: Colors.red),
                   ),
-                if (station.source == StationSource.custom)
-                  TextButton.icon(
-                    onPressed: () async {
-                      await controller.removeCustomStation(station.id);
-                      if (ctx.mounted) Navigator.of(ctx).pop();
-                    },
-                    icon: const Icon(Icons.delete_outline, color: Colors.red),
-                    label: const Text(
-                      'Remove',
-                      style: TextStyle(color: Colors.red),
-                    ),
-                  ),
+                ),
               ],
             ),
           ],
@@ -538,7 +494,6 @@ class _StationsSheetState extends State<_StationsSheet> {
                               context,
                               widget.controller,
                               station,
-                              onFocusPoint: widget.onFocusPoint,
                             );
                           },
                           onDelete: station.source == StationSource.custom

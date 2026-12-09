@@ -34,6 +34,7 @@ class LobbyPollResult {
     this.hiderGps,
     this.sharedGameJson,
     this.sharedQuestions,
+    this.sharedCards,
     this.sharedQuestionsUpdatedAtMs,
     this.sharedQuestionsClientId,
     this.sharedQuestionsBatchId,
@@ -50,6 +51,7 @@ class LobbyPollResult {
         hiderGps = null,
         sharedGameJson = null,
         sharedQuestions = null,
+        sharedCards = null,
         sharedQuestionsUpdatedAtMs = null,
         sharedQuestionsClientId = null,
         sharedQuestionsBatchId = null,
@@ -59,6 +61,7 @@ class LobbyPollResult {
   final GroupGpsReading? hiderGps;
   final String? sharedGameJson;
   final List<TrackedQuestion>? sharedQuestions;
+  final List<HiderCard>? sharedCards;
   final int? sharedQuestionsUpdatedAtMs;
   final String? sharedQuestionsClientId;
   final String? sharedQuestionsBatchId;
@@ -209,6 +212,7 @@ class LobbySyncService {
   Future<LobbyPublishResult> publishQuestions({
     required String roomCode,
     required List<TrackedQuestion> questions,
+    List<HiderCard> cards = const [],
     String clientId = '',
     String batchId = '',
     String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,
@@ -223,6 +227,7 @@ class LobbySyncService {
         if (clientId.isNotEmpty) 'clientId': clientId,
         if (batchId.isNotEmpty) 'batchId': batchId,
         'questions': questions.map((q) => q.toJson()).toList(),
+        'cards': cards.map((c) => c.toJson()).toList(),
       });
 
       final res = await _client
@@ -289,6 +294,7 @@ class LobbySyncService {
       String? latestSetupJson;
       var latestSetupTs = -1;
       List<TrackedQuestion>? latestQuestions;
+      List<HiderCard>? latestCards;
       var latestQuestionsTs = -1;
       String? latestQuestionsClientId;
       String? latestQuestionsBatchId;
@@ -347,6 +353,15 @@ class LobbySyncService {
               }
               latestQuestionsTs = ts;
               latestQuestions = parsed;
+              final rawCards = msg['cards'];
+              if (rawCards is List<dynamic>) {
+                latestCards = [
+                  for (final c in rawCards)
+                    if (c is Map<String, dynamic>) HiderCard.fromJson(c),
+                ];
+              } else {
+                latestCards = null;
+              }
               latestQuestionsClientId = msg['clientId'] as String?;
               latestQuestionsBatchId = msg['batchId'] as String?;
             }
@@ -361,6 +376,7 @@ class LobbySyncService {
         hiderGps: latestHider,
         sharedGameJson: latestSetupJson,
         sharedQuestions: latestQuestions,
+        sharedCards: latestCards,
         sharedQuestionsUpdatedAtMs:
             latestQuestionsTs >= 0 ? latestQuestionsTs : null,
         sharedQuestionsClientId: latestQuestionsClientId,

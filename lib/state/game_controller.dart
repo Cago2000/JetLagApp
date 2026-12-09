@@ -120,6 +120,9 @@ class GameController extends ChangeNotifier {
   bool _showQuestionLines = true;
   bool _debugDisableQuestionWait = false;
   bool _isRevealingPendingQuestions = false;
+  final List<TrackedQuestion> _redoQuestions = <TrackedQuestion>[];
+  final List<HiderCard> _pendingClearedCurseAlerts = <HiderCard>[];
+  final Set<String> _acknowledgedClearedCurseIds = <String>{};
 
   Timer? _ticker;
   Timer? _lobbyTimer;
@@ -154,6 +157,9 @@ class GameController extends ChangeNotifier {
   bool get showQuestionIcons => _showQuestionIcons;
   bool get showQuestionLines => _showQuestionLines;
   bool get debugDisableQuestionWait => _debugDisableQuestionWait;
+  bool get canRedoQuestion => _redoQuestions.isNotEmpty;
+  List<HiderCard> get pendingClearedCurseAlerts =>
+      List.unmodifiable(_pendingClearedCurseAlerts);
 
   bool get hasPendingQuestionAnswer =>
       _activeGame.questions.any((q) => q.isWaitingForAnswer);
@@ -175,11 +181,10 @@ class GameController extends ChangeNotifier {
   bool get isQuestionWaitActive =>
       !_debugDisableQuestionWait && questionWaitRemainingSeconds > 0;
 
-  /// Named landmarks to preview on the map (draft measuring pins first, otherwise
-  /// cached preloaded landmarks matching [previewLandmarkCategory] or all cached).
+  /// All candidate landmarks (draft measuring pins first, otherwise cached
+  /// preloaded landmarks matching [previewLandmarkCategory] or all cached).
   List<({GeoPoint location, String name, MeasuringCategory category})>
-      get previewLandmarksForMap {
-    if (!_showLandmarkPreviewsOnMap) return const [];
+      get allCandidateLandmarksForMap {
     if (_draftMeasuringLandmarks.isNotEmpty) {
       final cat = _previewLandmarkCategory ?? MeasuringCategory.custom;
       return [
@@ -208,6 +213,84 @@ class GameController extends ChangeNotifier {
         for (final lm in _activeGame.landmarksForCategory(cat))
           (location: lm.location, name: lm.name, category: cat),
     ];
+  }
+
+  /// Named landmarks to render on the map when all-landmark icons are enabled.
+  List<({GeoPoint location, String name, MeasuringCategory category})>
+      get previewLandmarksForMap {
+    if (!_showLandmarkPreviewsOnMap) return const [];
+    return allCandidateLandmarksForMap;
+  }
+
+  /// Resolves a human-readable name for [location] from cached landmarks of
+  /// [category] or loaded stations, falling back to [fallback] or category label.
+  String resolveLandmarkName(
+    MeasuringCategory category,
+    GeoPoint location, {
+    String fallback = '',
+  }) {
+    for (final pin in _activeGame.landmarksForCategory(category)) {
+      if (GeoMath.haversineMeters(pin.location, location) < 1.0) {
+        return pin.name;
+      }
+    }
+    if (category == MeasuringCategory.railStation) {
+      for (final station in _activeGame.activeStations) {
+        if (GeoMath.haversineMeters(station.location, location) < 1.0) {
+          return station.name;
+        }
+      }
+    }
+    return fallback.trim().isNotEmpty ? fallback.trim() : category.label;
+  }
+
+  /// Candidate landmarks restricted strictly to categories that have actually
+  /// been asked in active, revealed [MeasuringQuestion]s.
+  List<({GeoPoint location, String name, MeasuringCategory category})>
+      get askedMeasuringCandidateLandmarksForMap {
+    final askedQuestions = _activeGame.questions
+        .whereType<MeasuringQuestion>()
+        .where((q) => q.isActive && q.isAnswerRevealed)
+        .toList();
+    if (askedQuestions.isEmpty) return const [];
+
+    final askedCategories = askedQuestions.map((q) => q.category).toSet();
+    final result =
+        <({GeoPoint location, String name, MeasuringCategory category})>[];
+    final seen = <String>{};
+
+    void addCandidate(
+      GeoPoint location,
+      String name,
+      MeasuringCategory category,
+    ) {
+      final key =
+          '${category.name}:${location.latitude.toStringAsFixed(6)},${location.longitude.toStringAsFixed(6)}';
+      if (seen.add(key)) {
+        result.add((location: location, name: name, category: category));
+      }
+    }
+
+    for (final cat in askedCategories) {
+      for (final lm in _activeGame.landmarksForCategory(cat)) {
+        addCandidate(lm.location, lm.name, cat);
+      }
+      if (cat == MeasuringCategory.railStation) {
+        for (final st in _activeGame.activeStations) {
+          addCandidate(st.location, st.name, cat);
+        }
+      }
+    }
+    for (final q in askedQuestions) {
+      for (final loc in q.landmarks) {
+        addCandidate(
+          loc,
+          resolveLandmarkName(q.category, loc, fallback: q.categoryDisplay),
+          q.category,
+        );
+      }
+    }
+    return result;
   }
 
   bool get isFetchingLandmarks => _isFetchingLandmarks;
@@ -1034,6 +1117,7 @@ class GameController extends ChangeNotifier {
     _draftMeasuringLandmarks.clear();
     _draftMeasuringLandmarkNames.clear();
     _landmarkFetchError = null;
+    _redoQuestions.clear();
     _activeTool = MapPlacementTool.none;
     notifyListeners();
   }
@@ -1276,42 +1360,6 @@ class GameController extends ChangeNotifier {
         'Lobby rate-limited (HTTP 429). Retrying automatically in ${delaySecs}s.';
   }
 
-  Future<LobbyPublishResult> publishMyLocationToLobby([
-    GeoPoint? explicitLocation,
-  ]) async {
-    final loc = explicitLocation ?? await fetchCurrentLocation();
-    if (loc == null) {
-      return LobbyPublishResult.failure(
-        _locationError ?? 'GPS location unavailable.',
-      );
-    }
-    await _recordOwnGroupLocation(loc, publishIfLive: false);
-    if (!_activeGame.lobby.enabled ||
-        _activeGame.lobby.roomCode.trim().isEmpty) {
-      return const LobbyPublishResult.failure('Lobby room code is not set.');
-    }
-    final res = await _lobbySyncService.publishGroupLocation(
-      roomCode: _activeGame.lobby.roomCode,
-      team: _activeGame.role,
-      location: loc,
-      playerName: _activeGame.lobby.playerName,
-      relayBaseUrl: _activeGame.lobby.relayBaseUrl,
-    );
-    if (!res.isSuccess) {
-      if (res.isRateLimited) {
-        _applyLobbyRateLimit(res.retryAfterSeconds);
-      } else {
-        _lobbySyncError = res.errorMessage;
-      }
-      notifyListeners();
-    } else {
-      _consecutiveLobby429s = 0;
-      _lobbyBackoffUntil = null;
-      _recordPublishedLocation(_activeGame.lobby.roomCode, _activeGame.role, loc);
-    }
-    return res;
-  }
-
   Future<LobbyPollResult> syncLobbyNow({
     bool fetchLocationFirst = true,
     bool forcePoll = false,
@@ -1411,8 +1459,10 @@ class GameController extends ChangeNotifier {
       }
 
       var nextQuestions = _activeGame.questions;
+      var nextCards = _activeGame.cards;
       var questionsChanged = false;
       final incomingQuestions = poll.sharedQuestions;
+      final incomingCards = poll.sharedCards;
       final incomingTs = poll.sharedQuestionsUpdatedAtMs ?? 0;
       final incomingBatchId = poll.sharedQuestionsBatchId;
       final fromSelf = poll.sharedQuestionsClientId != null &&
@@ -1427,6 +1477,20 @@ class GameController extends ChangeNotifier {
         _lastSyncedQuestionsUpdatedAtMs = incomingTs;
         _lastAppliedQuestionsBatchId = incomingBatchId;
         nextQuestions = incomingQuestions;
+        if (incomingCards != null) {
+          if (_activeGame.role == PlayerRole.hider) {
+            for (final card in incomingCards) {
+              if (card.type == DeckCardType.curse &&
+                  card.isPlayed &&
+                  card.clearedByRole == PlayerRole.seeker.name &&
+                  !_acknowledgedClearedCurseIds.contains(card.id) &&
+                  !_pendingClearedCurseAlerts.any((a) => a.id == card.id)) {
+                _pendingClearedCurseAlerts.add(card);
+              }
+            }
+          }
+          nextCards = incomingCards;
+        }
         questionsChanged = true;
       }
 
@@ -1458,6 +1522,7 @@ class GameController extends ChangeNotifier {
         _activeGame.copyWith(
           lobby: nextLobby,
           questions: nextQuestions,
+          cards: nextCards,
           questionTimer: syncedTimer,
         ),
         recompute: questionsChanged,
@@ -1524,6 +1589,8 @@ class GameController extends ChangeNotifier {
     final shared = decoded.games.first;
     final merged = shared.copyWith(
       role: _activeGame.role,
+      questions: poll.sharedQuestions ?? _activeGame.questions,
+      cards: poll.sharedCards ?? _activeGame.cards,
       lobby: _activeGame.lobby.copyWith(
         seekerGroupGps: poll.seekerGps ?? _activeGame.lobby.seekerGroupGps,
         hiderGroupGps: poll.hiderGps ?? _activeGame.lobby.hiderGroupGps,
@@ -1667,6 +1734,7 @@ class GameController extends ChangeNotifier {
     final res = await _lobbySyncService.publishQuestions(
       roomCode: l.roomCode,
       questions: _activeGame.questions,
+      cards: _activeGame.cards,
       clientId: _lobbyClientId,
       batchId: batchId,
       relayBaseUrl: l.relayBaseUrl,
@@ -1730,6 +1798,17 @@ class GameController extends ChangeNotifier {
     }
   }
 
+  CountdownTimerState _nextTimerForQuestions(List<TrackedQuestion> questions) {
+    final stillWaiting = questions.any((q) => q.isWaitingForAnswer);
+    return (stillWaiting && !_debugDisableQuestionWait)
+        ? _activeGame.questionTimer
+        : const CountdownTimerState(
+            totalSeconds: 300,
+            remainingSeconds: 300,
+            isRunning: false,
+          );
+  }
+
   /// Lets the Hider choose or confirm the answer to a pending [questionId]
   /// early, ending its waiting timer, recomputing map area, and syncing to Seekers.
   Future<void> answerQuestionEarly(
@@ -1744,18 +1823,10 @@ class GameController extends ChangeNotifier {
         clearAnswerWait: true,
       );
     }).toList();
-    final stillWaiting = updated.any((q) => q.isWaitingForAnswer);
-    final nextTimer = stillWaiting
-        ? _activeGame.questionTimer
-        : const CountdownTimerState(
-            totalSeconds: 300,
-            remainingSeconds: 300,
-            isRunning: false,
-          );
     await _updateActiveGame(
       _activeGame.copyWith(
         questions: updated,
-        questionTimer: nextTimer,
+        questionTimer: _nextTimerForQuestions(updated),
       ),
       recompute: true,
     );
@@ -1769,6 +1840,7 @@ class GameController extends ChangeNotifier {
   }
 
   Future<void> _appendQuestion(TrackedQuestion question) async {
+    _redoQuestions.clear();
     final nextTimer = _debugDisableQuestionWait
         ? _activeGame.questionTimer
         : CountdownTimerState(
@@ -1794,6 +1866,20 @@ class GameController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _applyQuestionListChange(List<TrackedQuestion> updated) async {
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        questions: updated,
+        questionTimer: _nextTimerForQuestions(updated),
+      ),
+      recompute: true,
+    );
+    _syncTicker();
+    _hasPendingQuestionsPublish = true;
+    await _publishQuestionsToLobby();
+    notifyListeners();
+  }
+
   Future<void> toggleQuestionActive(String id) async {
     final updated = _activeGame.questions
         .map((q) => q.id == id ? q.copyWith(isActive: !q.isActive) : q)
@@ -1809,37 +1895,27 @@ class GameController extends ChangeNotifier {
 
   Future<void> removeQuestion(String id) async {
     final updated = _activeGame.questions.where((q) => q.id != id).toList();
-    await _updateActiveGame(
-      _activeGame.copyWith(questions: updated),
-      recompute: true,
-    );
-    _hasPendingQuestionsPublish = true;
-    await _publishQuestionsToLobby();
-    notifyListeners();
+    await _applyQuestionListChange(updated);
   }
 
   Future<void> undoLastQuestion() async {
     if (_activeGame.questions.isEmpty) return;
+    _redoQuestions.add(_activeGame.questions.last);
     final updated = _activeGame.questions
         .sublist(0, _activeGame.questions.length - 1);
-    await _updateActiveGame(
-      _activeGame.copyWith(questions: updated),
-      recompute: true,
-    );
-    _hasPendingQuestionsPublish = true;
-    await _publishQuestionsToLobby();
-    notifyListeners();
+    await _applyQuestionListChange(updated);
+  }
+
+  Future<void> redoLastQuestion() async {
+    if (_redoQuestions.isEmpty) return;
+    final restored = _redoQuestions.removeLast();
+    await _applyQuestionListChange([..._activeGame.questions, restored]);
   }
 
   Future<void> clearAllQuestions() async {
     if (_activeGame.questions.isEmpty) return;
-    await _updateActiveGame(
-      _activeGame.copyWith(questions: const []),
-      recompute: true,
-    );
-    _hasPendingQuestionsPublish = true;
-    await _publishQuestionsToLobby();
-    notifyListeners();
+    _redoQuestions.clear();
+    await _applyQuestionListChange(const []);
   }
 
   // ---------------------------------------------------------------------------
@@ -2012,125 +2088,6 @@ class GameController extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
-  // Timers (Hiding Period, Question Response, Run Stopwatch)
-  // ---------------------------------------------------------------------------
-
-  Future<void> toggleHidingTimer() async {
-    final timer = _activeGame.hidingTimer;
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final updated = timer.isRunning
-        ? timer.copyWith(
-            remainingSeconds: timer.effectiveRemainingSeconds(),
-            isRunning: false,
-            clearStart: true,
-          )
-        : timer.copyWith(
-            isRunning: true,
-            lastStartedAtEpochMs: nowMs,
-          );
-    await _updateActiveGame(_activeGame.copyWith(hidingTimer: updated));
-    _syncTicker();
-    notifyListeners();
-  }
-
-  Future<void> resetHidingTimer() async {
-    final seconds = _activeGame.size.hidingPeriodMinutes * 60;
-    await _updateActiveGame(
-      _activeGame.copyWith(
-        hidingTimer: CountdownTimerState(
-          totalSeconds: seconds,
-          remainingSeconds: seconds,
-          isRunning: false,
-        ),
-      ),
-    );
-    _syncTicker();
-    notifyListeners();
-  }
-
-  Future<void> setQuestionTimerDuration(int minutes) async {
-    final seconds = minutes * 60;
-    await _updateActiveGame(
-      _activeGame.copyWith(
-        questionTimer: CountdownTimerState(
-          totalSeconds: seconds,
-          remainingSeconds: seconds,
-          isRunning: false,
-        ),
-      ),
-    );
-    _syncTicker();
-    notifyListeners();
-  }
-
-  Future<void> toggleQuestionTimer() async {
-    final timer = _activeGame.questionTimer;
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final updated = timer.isRunning
-        ? timer.copyWith(
-            remainingSeconds: timer.effectiveRemainingSeconds(),
-            isRunning: false,
-            clearStart: true,
-          )
-        : timer.copyWith(
-            isRunning: true,
-            lastStartedAtEpochMs: nowMs,
-          );
-    await _updateActiveGame(_activeGame.copyWith(questionTimer: updated));
-    _syncTicker();
-    notifyListeners();
-  }
-
-  Future<void> resetQuestionTimer() async {
-    final timer = _activeGame.questionTimer;
-    await _updateActiveGame(
-      _activeGame.copyWith(
-        questionTimer: CountdownTimerState(
-          totalSeconds: timer.totalSeconds,
-          remainingSeconds: timer.totalSeconds,
-          isRunning: false,
-        ),
-      ),
-    );
-    _syncTicker();
-    notifyListeners();
-  }
-
-  Future<void> toggleRunStopwatch() async {
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    if (_activeGame.runTimerRunning) {
-      await _updateActiveGame(
-        _activeGame.copyWith(
-          runElapsedSeconds: _activeGame.effectiveRunElapsedSeconds(),
-          runTimerRunning: false,
-          clearRunStart: true,
-        ),
-      );
-    } else {
-      await _updateActiveGame(
-        _activeGame.copyWith(
-          runTimerRunning: true,
-          runLastStartedAtEpochMs: nowMs,
-        ),
-      );
-    }
-    _syncTicker();
-    notifyListeners();
-  }
-
-  Future<void> resetRunStopwatch() async {
-    await _updateActiveGame(
-      _activeGame.copyWith(
-        runElapsedSeconds: 0,
-        runTimerRunning: false,
-        clearRunStart: true,
-      ),
-    );
-    _syncTicker();
-    notifyListeners();
-  }
-
-  // ---------------------------------------------------------------------------
   // Cards & Curses
   // ---------------------------------------------------------------------------
 
@@ -2147,6 +2104,8 @@ class GameController extends ChangeNotifier {
     await _updateActiveGame(
       _activeGame.copyWith(cards: [..._activeGame.cards, instance]),
     );
+    _hasPendingQuestionsPublish = true;
+    await _publishQuestionsToLobby();
     notifyListeners();
   }
 
@@ -2168,6 +2127,33 @@ class GameController extends ChangeNotifier {
     await _updateActiveGame(
       _activeGame.copyWith(cards: [..._activeGame.cards, card]),
     );
+    _hasPendingQuestionsPublish = true;
+    await _publishQuestionsToLobby();
+    notifyListeners();
+  }
+
+  /// Marks a curse cleared so it disappears from active curses and notifies Hiders if Seekers cleared it.
+  Future<void> clearCurse(String curseId) async {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final updated = _activeGame.cards
+        .map((c) => c.id == curseId
+            ? c.copyWith(
+                isPlayed: true,
+                isInHand: false,
+                clearedByRole: _activeGame.role.name,
+                clearedAtEpochMs: nowMs,
+              )
+            : c)
+        .toList();
+    await _updateActiveGame(_activeGame.copyWith(cards: updated));
+    _hasPendingQuestionsPublish = true;
+    await _publishQuestionsToLobby();
+    notifyListeners();
+  }
+
+  void dismissClearedCurseAlert(String curseId) {
+    _acknowledgedClearedCurseIds.add(curseId);
+    _pendingClearedCurseAlerts.removeWhere((c) => c.id == curseId);
     notifyListeners();
   }
 
@@ -2178,12 +2164,16 @@ class GameController extends ChangeNotifier {
             : c)
         .toList();
     await _updateActiveGame(_activeGame.copyWith(cards: updated));
+    _hasPendingQuestionsPublish = true;
+    await _publishQuestionsToLobby();
     notifyListeners();
   }
 
   Future<void> removeCard(String cardId) async {
     final updated = _activeGame.cards.where((c) => c.id != cardId).toList();
     await _updateActiveGame(_activeGame.copyWith(cards: updated));
+    _hasPendingQuestionsPublish = true;
+    await _publishQuestionsToLobby();
     notifyListeners();
   }
 
@@ -2215,10 +2205,8 @@ class GameController extends ChangeNotifier {
   }
 
   void _syncTicker() {
-    final needsTick = _activeGame.hidingTimer.isRunning ||
-        _activeGame.questionTimer.isRunning ||
-        _activeGame.runTimerRunning ||
-        hasPendingQuestionAnswer;
+    final needsTick =
+        _activeGame.questionTimer.isRunning || hasPendingQuestionAnswer;
     if (needsTick && _ticker == null) {
       _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
         final nowMs = DateTime.now().millisecondsSinceEpoch;
