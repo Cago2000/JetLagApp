@@ -71,22 +71,59 @@ class _JetLagAppState extends State<JetLagApp> {
             q.isWaitingForAnswer &&
             !_promptedPendingQuestionIds.contains(q.id))
         .firstOrNull;
-    if (pending == null) return;
+    if (pending != null) {
+      _promptedPendingQuestionIds.add(pending.id);
+      _showingHiderPopup = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        final navCtx = _navigatorKey.currentContext;
+        if (navCtx == null || !mounted) {
+          _showingHiderPopup = false;
+          return;
+        }
+        try {
+          await showHiderQuestionPopup(navCtx, _controller, pending);
+        } finally {
+          _showingHiderPopup = false;
+          _maybeShowIncomingHiderPopup();
+        }
+      });
+      return;
+    }
 
-    _promptedPendingQuestionIds.add(pending.id);
-    _showingHiderPopup = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      final navCtx = _navigatorKey.currentContext;
-      if (navCtx == null || !mounted) {
-        _showingHiderPopup = false;
-        return;
-      }
-      try {
-        await showHiderQuestionPopup(navCtx, _controller, pending);
-      } finally {
-        _showingHiderPopup = false;
-      }
-    });
+    final clearedCurse = _controller.pendingClearedCurseAlerts.firstOrNull;
+    if (clearedCurse != null) {
+      _showingHiderPopup = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        final navCtx = _navigatorKey.currentContext;
+        if (navCtx == null || !mounted) {
+          _showingHiderPopup = false;
+          return;
+        }
+        try {
+          await showDialog<void>(
+            context: navCtx,
+            builder: (ctx) => AlertDialog(
+              icon: const Icon(Icons.check_circle, color: Colors.deepPurple),
+              title: const Text('Curse Cleared'),
+              content: Text('Seekers cleared "${clearedCurse.name}".'),
+              actions: [
+                FilledButton(
+                  onPressed: () {
+                    _controller.dismissClearedCurseAlert(clearedCurse.id);
+                    Navigator.of(ctx).pop();
+                  },
+                  child: const Text('OK'),
+                ),
+              ],
+            ),
+          );
+          _controller.dismissClearedCurseAlert(clearedCurse.id);
+        } finally {
+          _showingHiderPopup = false;
+          _maybeShowIncomingHiderPopup();
+        }
+      });
+    }
   }
 
   @override
@@ -128,6 +165,7 @@ class _JetLagAppState extends State<JetLagApp> {
 
           final activeQuestions =
               game.questions.where((q) => q.isActive).length;
+          final activeCurses = game.activeCurses.length;
 
           return Scaffold(
             appBar: AppBar(
@@ -140,7 +178,7 @@ class _JetLagAppState extends State<JetLagApp> {
                     overflow: TextOverflow.ellipsis,
                   ),
                   Text(
-                    '${game.size.label} • ${game.role.label} • Metric (m/km)',
+                    '${game.size.label} • ${game.role.label}',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
@@ -216,10 +254,18 @@ class _JetLagAppState extends State<JetLagApp> {
                   ),
                   label: 'Questions',
                 ),
-                const NavigationDestination(
-                  icon: Icon(Icons.timer_outlined),
-                  selectedIcon: Icon(Icons.timer),
-                  label: 'Timers & Cards',
+                NavigationDestination(
+                  icon: Badge(
+                    isLabelVisible: activeCurses > 0,
+                    label: Text('$activeCurses'),
+                    child: const Icon(Icons.auto_fix_high_outlined),
+                  ),
+                  selectedIcon: Badge(
+                    isLabelVisible: activeCurses > 0,
+                    label: Text('$activeCurses'),
+                    child: const Icon(Icons.auto_fix_high),
+                  ),
+                  label: 'Curses',
                 ),
                 const NavigationDestination(
                   icon: Icon(Icons.settings_outlined),

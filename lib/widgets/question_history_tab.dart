@@ -55,17 +55,27 @@ class QuestionHistoryTab extends StatelessWidget {
                           ],
                         ),
                       ),
-                      if (questions.isNotEmpty) ...[
+                      if (questions.isNotEmpty || controller.canRedoQuestion) ...[
                         IconButton(
                           tooltip: 'Undo last question',
-                          onPressed: controller.undoLastQuestion,
+                          onPressed: questions.isNotEmpty
+                              ? controller.undoLastQuestion
+                              : null,
                           icon: const Icon(Icons.undo),
                         ),
                         IconButton(
-                          tooltip: 'Clear all questions',
-                          onPressed: () => _confirmClearAll(context),
-                          icon: const Icon(Icons.delete_sweep_outlined),
+                          tooltip: 'Redo question',
+                          onPressed: controller.canRedoQuestion
+                              ? controller.redoLastQuestion
+                              : null,
+                          icon: const Icon(Icons.redo),
                         ),
+                        if (questions.isNotEmpty)
+                          IconButton(
+                            tooltip: 'Clear all questions',
+                            onPressed: () => _confirmClearAll(context),
+                            icon: const Icon(Icons.delete_sweep_outlined),
+                          ),
                       ],
                     ],
                   ),

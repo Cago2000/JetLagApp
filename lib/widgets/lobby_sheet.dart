@@ -2,7 +2,6 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/game_models.dart';
-import '../models/geo_models.dart';
 import '../models/lobby_models.dart';
 import '../state/game_controller.dart';
 
@@ -127,98 +126,6 @@ class _LobbyPanelState extends State<LobbyPanel> {
         backgroundColor: isError ? Colors.red.shade700 : null,
       ),
     );
-  }
-
-  Future<void> _editManualGpsDialog(PlayerRole team) async {
-    final current = team == PlayerRole.seeker
-        ? widget.controller.effectiveSeekerGroupLocation
-        : widget.controller.effectiveHiderGroupLocation;
-    final fallback = current ??
-        widget.controller.currentLocation ??
-        widget.controller.activeGame.hidingStation ??
-        const GeoPoint(47.3769, 8.5417);
-    final latCtrl = TextEditingController(
-      text: fallback.latitude.toStringAsFixed(6),
-    );
-    final lonCtrl = TextEditingController(
-      text: fallback.longitude.toStringAsFixed(6),
-    );
-
-    final result = await showDialog<GeoPoint>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(
-          'Set ${team == PlayerRole.seeker ? 'Seeker' : 'Hider'} Group GPS',
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: latCtrl,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-                signed: true,
-              ),
-              decoration: const InputDecoration(
-                labelText: 'Latitude',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: lonCtrl,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-                signed: true,
-              ),
-              decoration: const InputDecoration(
-                labelText: 'Longitude',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final lat = double.tryParse(latCtrl.text.trim());
-              final lon = double.tryParse(lonCtrl.text.trim());
-              if (lat == null ||
-                  lon == null ||
-                  lat < -90 ||
-                  lat > 90 ||
-                  lon < -180 ||
-                  lon > 180) {
-                return;
-              }
-              Navigator.of(ctx).pop(GeoPoint(lat, lon));
-            },
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-
-    latCtrl.dispose();
-    lonCtrl.dispose();
-
-    if (result != null) {
-      await widget.controller.setGroupGpsManual(
-        team: team,
-        location: result,
-        sender: _nameController.text.trim().isEmpty
-            ? 'Manual'
-            : _nameController.text.trim(),
-        publishIfLive: true,
-      );
-      _showSnack(
-        '${team == PlayerRole.seeker ? 'Seeker' : 'Hider'} group GPS updated.',
-      );
-    }
   }
 
   Future<void> _setTeamFromRealGps(PlayerRole team) async {
@@ -410,28 +317,6 @@ class _LobbyPanelState extends State<LobbyPanel> {
                 ),
               ],
               const SizedBox(height: 12),
-              const Text(
-                'Your Role',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 6),
-              SegmentedButton<PlayerRole>(
-                segments: const [
-                  ButtonSegment(
-                    value: PlayerRole.seeker,
-                    icon: Icon(Icons.explore),
-                    label: Text('Seekers'),
-                  ),
-                  ButtonSegment(
-                    value: PlayerRole.hider,
-                    icon: Icon(Icons.visibility_off),
-                    label: Text('Hiders'),
-                  ),
-                ],
-                selected: {role},
-                onSelectionChanged: (sel) => controller.setRole(sel.first),
-              ),
-              const SizedBox(height: 10),
               TextField(
                 controller: _nameController,
                 decoration: const InputDecoration(
@@ -516,24 +401,6 @@ class _LobbyPanelState extends State<LobbyPanel> {
                         : const Icon(Icons.sync, size: 16),
                     label: const Text('Sync Now'),
                   ),
-                  OutlinedButton.icon(
-                    onPressed: controller.isSyncingLobby
-                        ? null
-                        : () async {
-                            final res =
-                                await controller.publishMyLocationToLobby();
-                            if (res.isSuccess) {
-                              _showSnack('Published your team GPS to lobby.');
-                            } else {
-                              _showSnack(
-                                res.errorMessage ?? 'Failed to publish GPS',
-                                isError: true,
-                              );
-                            }
-                          },
-                    icon: const Icon(Icons.my_location, size: 16),
-                    label: const Text('Push My GPS'),
-                  ),
                   if (isHostMode)
                     OutlinedButton.icon(
                       onPressed: controller.isSyncingLobby
@@ -550,23 +417,6 @@ class _LobbyPanelState extends State<LobbyPanel> {
                             },
                       icon: const Icon(Icons.upload, size: 16),
                       label: const Text('Update Setup'),
-                    )
-                  else
-                    OutlinedButton.icon(
-                      onPressed: controller.isSyncingLobby
-                          ? null
-                          : () async {
-                              final res =
-                                  await controller.pullGameSetupFromLobby();
-                              _showSnack(
-                                res.isSuccess
-                                    ? 'Pulled host setup from lobby!'
-                                    : (res.errorMessage ?? 'Pull failed'),
-                                isError: !res.isSuccess,
-                              );
-                            },
-                      icon: const Icon(Icons.download, size: 16),
-                      label: const Text('Pull Host Setup'),
                     ),
                 ],
               ),
@@ -578,28 +428,32 @@ class _LobbyPanelState extends State<LobbyPanel> {
                 ),
               ],
               const SizedBox(height: 12),
-              _GroupGpsTile(
+              LobbyGroupGpsTile(
                 title: 'Seeker Group GPS',
                 color: Colors.blue.shade800,
                 reading: seekerGps,
                 hideCoordinates: false,
+                isMyRole: role == PlayerRole.seeker,
+                showUseMock: controller.useMockGps,
                 showPickOnMap: widget.showPickOnMap,
+                onSelectRole: () => controller.setRole(PlayerRole.seeker),
                 onUseMyGps: () => _setTeamFromRealGps(PlayerRole.seeker),
                 onUseMockGps: () => _setTeamFromMockGps(PlayerRole.seeker),
                 onPickOnMap: () => _pickTeamOnMap(PlayerRole.seeker),
-                onEditManual: () => _editManualGpsDialog(PlayerRole.seeker),
               ),
               const SizedBox(height: 8),
-              _GroupGpsTile(
+              LobbyGroupGpsTile(
                 title: 'Hider Group GPS',
                 color: Colors.green.shade700,
                 reading: hiderGps,
                 hideCoordinates: hideHiderCoords,
+                isMyRole: role == PlayerRole.hider,
+                showUseMock: controller.useMockGps,
                 showPickOnMap: widget.showPickOnMap,
+                onSelectRole: () => controller.setRole(PlayerRole.hider),
                 onUseMyGps: () => _setTeamFromRealGps(PlayerRole.hider),
                 onUseMockGps: () => _setTeamFromMockGps(PlayerRole.hider),
                 onPickOnMap: () => _pickTeamOnMap(PlayerRole.hider),
-                onEditManual: () => _editManualGpsDialog(PlayerRole.hider),
               ),
               const SizedBox(height: 6),
               Align(
@@ -637,28 +491,34 @@ class _LobbyPanelState extends State<LobbyPanel> {
   }
 }
 
-class _GroupGpsTile extends StatelessWidget {
-  const _GroupGpsTile({
+/// Displays a team's shared group GPS status, role selector, and update actions.
+class LobbyGroupGpsTile extends StatelessWidget {
+  const LobbyGroupGpsTile({
+    super.key,
     required this.title,
     required this.color,
     required this.reading,
     required this.hideCoordinates,
+    required this.isMyRole,
+    required this.showUseMock,
     required this.showPickOnMap,
+    required this.onSelectRole,
     required this.onUseMyGps,
     required this.onUseMockGps,
     required this.onPickOnMap,
-    required this.onEditManual,
   });
 
   final String title;
   final Color color;
   final GroupGpsReading? reading;
   final bool hideCoordinates;
+  final bool isMyRole;
+  final bool showUseMock;
   final bool showPickOnMap;
+  final VoidCallback onSelectRole;
   final VoidCallback onUseMyGps;
   final VoidCallback onUseMockGps;
   final VoidCallback onPickOnMap;
-  final VoidCallback onEditManual;
 
   @override
   Widget build(BuildContext context) {
@@ -673,9 +533,12 @@ class _GroupGpsTile extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.06),
+        color: color.withValues(alpha: isMyRole ? 0.11 : 0.05),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withValues(alpha: 0.25)),
+        border: Border.all(
+          color: color.withValues(alpha: isMyRole ? 0.65 : 0.25),
+          width: isMyRole ? 1.8 : 1.0,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -707,17 +570,50 @@ class _GroupGpsTile extends StatelessWidget {
                   ],
                 ),
               ),
+              if (isMyRole)
+                Chip(
+                  avatar: Icon(Icons.check, size: 14, color: color),
+                  label: Text(
+                    'Your Role',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: color,
+                    ),
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  backgroundColor: color.withValues(alpha: 0.12),
+                  side: BorderSide(color: color.withValues(alpha: 0.35)),
+                )
+              else
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    minimumSize: const Size(0, 30),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: onSelectRole,
+                  child: const Text(
+                    'Select Role',
+                    style: TextStyle(fontSize: 11),
+                  ),
+                ),
             ],
           ),
           const SizedBox(height: 4),
           Wrap(
             spacing: 4,
             children: [
-              TextButton.icon(
-                onPressed: onUseMockGps,
-                icon: const Icon(Icons.bug_report, size: 14),
-                label: const Text('Use Mock'),
-              ),
+              if (showUseMock)
+                TextButton.icon(
+                  onPressed: onUseMockGps,
+                  icon: const Icon(Icons.bug_report, size: 14),
+                  label: const Text('Use Mock'),
+                ),
               if (showPickOnMap)
                 TextButton.icon(
                   onPressed: onPickOnMap,
@@ -727,10 +623,6 @@ class _GroupGpsTile extends StatelessWidget {
               TextButton(
                 onPressed: onUseMyGps,
                 child: const Text('GPS'),
-              ),
-              TextButton(
-                onPressed: onEditManual,
-                child: const Text('Set'),
               ),
             ],
           ),

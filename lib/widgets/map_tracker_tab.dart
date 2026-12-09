@@ -12,8 +12,6 @@ import 'debug_menu_sheet.dart';
 import 'hider_question_dialog.dart';
 import 'lobby_sheet.dart';
 import 'question_sheets.dart';
-import 'region_picker_widgets.dart';
-import 'settings_tab.dart';
 import 'station_sheet.dart';
 
 typedef MapCanvasBuilder = Widget Function(
@@ -51,6 +49,8 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
   LatLng _cameraCenter = _defaultCenter;
   bool _hasAutoCentered = false;
   bool _mapReady = false;
+  bool _mockGpsExpanded = false;
+  bool _lobbyExpanded = false;
 
   @override
   void initState() {
@@ -261,9 +261,14 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
       }
     }
 
-    // 5. Active Question Visual Guides (lines, circles, markers)
-    final showIcons = widget.controller.showQuestionIcons;
-    final showLines = widget.controller.showQuestionLines;
+    // 5. Active Question Visual Guides (grouped independently: Radii/Lines, Matched Measuring, All Landmarks)
+    final previewHiderLoc = widget.controller.shouldShowHiderGroupPinOnMap
+        ? widget.controller.effectiveHiderGroupLocation
+        : null;
+    final showMatchedMeasuring = widget.controller.showQuestionIcons;
+    final showGuides = widget.controller.showQuestionLines;
+    final matchedMeasuringPairs = <({GeoPoint seeker, GeoPoint nearest})>[];
+    final matchedMeasuringLocations = <GeoPoint>[];
     for (var i = 0; i < game.questions.length; i++) {
       final q = game.questions[i];
       if (!q.isActive || !q.isAnswerRevealed) continue;
@@ -271,8 +276,8 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
 
       switch (q) {
         case RadarQuestion r:
-          final color = r.isHit ? Colors.teal : Colors.redAccent;
-          if (showLines) {
+          if (showGuides) {
+            final color = r.isHit ? Colors.teal : Colors.redAccent;
             circles.add(
               CircleMarker(
                 point: _toLatLng(r.center),
@@ -283,8 +288,6 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                 borderStrokeWidth: 2.0,
               ),
             );
-          }
-          if (showIcons) {
             markers.add(
               _badgeMarker(
                 point: _toLatLng(r.center),
@@ -294,7 +297,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
             );
           }
         case ThermometerQuestion t:
-          if (showLines) {
+          if (showGuides) {
             polylines.add(
               Polyline(
                 points: [_toLatLng(t.start), _toLatLng(t.end)],
@@ -317,8 +320,6 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                 ),
               );
             }
-          }
-          if (showIcons) {
             markers.add(
               _badgeMarker(
                 point: _toLatLng(t.start),
@@ -329,13 +330,14 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
             markers.add(
               _badgeMarker(
                 point: _toLatLng(t.end),
-                label: 'B$qNum',
+                icon: Icons.thermostat,
+                tooltip: 'B$qNum · Thermometer (${t.isHotter ? 'Hotter' : 'Colder'})',
                 color: Colors.deepOrange.shade700,
               ),
             );
           }
         case MeasuringQuestion m:
-          if (showIcons) {
+          if (showMatchedMeasuring) {
             markers.add(
               _badgeMarker(
                 point: _toLatLng(m.seekerPosition),
@@ -343,42 +345,47 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                 color: Colors.indigo,
               ),
             );
-            for (final lm in m.landmarks) {
-              markers.add(
-                _badgeMarker(
-                  point: _toLatLng(lm),
-                  label: 'L$qNum',
-                  color: Colors.deepPurple,
+            if (m.landmarks.isNotEmpty) {
+              final nearest = _nearestByLocation(
+                m.seekerPosition,
+                m.landmarks,
+                (lm) => lm,
+              );
+              final resolvedName = widget.controller.resolveLandmarkName(
+                m.category,
+                nearest,
+                fallback: m.categoryDisplay,
+              );
+              matchedMeasuringPairs.add(
+                (seeker: m.seekerPosition, nearest: nearest),
+              );
+              if (!matchedMeasuringLocations
+                  .any((p) => GeoMath.haversineMeters(p, nearest) < 5.0)) {
+                matchedMeasuringLocations.add(nearest);
+                markers.add(
+                  _landmarkPreviewMarker(
+                    point: _toLatLng(nearest),
+                    name: resolvedName,
+                    category: m.category,
+                    seekerLoc: m.seekerPosition,
+                    hiderLoc: previewHiderLoc,
+                  ),
+                );
+              }
+              polylines.add(
+                Polyline(
+                  points: [_toLatLng(m.seekerPosition), _toLatLng(nearest)],
+                  color: Colors.deepPurple.shade400,
+                  strokeWidth: 2.0,
+                  pattern: StrokePattern.dashed(segments: const [8, 5]),
                 ),
               );
             }
-          }
-          if (showLines && m.landmarks.isNotEmpty) {
-            var nearest = m.landmarks.first;
-            var minDist = GeoMath.haversineMeters(m.seekerPosition, nearest);
-            for (final lm in m.landmarks.skip(1)) {
-              final d = GeoMath.haversineMeters(m.seekerPosition, lm);
-              if (d < minDist) {
-                minDist = d;
-                nearest = lm;
-              }
-            }
-            polylines.add(
-              Polyline(
-                points: [_toLatLng(m.seekerPosition), _toLatLng(nearest)],
-                color: Colors.deepPurple.shade400,
-                strokeWidth: 2.0,
-                pattern: StrokePattern.dashed(segments: const [8, 5]),
-              ),
-            );
           }
       }
     }
 
     // 6. Draft Question Previews (Radar radius, Thermometer bisector, Landmarks)
-    final previewHiderLoc = widget.controller.shouldShowHiderGroupPinOnMap
-        ? widget.controller.effectiveHiderGroupLocation
-        : null;
     final draftRadarCenter = widget.controller.draftRadarCenter;
     final draftRadarRadius = widget.controller.draftRadarRadiusMeters;
     final activeTool = widget.controller.activeTool;
@@ -392,56 +399,48 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     if (radarPreviewCenter != null) {
       final previewRadius =
           draftRadarRadius ?? game.size.radarPresetsMeters.first;
-      if (previewRadius > 0) {
-        if (showLines || isPlacingRadar) {
-          circles.add(
-            CircleMarker(
-              point: _toLatLng(radarPreviewCenter),
-              radius: previewRadius,
-              useRadiusInMeter: true,
-              color: Colors.teal.withValues(alpha: 0.10),
-              borderColor: Colors.teal.shade600,
-              borderStrokeWidth: 2.2,
-            ),
-          );
-        }
-        if (showIcons || isPlacingRadar) {
-          markers.add(
-            _pillLabelMarker(
-              point: _toLatLng(radarPreviewCenter),
-              label: 'R: ${GeoMath.formatMeters(previewRadius)}',
-              color: Colors.teal.shade700,
-              yOffset: 26,
-            ),
-          );
-        }
+      if (previewRadius > 0 && (showGuides || isPlacingRadar)) {
+        circles.add(
+          CircleMarker(
+            point: _toLatLng(radarPreviewCenter),
+            radius: previewRadius,
+            useRadiusInMeter: true,
+            color: Colors.teal.withValues(alpha: 0.10),
+            borderColor: Colors.teal.shade600,
+            borderStrokeWidth: 2.2,
+          ),
+        );
+        markers.add(
+          _pillLabelMarker(
+            point: _toLatLng(radarPreviewCenter),
+            label: 'R: ${GeoMath.formatMeters(previewRadius)}',
+            color: Colors.teal.shade700,
+            yOffset: 26,
+          ),
+        );
       }
-      if (previewHiderLoc != null && previewRadius > 0) {
+      if (previewHiderLoc != null && previewRadius > 0 && showGuides) {
         final d = GeoMath.haversineMeters(radarPreviewCenter, previewHiderLoc);
         final isHit = d <= previewRadius;
         final lineColor = isHit ? Colors.teal.shade700 : Colors.red.shade700;
-        if (showLines) {
-          polylines.add(
-            Polyline(
-              points: [_toLatLng(radarPreviewCenter), _toLatLng(previewHiderLoc)],
-              color: lineColor,
-              strokeWidth: 2.2,
-              pattern: StrokePattern.dashed(segments: const [8, 5]),
-            ),
-          );
-        }
-        if (showIcons) {
-          markers.add(
-            _pillLabelMarker(
-              point: _midpointLatLng(radarPreviewCenter, previewHiderLoc),
-              label: '${GeoMath.formatMeters(d)} (${isHit ? 'IN' : 'OUT'})',
-              color: lineColor,
-            ),
-          );
-        }
+        polylines.add(
+          Polyline(
+            points: [_toLatLng(radarPreviewCenter), _toLatLng(previewHiderLoc)],
+            color: lineColor,
+            strokeWidth: 2.2,
+            pattern: StrokePattern.dashed(segments: const [8, 5]),
+          ),
+        );
+        markers.add(
+          _pillLabelMarker(
+            point: _midpointLatLng(radarPreviewCenter, previewHiderLoc),
+            label: '${GeoMath.formatMeters(d)} (${isHit ? 'IN' : 'OUT'})',
+            color: lineColor,
+          ),
+        );
       }
     }
-    if (draftRadarCenter != null && showIcons) {
+    if (draftRadarCenter != null && (showGuides || isPlacingRadar)) {
       markers.add(
         _badgeMarker(
           point: _toLatLng(draftRadarCenter),
@@ -472,7 +471,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
           : (thermoRangeOrigin == draftEnd
               ? Colors.deepOrange.shade700
               : Colors.blue.shade700);
-      if (showLines || isPlacingThermo) {
+      if (showGuides || isPlacingThermo) {
         circles.add(
           CircleMarker(
             point: _toLatLng(thermoRangeOrigin),
@@ -483,8 +482,6 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
             borderStrokeWidth: isPlacingThermo ? 3.0 : 2.0,
           ),
         );
-      }
-      if (showIcons || isPlacingThermo) {
         final rimPoint = GeoMath.destinationPoint(
           thermoRangeOrigin,
           thermoTarget,
@@ -499,7 +496,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
         );
       }
     }
-    if (draftStart != null && (showIcons || isPlacingThermo)) {
+    if (draftStart != null && (showGuides || isPlacingThermo)) {
       markers.add(
         _badgeMarker(
           point: _toLatLng(draftStart),
@@ -508,7 +505,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
         ),
       );
     }
-    if (draftEnd != null && (showIcons || isPlacingThermo)) {
+    if (draftEnd != null && (showGuides || isPlacingThermo)) {
       markers.add(
         _badgeMarker(
           point: _toLatLng(draftEnd),
@@ -517,27 +514,23 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
         ),
       );
     }
-    if (draftStart != null && draftEnd != null) {
+    if (draftStart != null && draftEnd != null && showGuides) {
       final abDist = GeoMath.haversineMeters(draftStart, draftEnd);
-      if (showLines) {
-        polylines.add(
-          Polyline(
-            points: [_toLatLng(draftStart), _toLatLng(draftEnd)],
-            color: Colors.deepOrange.shade600,
-            strokeWidth: 3.0,
-            pattern: StrokePattern.dashed(segments: const [10, 6]),
-          ),
-        );
-      }
-      if (showIcons) {
-        markers.add(
-          _pillLabelMarker(
-            point: _midpointLatLng(draftStart, draftEnd),
-            label: 'A→B ${GeoMath.formatMeters(abDist)}',
-            color: Colors.deepOrange.shade700,
-          ),
-        );
-      }
+      polylines.add(
+        Polyline(
+          points: [_toLatLng(draftStart), _toLatLng(draftEnd)],
+          color: Colors.deepOrange.shade600,
+          strokeWidth: 3.0,
+          pattern: StrokePattern.dashed(segments: const [10, 6]),
+        ),
+      );
+      markers.add(
+        _pillLabelMarker(
+          point: _midpointLatLng(draftStart, draftEnd),
+          label: 'A→B ${GeoMath.formatMeters(abDist)}',
+          color: Colors.deepOrange.shade700,
+        ),
+      );
       final bisectorBounds = game.allRegionBoundaryPoints.length >= 3
           ? game.allRegionBoundaryPoints
           : [
@@ -550,7 +543,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
         end: draftEnd,
         gameAreaOuter: bisectorBounds,
       );
-      if (showLines && bisector.length == 2) {
+      if (bisector.length == 2) {
         polylines.add(
           Polyline(
             points: bisector.map(_toLatLng).toList(),
@@ -560,7 +553,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
           ),
         );
       }
-      if (showLines && previewHiderLoc != null) {
+      if (previewHiderLoc != null) {
         polylines.add(
           Polyline(
             points: [_toLatLng(draftStart), _toLatLng(previewHiderLoc)],
@@ -581,7 +574,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     }
 
     final measuringSeeker = widget.controller.draftMeasuringSeeker;
-    if (measuringSeeker != null && showIcons) {
+    if (measuringSeeker != null && showMatchedMeasuring) {
       markers.add(
         _badgeMarker(
           point: _toLatLng(measuringSeeker),
@@ -591,22 +584,34 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
       );
     }
 
-    final previewLandmarks = widget.controller.previewLandmarksForMap;
+    final matchedCandidates =
+        widget.controller.askedMeasuringCandidateLandmarksForMap;
+    final allPreviewLandmarks = widget.controller.previewLandmarksForMap;
     final effectiveSeeker = measuringSeeker ??
         widget.controller.effectiveSeekerGroupLocation ??
         widget.controller.currentLocation;
-    if (previewLandmarks.isNotEmpty) {
+
+    bool hasLandmarkMarkerAt(GeoPoint pt) =>
+        matchedMeasuringLocations
+            .any((p) => GeoMath.haversineMeters(p, pt) < 5.0) ||
+        allPreviewLandmarks
+            .any((p) => GeoMath.haversineMeters(p.location, pt) < 5.0);
+
+    if (showMatchedMeasuring && matchedCandidates.isNotEmpty) {
       if (effectiveSeeker != null) {
-        var nearest = previewLandmarks.first;
-        var minDist = GeoMath.haversineMeters(effectiveSeeker, nearest.location);
-        for (final lm in previewLandmarks.skip(1)) {
-          final d = GeoMath.haversineMeters(effectiveSeeker, lm.location);
-          if (d < minDist) {
-            minDist = d;
-            nearest = lm;
-          }
-        }
-        if (showLines) {
+        final nearest = _nearestByLocation(
+          effectiveSeeker,
+          matchedCandidates,
+          (lm) => lm.location,
+        );
+        final minDist =
+            GeoMath.haversineMeters(effectiveSeeker, nearest.location);
+        final alreadyMatchedForAsked = matchedMeasuringPairs.any(
+          (p) =>
+              GeoMath.haversineMeters(p.seeker, effectiveSeeker) < 5.0 &&
+              GeoMath.haversineMeters(p.nearest, nearest.location) < 1.0,
+        );
+        if (!alreadyMatchedForAsked) {
           polylines.add(
             Polyline(
               points: [_toLatLng(effectiveSeeker), _toLatLng(nearest.location)],
@@ -615,8 +620,6 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
               pattern: StrokePattern.dashed(segments: const [8, 5]),
             ),
           );
-        }
-        if (showIcons) {
           markers.add(
             _pillLabelMarker(
               point: _midpointLatLng(effectiveSeeker, nearest.location),
@@ -624,62 +627,85 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
               color: Colors.indigo.shade700,
             ),
           );
+          if (!hasLandmarkMarkerAt(nearest.location)) {
+            matchedMeasuringLocations.add(nearest.location);
+            markers.add(
+              _landmarkPreviewMarker(
+                point: _toLatLng(nearest.location),
+                name: nearest.name,
+                category: nearest.category,
+                seekerLoc: effectiveSeeker,
+                hiderLoc: previewHiderLoc,
+              ),
+            );
+          }
         }
       }
       if (previewHiderLoc != null) {
-        var hNearest = previewLandmarks.first;
-        var hMin = GeoMath.haversineMeters(previewHiderLoc, hNearest.location);
-        for (final lm in previewLandmarks.skip(1)) {
-          final d = GeoMath.haversineMeters(previewHiderLoc, lm.location);
-          if (d < hMin) {
-            hMin = d;
-            hNearest = lm;
-          }
-        }
-        if (showLines) {
-          polylines.add(
-            Polyline(
-              points: [_toLatLng(previewHiderLoc), _toLatLng(hNearest.location)],
-              color: Colors.green.shade600,
-              strokeWidth: 2.0,
-              pattern: StrokePattern.dashed(segments: const [8, 5]),
-            ),
-          );
-        }
-        if (showIcons) {
+        final hNearest = _nearestByLocation(
+          previewHiderLoc,
+          matchedCandidates,
+          (lm) => lm.location,
+        );
+        final hMin =
+            GeoMath.haversineMeters(previewHiderLoc, hNearest.location);
+        polylines.add(
+          Polyline(
+            points: [_toLatLng(previewHiderLoc), _toLatLng(hNearest.location)],
+            color: Colors.green.shade600,
+            strokeWidth: 2.0,
+            pattern: StrokePattern.dashed(segments: const [8, 5]),
+          ),
+        );
+        markers.add(
+          _pillLabelMarker(
+            point: _midpointLatLng(previewHiderLoc, hNearest.location),
+            label: 'H nearest: ${GeoMath.formatMeters(hMin)}',
+            color: Colors.green.shade700,
+          ),
+        );
+        if (!hasLandmarkMarkerAt(hNearest.location)) {
+          matchedMeasuringLocations.add(hNearest.location);
           markers.add(
-            _pillLabelMarker(
-              point: _midpointLatLng(previewHiderLoc, hNearest.location),
-              label: 'H nearest: ${GeoMath.formatMeters(hMin)}',
-              color: Colors.green.shade700,
+            _landmarkPreviewMarker(
+              point: _toLatLng(hNearest.location),
+              name: hNearest.name,
+              category: hNearest.category,
+              seekerLoc: effectiveSeeker,
+              hiderLoc: previewHiderLoc,
             ),
           );
         }
       }
     }
 
-    if (showIcons) {
-      for (var i = 0; i < previewLandmarks.length; i++) {
-        final lm = previewLandmarks[i];
-        markers.add(
-          _landmarkPreviewMarker(
-            point: _toLatLng(lm.location),
-            name: lm.name,
-            category: lm.category,
-            seekerLoc: effectiveSeeker,
-            hiderLoc: previewHiderLoc,
-          ),
-        );
+    for (var i = 0; i < allPreviewLandmarks.length; i++) {
+      final lm = allPreviewLandmarks[i];
+      if (matchedMeasuringLocations
+          .any((p) => GeoMath.haversineMeters(p, lm.location) < 5.0)) {
+        continue;
       }
+      markers.add(
+        _landmarkPreviewMarker(
+          point: _toLatLng(lm.location),
+          name: lm.name,
+          category: lm.category,
+          seekerLoc: effectiveSeeker,
+          hiderLoc: previewHiderLoc,
+        ),
+      );
     }
 
     // 6.5 Train Stations in Region / Custom List
+    final hidingStation = game.hidingStation;
     if (game.showStationsOnMap) {
       final hasArea = game.hasGameArea;
       final zoneRadius = game.size.hidingZoneRadiusMeters;
       for (final station in game.activeStations) {
         final isValid = widget.controller.isStationInValidRegion(station);
         final isCustom = station.source == StationSource.custom;
+        final isHidingZone = hidingStation != null &&
+            GeoMath.haversineMeters(station.location, hidingStation) < 1.0;
 
         if (game.showStationHidingZones && (!hasArea || isValid)) {
           circles.add(
@@ -701,14 +727,13 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
         markers.add(
           Marker(
             point: _toLatLng(station.location),
-            width: 28,
-            height: 28,
+            width: isHidingZone ? 32 : 28,
+            height: isHidingZone ? 32 : 28,
             child: GestureDetector(
               onTap: () => showStationDetailSheet(
                 context,
                 widget.controller,
                 station,
-                onFocusPoint: _focusOnPoint,
               ),
               child: Tooltip(
                 message: station.name,
@@ -718,8 +743,10 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                     color: markerColor,
                     shape: BoxShape.circle,
                     border: Border.all(
-                      color: isCustom ? Colors.amber.shade200 : Colors.white,
-                      width: 1.8,
+                      color: isHidingZone
+                          ? Colors.blue.shade600
+                          : (isCustom ? Colors.amber.shade200 : Colors.white),
+                      width: isHidingZone ? 3.2 : 1.8,
                     ),
                     boxShadow: const [
                       BoxShadow(
@@ -742,25 +769,17 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
       }
     }
 
-    // 7. Hiding Zone Station Marker + 500 m / 1 km Circle
-    if (game.hidingStation != null) {
-      final station = game.hidingStation!;
+    // 7. Hiding Zone Blue Outline Circle (no overlapping badge blocking station taps)
+    if (hidingStation != null) {
       final radius = game.size.hidingZoneRadiusMeters;
       circles.add(
         CircleMarker(
-          point: _toLatLng(station),
+          point: _toLatLng(hidingStation),
           radius: radius,
           useRadiusInMeter: true,
-          color: Colors.indigo.withValues(alpha: 0.14),
-          borderColor: Colors.indigo,
-          borderStrokeWidth: 2.0,
-        ),
-      );
-      markers.add(
-        _badgeMarker(
-          point: _toLatLng(station),
-          label: 'H',
-          color: Colors.indigo.shade800,
+          color: Colors.blue.withValues(alpha: 0.08),
+          borderColor: Colors.blue.shade700,
+          borderStrokeWidth: 2.5,
         ),
       );
     }
@@ -869,6 +888,41 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     );
   }
 
+  T _nearestByLocation<T>(
+    GeoPoint origin,
+    Iterable<T> items,
+    GeoPoint Function(T item) locationOf,
+  ) {
+    final iterator = items.iterator;
+    iterator.moveNext();
+    var nearest = iterator.current;
+    var minDist = GeoMath.haversineMeters(origin, locationOf(nearest));
+    while (iterator.moveNext()) {
+      final candidate = iterator.current;
+      final d = GeoMath.haversineMeters(origin, locationOf(candidate));
+      if (d < minDist) {
+        minDist = d;
+        nearest = candidate;
+      }
+    }
+    return nearest;
+  }
+
+  IconData _landmarkCategoryIcon(MeasuringCategory category) => switch (category) {
+        MeasuringCategory.hospital => Icons.local_hospital,
+        MeasuringCategory.commercialAirport => Icons.flight,
+        MeasuringCategory.highSpeedTrainLine => Icons.directions_railway,
+        MeasuringCategory.railStation => Icons.train,
+        MeasuringCategory.border => Icons.flag,
+        MeasuringCategory.coastlineOrWater => Icons.water,
+        MeasuringCategory.mountainOrPeak => Icons.terrain,
+        MeasuringCategory.park => Icons.park,
+        MeasuringCategory.museum => Icons.museum,
+        MeasuringCategory.library => Icons.local_library,
+        MeasuringCategory.zooOrThemePark => Icons.attractions,
+        MeasuringCategory.custom => Icons.place,
+      };
+
   Marker _landmarkPreviewMarker({
     required LatLng point,
     required String name,
@@ -877,24 +931,11 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     GeoPoint? hiderLoc,
   }) {
     final geo = GeoPoint(point.latitude, point.longitude);
-    final icon = switch (category) {
-      MeasuringCategory.hospital => Icons.local_hospital,
-      MeasuringCategory.commercialAirport => Icons.flight,
-      MeasuringCategory.highSpeedTrainLine => Icons.directions_railway,
-      MeasuringCategory.railStation => Icons.train,
-      MeasuringCategory.border => Icons.flag,
-      MeasuringCategory.coastlineOrWater => Icons.water,
-      MeasuringCategory.mountainOrPeak => Icons.terrain,
-      MeasuringCategory.park => Icons.park,
-      MeasuringCategory.museum => Icons.museum,
-      MeasuringCategory.library => Icons.local_library,
-      MeasuringCategory.zooOrThemePark => Icons.attractions,
-      MeasuringCategory.custom => Icons.place,
-    };
+    final icon = _landmarkCategoryIcon(category);
     return Marker(
       point: point,
-      width: 136,
-      height: 46,
+      width: 148,
+      height: 48,
       child: GestureDetector(
         onTap: () {
           final seekerPart = seekerLoc == null
@@ -963,262 +1004,49 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
 
   Marker _badgeMarker({
     required LatLng point,
-    required String label,
+    String? label,
+    IconData? icon,
+    String? tooltip,
     required Color color,
   }) {
+    final badge = Container(
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: color,
+        shape: BoxShape.circle,
+        border: Border.all(color: Colors.white, width: 2),
+        boxShadow: const [
+          BoxShadow(
+            color: Colors.black26,
+            blurRadius: 3,
+            offset: Offset(0, 1),
+          ),
+        ],
+      ),
+      child: icon != null
+          ? Icon(icon, color: Colors.white, size: 17)
+          : Text(
+              label ?? '',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+    );
     return Marker(
       point: point,
       width: 34,
       height: 34,
-      child: Container(
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: color,
-          shape: BoxShape.circle,
-          border: Border.all(color: Colors.white, width: 2),
-          boxShadow: const [
-            BoxShadow(
-              color: Colors.black26,
-              blurRadius: 3,
-              offset: Offset(0, 1),
-            ),
-          ],
-        ),
-        child: Text(
-          label,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-      ),
+      child: tooltip != null ? Tooltip(message: tooltip, child: badge) : badge,
     );
   }
 
-  Future<void> _showGameAreaMenu() async {
-    await showModalBottomSheet<void>(
-      context: context,
-      useSafeArea: true,
-      builder: (ctx) {
-        final hasArea = widget.controller.activeGame.hasGameArea;
-        return Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                'Game Area Setup',
-                style: Theme.of(ctx).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Draw a custom polygon around your play region or create a quick metric radius around the current map center.',
-                style: Theme.of(ctx).textTheme.bodySmall,
-              ),
-              const SizedBox(height: 12),
-              ListTile(
-                leading: const Icon(Icons.location_city),
-                title: const Text('Pick Cities or Regions'),
-                subtitle: const Text(
-                  'Search and add one or multiple city boundaries',
-                ),
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  showCityRegionPickerSheet(
-                    context,
-                    widget.controller,
-                    onDone: () {
-                      _fitGameArea();
-                      if (widget.controller.activeGame.hasGameArea) {
-                        _promptFetchStationsIfNeeded();
-                      }
-                    },
-                  );
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.polyline),
-                title: Text(
-                  hasArea ? 'Edit / Redraw Polygon' : 'Draw Custom Polygon',
-                ),
-                subtitle: const Text('Tap points on the map to outline the boundary'),
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  widget.controller
-                      .setActiveTool(MapPlacementTool.drawGameArea);
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.radio_button_unchecked),
-                title: const Text('Quick Circle Area (5 km — Small)'),
-                onTap: () async {
-                  Navigator.of(ctx).pop();
-                  await widget.controller.setPresetCircleGameArea(
-                    _toGeoPoint(_cameraCenter),
-                    5000,
-                  );
-                  _fitGameArea();
-                  _promptFetchStationsIfNeeded();
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.radio_button_unchecked),
-                title: const Text('Quick Circle Area (15 km — Medium)'),
-                onTap: () async {
-                  Navigator.of(ctx).pop();
-                  await widget.controller.setPresetCircleGameArea(
-                    _toGeoPoint(_cameraCenter),
-                    15000,
-                  );
-                  _fitGameArea();
-                  _promptFetchStationsIfNeeded();
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.public),
-                title: const Text('Quick Circle Area (50 km — Large)'),
-                onTap: () async {
-                  Navigator.of(ctx).pop();
-                  await widget.controller.setPresetCircleGameArea(
-                    _toGeoPoint(_cameraCenter),
-                    50000,
-                  );
-                  _fitGameArea();
-                  _promptFetchStationsIfNeeded();
-                },
-              ),
-              if (hasArea)
-                ListTile(
-                  leading: const Icon(Icons.delete_outline, color: Colors.red),
-                  title: const Text(
-                    'Clear Game Area',
-                    style: TextStyle(color: Colors.red),
-                  ),
-                  onTap: () async {
-                    Navigator.of(ctx).pop();
-                    await widget.controller.clearGameArea();
-                  },
-                ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  Future<void> _showMockGpsSheet() => showDebugMenuSheet(
+  Future<void> _showDebugSheet() => showDebugMenuSheet(
         context,
         widget.controller,
         fallbackCenter: _toGeoPoint(_cameraCenter),
       );
-
-  Future<void> _showMapLayersSheet() async {
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (ctx) => ListenableBuilder(
-        listenable: widget.controller,
-        builder: (ctx, _) {
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.layers, color: Color(0xFF0F766E)),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text(
-                          'Map Layers & Guides',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        onPressed: () => Navigator.of(ctx).pop(),
-                        icon: const Icon(Icons.close),
-                      ),
-                    ],
-                  ),
-                  MapVisualSettingsSection(controller: widget.controller),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  Future<void> _showHidingZoneSheet() async {
-    final game = widget.controller.activeGame;
-    final radiusLabel = GeoMath.formatMeters(game.size.hidingZoneRadiusMeters);
-    await showModalBottomSheet<void>(
-      context: context,
-      useSafeArea: true,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              'Hiding Zone ($radiusLabel radius)',
-              style: Theme.of(ctx).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'For ${game.size.label} games, the hider must stay within $radiusLabel of their chosen transit station.',
-              style: Theme.of(ctx).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              onPressed: () {
-                Navigator.of(ctx).pop();
-                widget.controller.setActiveTool(MapPlacementTool.hidingStation);
-              },
-              icon: const Icon(Icons.pin_drop),
-              label: const Text('Tap Map to Place Station'),
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: () async {
-                Navigator.of(ctx).pop();
-                final gps = await widget.controller.fetchCurrentLocation();
-                if (gps != null) {
-                  await widget.controller.setHidingStation(gps);
-                }
-              },
-              icon: const Icon(Icons.gps_fixed),
-              label: const Text('Place at My Current GPS'),
-            ),
-            if (game.hidingStation != null) ...[
-              const SizedBox(height: 8),
-              TextButton.icon(
-                onPressed: () async {
-                  Navigator.of(ctx).pop();
-                  await widget.controller.setHidingStation(null);
-                },
-                icon: const Icon(Icons.clear, color: Colors.red),
-                label: const Text(
-                  'Clear Hiding Zone Marker',
-                  style: TextStyle(color: Colors.red),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
 
   void _onMapTap(LatLng latLng) {
     final prevTool = widget.controller.activeTool;
@@ -1345,42 +1173,39 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                     totalStationCount: game.activeStations.length,
                     validStationCount: widget.controller.validActiveStationCount,
                     isFetchingStations: widget.controller.isFetchingStations,
-                    onSetupArea: _showGameAreaMenu,
-                    onFitArea: _fitGameArea,
                     onCenterGps: _centerOnGps,
-                    onOpenStations: () => showStationsSheet(
-                      context,
-                      widget.controller,
-                      fallbackCenter: _toGeoPoint(_cameraCenter),
-                      onFocusPoint: _focusOnPoint,
-                    ),
-                    onOpenZone: _showHidingZoneSheet,
-                    onOpenLayers: _showMapLayersSheet,
                     useMockGps: widget.controller.useMockGps,
                     isLocating: widget.controller.isLocating,
+                    mockGpsLocation: widget.controller.mockGpsLocation,
+                    mockGpsExpanded: _mockGpsExpanded,
+                    onToggleMockGpsExpanded: () {
+                      setState(() => _mockGpsExpanded = !_mockGpsExpanded);
+                    },
+                    onTapMapToMoveMock: () {
+                      widget.controller.setActiveTool(MapPlacementTool.mockGps);
+                    },
+                    lobbyEnabled: game.lobby.enabled,
+                    lobbyExpanded: _lobbyExpanded,
+                    lobbyRoomCode: game.lobby.roomCode,
+                    lobbyHasSeekerGps:
+                        widget.controller.effectiveSeekerGroupLocation != null,
+                    lobbyHasHiderGps:
+                        widget.controller.effectiveHiderGroupLocation != null,
+                    isSyncingLobby: widget.controller.isSyncingLobby,
+                    onToggleLobbyExpanded: () {
+                      setState(() => _lobbyExpanded = !_lobbyExpanded);
+                    },
+                    onSyncLobbyNow: () =>
+                        widget.controller.syncLobbyNow(forcePoll: true),
+                    onOpenLobbySheet: () =>
+                        showLobbySheet(context, widget.controller),
                   ),
-                  if (widget.controller.useMockGps &&
-                      tool == MapPlacementTool.none) ...[
-                    const SizedBox(height: 6),
-                    _MockGpsBar(
-                      controller: widget.controller,
-                      onOpenSheet: _showMockGpsSheet,
-                    ),
-                  ],
-                  if (game.lobby.enabled && tool == MapPlacementTool.none) ...[
-                    const SizedBox(height: 6),
-                    _LobbyStatusBar(
-                      controller: widget.controller,
-                      onOpenLobby: () =>
-                          showLobbySheet(context, widget.controller),
-                    ),
-                  ],
                   if (widget.controller.isQuestionWaitActive &&
                       tool == MapPlacementTool.none) ...[
                     const SizedBox(height: 6),
                     _QuestionWaitBanner(
                       controller: widget.controller,
-                      onOpenDebug: _showMockGpsSheet,
+                      onOpenDebug: _showDebugSheet,
                     ),
                   ],
                   if (tool != MapPlacementTool.none) ...[
@@ -1453,13 +1278,25 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                               ),
                             ),
                           ),
-                          if (game.questions.isNotEmpty)
+                          if (game.questions.isNotEmpty ||
+                              widget.controller.canRedoQuestion) ...[
                             IconButton(
                               tooltip: 'Undo last question',
-                              onPressed: () =>
-                                  widget.controller.undoLastQuestion(),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: game.questions.isNotEmpty
+                                  ? () => widget.controller.undoLastQuestion()
+                                  : null,
                               icon: const Icon(Icons.undo),
                             ),
+                            IconButton(
+                              tooltip: 'Redo question',
+                              visualDensity: VisualDensity.compact,
+                              onPressed: widget.controller.canRedoQuestion
+                                  ? () => widget.controller.redoLastQuestion()
+                                  : null,
+                              icon: const Icon(Icons.redo),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -1481,14 +1318,22 @@ class _AreaStatusCard extends StatelessWidget {
     required this.totalStationCount,
     required this.validStationCount,
     required this.isFetchingStations,
-    required this.onSetupArea,
-    required this.onFitArea,
     required this.onCenterGps,
-    required this.onOpenStations,
-    required this.onOpenZone,
-    required this.onOpenLayers,
     required this.useMockGps,
     required this.isLocating,
+    required this.mockGpsLocation,
+    required this.mockGpsExpanded,
+    required this.onToggleMockGpsExpanded,
+    required this.onTapMapToMoveMock,
+    required this.lobbyEnabled,
+    required this.lobbyExpanded,
+    required this.lobbyRoomCode,
+    required this.lobbyHasSeekerGps,
+    required this.lobbyHasHiderGps,
+    required this.isSyncingLobby,
+    required this.onToggleLobbyExpanded,
+    required this.onSyncLobbyNow,
+    required this.onOpenLobbySheet,
   });
 
   final bool gameAreaDefined;
@@ -1497,14 +1342,22 @@ class _AreaStatusCard extends StatelessWidget {
   final int totalStationCount;
   final int validStationCount;
   final bool isFetchingStations;
-  final VoidCallback onSetupArea;
-  final VoidCallback onFitArea;
   final VoidCallback onCenterGps;
-  final VoidCallback onOpenStations;
-  final VoidCallback onOpenZone;
-  final VoidCallback onOpenLayers;
   final bool useMockGps;
   final bool isLocating;
+  final GeoPoint mockGpsLocation;
+  final bool mockGpsExpanded;
+  final VoidCallback onToggleMockGpsExpanded;
+  final VoidCallback onTapMapToMoveMock;
+  final bool lobbyEnabled;
+  final bool lobbyExpanded;
+  final String lobbyRoomCode;
+  final bool lobbyHasSeekerGps;
+  final bool lobbyHasHiderGps;
+  final bool isSyncingLobby;
+  final VoidCallback onToggleLobbyExpanded;
+  final VoidCallback onSyncLobbyNow;
+  final VoidCallback onOpenLobbySheet;
 
   @override
   Widget build(BuildContext context) {
@@ -1527,85 +1380,184 @@ class _AreaStatusCard extends StatelessWidget {
             Row(
               children: [
                 Expanded(
-                  child: InkWell(
-                    onTap: onSetupArea,
-                    borderRadius: BorderRadius.circular(8),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          gameAreaDefined
-                              ? 'Remaining: ${analysis.remainingAreaSqKm.toStringAsFixed(1)} km² (${analysis.remainingPercent.toStringAsFixed(1)}%)'
-                              : 'No Game Area Set',
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        gameAreaDefined
+                            ? '${analysis.remainingAreaSqKm.toStringAsFixed(1)} km² area left (${analysis.remainingPercent.toStringAsFixed(1)}%)'
+                            : 'No Game Area Set',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          gameAreaDefined
-                              ? 'Total ${analysis.totalAreaSqKm.toStringAsFixed(1)} km² • $activeQuestionCount filters$stationSummary'
-                              : 'Tap here to draw polygon or pick a metric radius$stationSummary',
-                          style: theme.textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        gameAreaDefined
+                            ? '$activeQuestionCount filters$stationSummary'
+                            : 'Configure region in Game Setup$stationSummary',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                if (!useMockGps)
+                  IconButton(
+                    tooltip: 'Center on GPS',
+                    onPressed: isLocating ? null : onCenterGps,
+                    icon: isLocating
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.my_location),
+                  ),
+                if (useMockGps)
+                  IconButton(
+                    tooltip: 'Mock GPS Controls',
+                    onPressed: onToggleMockGpsExpanded,
+                    icon: Icon(
+                      Icons.bug_report,
+                      color: mockGpsExpanded
+                          ? Colors.amber.shade900
+                          : Colors.amber.shade700,
+                    ),
+                    style: mockGpsExpanded
+                        ? IconButton.styleFrom(
+                            backgroundColor:
+                                Colors.amber.withValues(alpha: 0.22),
+                          )
+                        : null,
+                  ),
+                if (lobbyEnabled)
+                  IconButton(
+                    tooltip: 'Lobby Controls',
+                    onPressed: onToggleLobbyExpanded,
+                    icon: Icon(
+                      Icons.groups,
+                      color: lobbyExpanded
+                          ? const Color(0xFF0F766E)
+                          : const Color(0xFF14B8A6),
+                    ),
+                    style: lobbyExpanded
+                        ? IconButton.styleFrom(
+                            backgroundColor:
+                                const Color(0xFF0F766E).withValues(alpha: 0.14),
+                          )
+                        : null,
+                  ),
+              ],
+            ),
+            if (useMockGps && mockGpsExpanded) ...[
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.bug_report,
+                          size: 16,
+                          color: Colors.amber.shade900,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Mock GPS: ${mockGpsLocation.latitude.toStringAsFixed(4)}, ${mockGpsLocation.longitude.toStringAsFixed(4)}',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: Colors.amber.shade900,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ],
                     ),
-                  ),
+                    const SizedBox(height: 6),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          _HudPillButton(
+                            icon: Icons.my_location,
+                            label: 'Center Map',
+                            onPressed: onCenterGps,
+                          ),
+                          const SizedBox(width: 6),
+                          _HudPillButton(
+                            icon: Icons.touch_app,
+                            label: 'Tap Map',
+                            onPressed: onTapMapToMoveMock,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-                if (gameAreaDefined)
-                  IconButton(
-                    tooltip: 'Fit Game Area',
-                    onPressed: onFitArea,
-                    icon: const Icon(Icons.fit_screen),
-                  ),
-                IconButton(
-                  tooltip: useMockGps ? 'Center on Mock GPS' : 'Center on GPS',
-                  onPressed: isLocating ? null : onCenterGps,
-                  icon: isLocating
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : Icon(
-                          Icons.my_location,
-                          color: useMockGps ? Colors.amber.shade800 : null,
-                        ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  _HudPillButton(
-                    icon: Icons.polyline,
-                    label: 'Area',
-                    onPressed: onSetupArea,
-                  ),
-                  const SizedBox(width: 6),
-                  _HudPillButton(
-                    icon: Icons.train,
-                    label: 'Stations',
-                    onPressed: onOpenStations,
-                  ),
-                  const SizedBox(width: 6),
-                  _HudPillButton(
-                    icon: Icons.adjust,
-                    label: 'Zone',
-                    onPressed: onOpenZone,
-                  ),
-                  const SizedBox(width: 6),
-                  _HudPillButton(
-                    icon: Icons.layers,
-                    label: 'Layers',
-                    tooltip: 'Map Layers & Guides',
-                    onPressed: onOpenLayers,
-                  ),
-                ],
               ),
-            ),
+            ],
+            if (lobbyEnabled && lobbyExpanded) ...[
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0F766E).withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.groups,
+                          size: 16,
+                          color: Color(0xFF0F766E),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Lobby ${lobbyRoomCode.isEmpty ? 'Local' : lobbyRoomCode} • '
+                            'S:${lobbyHasSeekerGps ? 'OK' : '--'} • H:${lobbyHasHiderGps ? 'OK' : '--'}',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: const Color(0xFF0F766E),
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          _HudPillButton(
+                            icon: Icons.sync,
+                            label: isSyncingLobby ? 'Syncing...' : 'Sync Now',
+                            onPressed: isSyncingLobby ? () {} : onSyncLobbyNow,
+                          ),
+                          const SizedBox(width: 6),
+                          _HudPillButton(
+                            icon: Icons.groups_outlined,
+                            label: 'Manage Lobby',
+                            onPressed: onOpenLobbySheet,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -1618,17 +1570,15 @@ class _HudPillButton extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onPressed,
-    this.tooltip,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback onPressed;
-  final String? tooltip;
 
   @override
   Widget build(BuildContext context) {
-    final btn = OutlinedButton.icon(
+    return OutlinedButton.icon(
       style: OutlinedButton.styleFrom(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         minimumSize: const Size(0, 30),
@@ -1639,7 +1589,6 @@ class _HudPillButton extends StatelessWidget {
       icon: Icon(icon, size: 15),
       label: Text(label, style: const TextStyle(fontSize: 12)),
     );
-    return tooltip == null ? btn : Tooltip(message: tooltip!, child: btn);
   }
 }
 
@@ -1761,20 +1710,20 @@ class _PlacementBanner extends StatelessWidget {
                     icon: const Icon(Icons.check, size: 18),
                     label: const Text('Done Adding'),
                   ),
-                if (tool == MapPlacementTool.thermometerEnd &&
-                    controller.draftThermoStart != null &&
-                    controller.draftThermoEnd != null)
+                if (tool == MapPlacementTool.thermometerStart ||
+                    tool == MapPlacementTool.thermometerEnd)
                   FilledButton(
                     onPressed: () {
                       controller.setActiveTool(MapPlacementTool.none);
                       onReopenThermo();
                     },
                     child: const Text('Back to Thermo'),
+                  )
+                else
+                  TextButton(
+                    onPressed: controller.cancelPlacement,
+                    child: const Text('Cancel'),
                   ),
-                TextButton(
-                  onPressed: controller.cancelPlacement,
-                  child: const Text('Cancel'),
-                ),
               ],
             ),
           ],
@@ -1814,133 +1763,6 @@ class _ActionButton extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _MockGpsBar extends StatelessWidget {
-  const _MockGpsBar({
-    required this.controller,
-    required this.onOpenSheet,
-  });
-
-  final GameController controller;
-  final VoidCallback onOpenSheet;
-
-  @override
-  Widget build(BuildContext context) {
-    final pos = controller.mockGpsLocation;
-    return Card(
-      color: Colors.amber.shade100,
-      elevation: 3,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        child: Row(
-          children: [
-            Icon(Icons.bug_report, size: 18, color: Colors.amber.shade900),
-            const SizedBox(width: 6),
-            Expanded(
-              child: InkWell(
-                onTap: onOpenSheet,
-                child: Text(
-                  'Mock GPS: ${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.amber.shade900,
-                  ),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ),
-            TextButton(
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                minimumSize: const Size(0, 32),
-              ),
-              onPressed: () => controller.moveMockGps(
-                meters: 1000,
-                bearingRadians: 0,
-              ),
-              child: const Text('+1km N'),
-            ),
-            TextButton(
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                minimumSize: const Size(0, 32),
-              ),
-              onPressed: () => controller.setActiveTool(MapPlacementTool.mockGps),
-              child: const Text('Move'),
-            ),
-            IconButton(
-              tooltip: 'Disable Mock GPS',
-              visualDensity: VisualDensity.compact,
-              onPressed: () => controller.setMockGpsEnabled(false),
-              icon: const Icon(Icons.close, size: 18),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _LobbyStatusBar extends StatelessWidget {
-  const _LobbyStatusBar({
-    required this.controller,
-    required this.onOpenLobby,
-  });
-
-  final GameController controller;
-  final VoidCallback onOpenLobby;
-
-  @override
-  Widget build(BuildContext context) {
-    final lobby = controller.lobby;
-    final hasSeeker = controller.effectiveSeekerGroupLocation != null;
-    final hasHider = controller.effectiveHiderGroupLocation != null;
-    return Card(
-      color: const Color(0xFFE6FFFA),
-      elevation: 3,
-      child: InkWell(
-        onTap: onOpenLobby,
-        borderRadius: BorderRadius.circular(12),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          child: Row(
-            children: [
-              const Icon(Icons.groups, size: 18, color: Color(0xFF0F766E)),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  'Lobby ${lobby.roomCode.isEmpty ? 'Local' : lobby.roomCode} • '
-                  'S:${hasSeeker ? 'OK' : '--'} • H:${hasHider ? 'OK' : '--'}',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: Color(0xFF0F766E),
-                  ),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              IconButton(
-                tooltip: 'Sync Lobby GPS Now',
-                visualDensity: VisualDensity.compact,
-                onPressed: controller.isSyncingLobby
-                    ? null
-                    : () => controller.syncLobbyNow(forcePoll: true),
-                icon: controller.isSyncingLobby
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.sync, size: 18),
-              ),
-            ],
-          ),
         ),
       ),
     );

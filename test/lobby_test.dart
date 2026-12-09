@@ -369,6 +369,25 @@ void main() {
       expect(joiner.activeGame.role, PlayerRole.seeker);
       expect(joiner.activeGame.hasGameArea, isTrue);
 
+      // Host (Hider) tracks a curse -> Joiner (Seeker) syncs and clears it -> Host gets alert
+      await host.addCardFromCatalog(CardCatalog.curses.first);
+      expect(host.activeGame.activeCurses.length, 1);
+      await joiner.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(joiner.activeGame.activeCurses.length, 1);
+
+      await joiner.clearCurse(joiner.activeGame.activeCurses.single.id);
+      expect(joiner.activeGame.activeCurses, isEmpty);
+
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(host.activeGame.activeCurses, isEmpty);
+      expect(host.pendingClearedCurseAlerts.length, 1);
+      expect(
+        host.pendingClearedCurseAlerts.single.name,
+        'Curse of the Ransom Note',
+      );
+      host.dismissClearedCurseAlert(host.pendingClearedCurseAlerts.single.id);
+      expect(host.pendingClearedCurseAlerts, isEmpty);
+
       host.dispose();
       joiner.dispose();
     });
