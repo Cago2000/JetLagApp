@@ -13,6 +13,7 @@ import '../services/game_storage_service.dart';
 import '../services/game_transfer_service.dart';
 import '../services/landmark_search_service.dart';
 import '../services/lobby_sync_service.dart';
+import '../services/local_notification_service.dart';
 import '../services/location_service.dart';
 import '../services/region_search_service.dart';
 import '../services/train_station_service.dart';
@@ -42,13 +43,16 @@ class GameController extends ChangeNotifier {
     GameTransferService? transferService,
     LandmarkSearchService? landmarkService,
     LobbySyncService? lobbySyncService,
+    LocalNotificationService? notificationService,
   })  : _storage = storage ?? GameStorageService(),
         _locationService = locationService ?? LocationService(),
         _stationService = stationService ?? TrainStationService(),
         _regionSearchService = regionSearchService ?? RegionSearchService(),
         _transferService = transferService ?? GameTransferService(),
         _landmarkService = landmarkService ?? LandmarkSearchService(),
-        _lobbySyncService = lobbySyncService ?? LobbySyncService();
+        _lobbySyncService = lobbySyncService ?? LobbySyncService(),
+        _notificationService =
+            notificationService ?? LocalNotificationService();
 
   static const _uuid = Uuid();
 
@@ -59,12 +63,14 @@ class GameController extends ChangeNotifier {
   final GameTransferService _transferService;
   final LandmarkSearchService _landmarkService;
   final LobbySyncService _lobbySyncService;
+  final LocalNotificationService _notificationService;
 
   List<JetLagGame> _games = [];
   late JetLagGame _activeGame;
   RegionAnalysis _analysis = const RegionAnalysis.empty();
 
   bool _isInitialized = false;
+  bool _isDisposed = false;
   bool _isLocating = false;
   GeoPoint? _currentLocation;
   String? _locationError;
@@ -78,6 +84,7 @@ class GameController extends ChangeNotifier {
 
   // City / region search state
   bool _isSearchingRegions = false;
+  bool _isFetchingDistricts = false;
   String? _regionSearchError;
   List<RegionPlace> _regionSearchResults = const [];
 
@@ -123,6 +130,9 @@ class GameController extends ChangeNotifier {
   final List<TrackedQuestion> _redoQuestions = <TrackedQuestion>[];
   final List<HiderCard> _pendingClearedCurseAlerts = <HiderCard>[];
   final Set<String> _acknowledgedClearedCurseIds = <String>{};
+  final List<TrackedQuestion> _pendingSeekerAnswerAlerts = <TrackedQuestion>[];
+  final Set<String> _notifiedHiderQuestionIds = <String>{};
+  final Set<String> _notifiedSeekerAnswerIds = <String>{};
 
   Timer? _ticker;
   Timer? _lobbyTimer;
@@ -160,6 +170,12 @@ class GameController extends ChangeNotifier {
   bool get canRedoQuestion => _redoQuestions.isNotEmpty;
   List<HiderCard> get pendingClearedCurseAlerts =>
       List.unmodifiable(_pendingClearedCurseAlerts);
+  List<TrackedQuestion> get pendingSeekerAnswerAlerts =>
+      List.unmodifiable(_pendingSeekerAnswerAlerts);
+
+  void dismissSeekerAnswerAlert(String questionId) {
+    _pendingSeekerAnswerAlerts.removeWhere((q) => q.id == questionId);
+  }
 
   bool get hasPendingQuestionAnswer =>
       _activeGame.questions.any((q) => q.isWaitingForAnswer);
@@ -245,16 +261,23 @@ class GameController extends ChangeNotifier {
   }
 
   /// Candidate landmarks restricted strictly to categories that have actually
-  /// been asked in active, revealed [MeasuringQuestion]s.
+  /// been asked in active, revealed [MeasuringQuestion]s or [MatchingQuestion]s.
   List<({GeoPoint location, String name, MeasuringCategory category})>
       get askedMeasuringCandidateLandmarksForMap {
-    final askedQuestions = _activeGame.questions
+    final askedMeasuring = _activeGame.questions
         .whereType<MeasuringQuestion>()
         .where((q) => q.isActive && q.isAnswerRevealed)
         .toList();
-    if (askedQuestions.isEmpty) return const [];
+    final askedMatching = _activeGame.questions
+        .whereType<MatchingQuestion>()
+        .where((q) => q.isActive && q.isAnswerRevealed)
+        .toList();
+    if (askedMeasuring.isEmpty && askedMatching.isEmpty) return const [];
 
-    final askedCategories = askedQuestions.map((q) => q.category).toSet();
+    final askedCategories = {
+      ...askedMeasuring.map((q) => q.category),
+      ...askedMatching.map((q) => q.category),
+    };
     final result =
         <({GeoPoint location, String name, MeasuringCategory category})>[];
     final seen = <String>{};
@@ -281,7 +304,16 @@ class GameController extends ChangeNotifier {
         }
       }
     }
-    for (final q in askedQuestions) {
+    for (final q in askedMeasuring) {
+      for (final loc in q.landmarks) {
+        addCandidate(
+          loc,
+          resolveLandmarkName(q.category, loc, fallback: q.categoryDisplay),
+          q.category,
+        );
+      }
+    }
+    for (final q in askedMatching) {
       for (final loc in q.landmarks) {
         addCandidate(
           loc,
@@ -370,6 +402,7 @@ class GameController extends ChangeNotifier {
   bool get includeSubwayAndLightRail => _includeSubwayAndLightRail;
 
   bool get isSearchingRegions => _isSearchingRegions;
+  bool get isFetchingDistricts => _isFetchingDistricts;
   String? get regionSearchError => _regionSearchError;
   List<RegionPlace> get regionSearchResults =>
       List.unmodifiable(_regionSearchResults);
@@ -392,6 +425,7 @@ class GameController extends ChangeNotifier {
 
   Future<void> initialize() async {
     if (_isInitialized) return;
+    unawaited(_notificationService.initialize());
     try {
       final loaded = await _storage.loadAll().timeout(
             const Duration(seconds: 5),
@@ -437,6 +471,7 @@ class GameController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _isDisposed = true;
     _ticker?.cancel();
     _lobbyTimer?.cancel();
     super.dispose();
@@ -694,6 +729,7 @@ class GameController extends ChangeNotifier {
       _activeGame.copyWith(
         selectedRegions: updatedRegions,
         gameAreaPoints: updatedRegions.first.points,
+        districts: const [],
         apiStations: const [],
         cachedLandmarks: const {},
         clearStationsFetchedAt: true,
@@ -703,19 +739,91 @@ class GameController extends ChangeNotifier {
     _draftAreaPoints = [];
     _activeTool = MapPlacementTool.none;
     notifyListeners();
+    unawaited(fetchDistrictsInRegion());
+  }
+
+  Future<List<DistrictBoundary>> fetchDistrictsInRegion() async {
+    final polys = _activeGame.effectiveRegionPolygons;
+    if (polys.isEmpty) return const [];
+
+    _isFetchingDistricts = true;
+    notifyListeners();
+    try {
+      final fetched = await _regionSearchService.fetchDistrictsInRegions(polys);
+      if (_isDisposed) return const [];
+      if (_activeGame.effectiveRegionPolygons.isNotEmpty) {
+        await _updateActiveGame(
+          _activeGame.copyWith(districts: fetched),
+        );
+      }
+      return fetched;
+    } finally {
+      _isFetchingDistricts = false;
+      if (!_isDisposed) {
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> clearDistricts() async {
+    if (_activeGame.districts.isEmpty) return;
+    await _updateActiveGame(_activeGame.copyWith(districts: const []));
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  Future<void> setStationsAndDistrictsForTest({
+    List<TrainStation>? stations,
+    List<DistrictBoundary>? districts,
+  }) async {
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        apiStations: stations,
+        districts: districts,
+      ),
+    );
+    notifyListeners();
   }
 
   Future<void> removeSelectedRegion(String regionId) async {
     final updatedRegions =
         _activeGame.selectedRegions.where((r) => r.id != regionId).toList();
+    final remainingPolys = updatedRegions.map((r) => r.points).toList();
+    final filteredStations = remainingPolys.isEmpty
+        ? const <TrainStation>[]
+        : _activeGame.apiStations
+            .where(
+              (s) => remainingPolys.any(
+                (poly) => MapGeometryEngine.isPointInRing(s.location, poly),
+              ),
+            )
+            .toList();
+    final filteredDistricts = remainingPolys.isEmpty
+        ? const <DistrictBoundary>[]
+        : _activeGame.districts
+            .where(
+              (d) =>
+                  d.points.length >= 3 &&
+                  remainingPolys.any(
+                    (poly) => MapGeometryEngine.isPointInRing(
+                      RegionSearchService.ringCentroid(d.points),
+                      poly,
+                    ),
+                  ),
+            )
+            .toList();
+
     await _updateActiveGame(
       _activeGame.copyWith(
         selectedRegions: updatedRegions,
         gameAreaPoints:
             updatedRegions.isEmpty ? const [] : updatedRegions.first.points,
-        apiStations: const [],
-        cachedLandmarks: const {},
-        clearStationsFetchedAt: true,
+        districts: filteredDistricts,
+        apiStations: filteredStations,
+        cachedLandmarks: updatedRegions.isEmpty
+            ? const {}
+            : _activeGame.cachedLandmarks,
+        clearStationsFetchedAt: updatedRegions.isEmpty,
       ),
       recompute: true,
     );
@@ -768,6 +876,7 @@ class GameController extends ChangeNotifier {
       _activeGame.copyWith(
         gameAreaPoints: const [],
         selectedRegions: const [],
+        districts: const [],
         apiStations: const [],
         cachedLandmarks: const {},
         clearStationsFetchedAt: true,
@@ -1201,6 +1310,69 @@ class GameController extends ChangeNotifier {
     _landmarkFetchError = null;
   }
 
+  Future<void> addMatchingQuestion({
+    required GeoPoint seekerPosition,
+    required List<GeoPoint> landmarks,
+    required MeasuringCategory category,
+    required bool isSame,
+    String customLabel = '',
+    String notes = '',
+    int? answerAvailableAtEpochMs,
+  }) async {
+    final question = MatchingQuestion(
+      id: _uuid.v4(),
+      createdAt: DateTime.now(),
+      isActive: true,
+      seekerPosition: seekerPosition,
+      landmarks: List<GeoPoint>.from(landmarks),
+      category: category,
+      isSame: isSame,
+      customLabel: customLabel,
+      notes: notes,
+      answerAvailableAtEpochMs: answerAvailableAtEpochMs,
+    );
+    await _appendQuestion(question);
+    _draftMeasuringSeeker = null;
+    _draftMeasuringLandmarks.clear();
+    _draftMeasuringLandmarkNames.clear();
+    _landmarkFetchError = null;
+  }
+
+  DistrictBoundary? findDistrictForPoint(GeoPoint point) {
+    for (final d in _activeGame.districts) {
+      if (d.points.length >= 3 &&
+          MapGeometryEngine.isPointInRing(point, d.points)) {
+        return d;
+      }
+    }
+    return null;
+  }
+
+  Future<void> addDistrictMatchingQuestion({
+    required GeoPoint seekerPosition,
+    required DistrictBoundary district,
+    required bool isSame,
+    String notes = '',
+    int? answerAvailableAtEpochMs,
+  }) async {
+    final question = MatchingQuestion(
+      id: _uuid.v4(),
+      createdAt: DateTime.now(),
+      isActive: true,
+      seekerPosition: seekerPosition,
+      landmarks: const [],
+      category: MeasuringCategory.custom,
+      isSame: isSame,
+      districtName: district.name,
+      districtPolygon: List<GeoPoint>.from(district.points),
+      notes: notes,
+      answerAvailableAtEpochMs: answerAvailableAtEpochMs,
+    );
+    await _appendQuestion(question);
+    _draftMeasuringSeeker = null;
+    _landmarkFetchError = null;
+  }
+
   // ---------------------------------------------------------------------------
   // Lobby (2-Group GPS Tracking & Auto-Answer)
   // ---------------------------------------------------------------------------
@@ -1472,6 +1644,7 @@ class GameController extends ChangeNotifier {
           incomingBatchId != _lastAppliedQuestionsBatchId;
       if (incomingQuestions != null &&
           !fromSelf &&
+          !_hasPendingQuestionsPublish &&
           (incomingTs > _lastSyncedQuestionsUpdatedAtMs ||
               (isNewBatch && incomingTs >= _lastSyncedQuestionsUpdatedAtMs))) {
         _lastSyncedQuestionsUpdatedAtMs = incomingTs;
@@ -1517,6 +1690,7 @@ class GameController extends ChangeNotifier {
         }
       }
 
+      final prevQuestions = _activeGame.questions;
       _lastLobbySyncAt = DateTime.now();
       await _updateActiveGame(
         _activeGame.copyWith(
@@ -1527,6 +1701,9 @@ class GameController extends ChangeNotifier {
         ),
         recompute: questionsChanged,
       );
+      if (questionsChanged) {
+        _notifyQuestionChanges(previous: prevQuestions, next: nextQuestions);
+      }
       if (questionsChanged) {
         _syncTicker();
       }
@@ -1697,6 +1874,77 @@ class GameController extends ChangeNotifier {
     return eval;
   }
 
+  Future<
+      ({
+        bool isSame,
+        int seekerNearestIndex,
+        int hiderNearestIndex,
+        double seekerMinMeters,
+        double hiderMinMeters,
+      })?> autoAnswerMatching({
+    required GeoPoint seekerPosition,
+    required List<GeoPoint> landmarks,
+    required MeasuringCategory category,
+    String customLabel = '',
+    String notes = '',
+  }) async {
+    final hiderPos = effectiveHiderGroupLocation;
+    if (hiderPos == null) return null;
+    final eval = AutoAnswerEngine.evaluateMatchingLandmark(
+      seekerPosition: seekerPosition,
+      hiderPosition: hiderPos,
+      landmarks: landmarks,
+    );
+    if (eval == null) return null;
+    await addMatchingQuestion(
+      seekerPosition: seekerPosition,
+      landmarks: landmarks,
+      category: category,
+      isSame: eval.isSame,
+      customLabel: customLabel,
+      notes: notes,
+      answerAvailableAtEpochMs: _debugDisableQuestionWait
+          ? null
+          : DateTime.now()
+              .add(const Duration(minutes: 5))
+              .millisecondsSinceEpoch,
+    );
+    return eval;
+  }
+
+  Future<
+      ({
+        bool isSame,
+        DistrictBoundary seekerDistrict,
+        DistrictBoundary? hiderDistrict,
+      })?> autoAnswerDistrictMatching({
+    required GeoPoint seekerPosition,
+    DistrictBoundary? district,
+    String notes = '',
+  }) async {
+    final hiderPos = effectiveHiderGroupLocation;
+    if (hiderPos == null) return null;
+    final eval = AutoAnswerEngine.evaluateMatchingDistrict(
+      seekerPosition: seekerPosition,
+      hiderPosition: hiderPos,
+      districts: _activeGame.districts,
+      overrideSeekerDistrict: district,
+    );
+    if (eval == null) return null;
+    await addDistrictMatchingQuestion(
+      seekerPosition: seekerPosition,
+      district: eval.seekerDistrict,
+      isSame: eval.isSame,
+      notes: notes,
+      answerAvailableAtEpochMs: _debugDisableQuestionWait
+          ? null
+          : DateTime.now()
+              .add(const Duration(minutes: 5))
+              .millisecondsSinceEpoch,
+    );
+    return eval;
+  }
+
   Future<void> _recordOwnGroupLocation(
     GeoPoint point, {
     required bool publishIfLive,
@@ -1768,6 +2016,7 @@ class GameController extends ChangeNotifier {
 
     _isRevealingPendingQuestions = true;
     try {
+      final prevQuestions = _activeGame.questions;
       final revealed = _activeGame.questions
           .map((q) => q.copyWith(clearAnswerWait: true))
           .toList();
@@ -1786,6 +2035,7 @@ class GameController extends ChangeNotifier {
         recompute: true,
       );
       _syncTicker();
+      _notifyQuestionChanges(previous: prevQuestions, next: revealed);
       if (publishToLobby &&
           _activeGame.lobby.enabled &&
           _activeGame.lobby.roomCode.trim().isNotEmpty) {
@@ -1795,6 +2045,49 @@ class GameController extends ChangeNotifier {
       notifyListeners();
     } finally {
       _isRevealingPendingQuestions = false;
+    }
+  }
+
+  void _notifyQuestionChanges({
+    required List<TrackedQuestion> previous,
+    required List<TrackedQuestion> next,
+  }) {
+    final prevById = {for (final q in previous) q.id: q};
+    if (_activeGame.role == PlayerRole.hider) {
+      for (final q in next) {
+        if (!prevById.containsKey(q.id) &&
+            _notifiedHiderQuestionIds.add(q.id)) {
+          final notes = q.notes.trim();
+          final body = notes.isNotEmpty
+              ? '${q.title} · $notes'
+              : (q.isWaitingForAnswer
+                  ? '${q.title} — Tap to view or send answer early'
+                  : q.title);
+          unawaited(
+            _notificationService.showPush(
+              id: q.id.hashCode & 0x7fffffff,
+              title: 'New Question',
+              body: body,
+            ),
+          );
+        }
+      }
+    } else if (_activeGame.role == PlayerRole.seeker) {
+      for (final q in next) {
+        final prev = prevById[q.id];
+        final newlyAnswered =
+            q.isAnswerRevealed && (prev == null || prev.isWaitingForAnswer);
+        if (newlyAnswered && _notifiedSeekerAnswerIds.add(q.id)) {
+          _pendingSeekerAnswerAlerts.add(q);
+          unawaited(
+            _notificationService.showPush(
+              id: (q.id.hashCode ^ 0x1337) & 0x7fffffff,
+              title: 'Answer Arrived',
+              body: '${q.title}: ${q.answerLabel}',
+            ),
+          );
+        }
+      }
     }
   }
 
@@ -1876,8 +2169,8 @@ class GameController extends ChangeNotifier {
     );
     _syncTicker();
     _hasPendingQuestionsPublish = true;
-    await _publishQuestionsToLobby();
     notifyListeners();
+    await _publishQuestionsToLobby();
   }
 
   Future<void> toggleQuestionActive(String id) async {

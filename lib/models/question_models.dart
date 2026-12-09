@@ -71,7 +71,8 @@ enum MeasuringCategory {
 enum QuestionType {
   radar('Radar', 'Draw 2, Keep 1'),
   thermometer('Thermometer', 'Draw 2, Keep 1'),
-  measuring('Measuring', 'Draw 3, Keep 1');
+  measuring('Measuring', 'Draw 3, Keep 1'),
+  matching('Matching', 'Draw 3, Keep 1');
 
   const QuestionType(this.label, this.cardDrawRule);
   final String label;
@@ -135,6 +136,7 @@ sealed class TrackedQuestion {
       'radar' => RadarQuestion.fromJson(json),
       'thermometer' => ThermometerQuestion.fromJson(json),
       'measuring' => MeasuringQuestion.fromJson(json),
+      'matching' => MatchingQuestion.fromJson(json),
       _ => throw ArgumentError('Unknown question type: $kind'),
     };
   }
@@ -445,6 +447,148 @@ class MeasuringQuestion extends TrackedQuestion {
         ),
         customLabel: json['customLabel'] as String? ?? '',
         isCloser: json['isCloser'] as bool,
+        notes: json['notes'] as String? ?? '',
+        answerAvailableAtEpochMs:
+            (json['answerAvailableAtEpochMs'] as num?)?.toInt(),
+      );
+}
+
+/// Matching question: "Is your nearest [category] or [district] the same as mine?"
+class MatchingQuestion extends TrackedQuestion {
+  const MatchingQuestion({
+    required super.id,
+    required super.createdAt,
+    required super.isActive,
+    required this.seekerPosition,
+    required this.landmarks,
+    required this.category,
+    required this.isSame,
+    this.customLabel = '',
+    this.districtName = '',
+    this.districtPolygon = const [],
+    super.notes,
+    super.answerAvailableAtEpochMs,
+  });
+
+  final GeoPoint seekerPosition;
+  final List<GeoPoint> landmarks;
+  final MeasuringCategory category;
+  final String customLabel;
+  final String districtName;
+  final List<GeoPoint> districtPolygon;
+
+  /// `true` = Yes (same nearest landmark/district as seeker); `false` = No.
+  final bool isSame;
+
+  bool get isDistrictMatch =>
+      districtPolygon.length >= 3 || districtName.trim().isNotEmpty;
+
+  String get categoryDisplay =>
+      category == MeasuringCategory.custom && customLabel.trim().isNotEmpty
+          ? customLabel.trim()
+          : category.label;
+
+  GeoPoint? get seekerNearestLandmark {
+    if (landmarks.isEmpty) return null;
+    var best = landmarks.first;
+    var bestDist = GeoMath.haversineMeters(seekerPosition, best);
+    for (final lm in landmarks.skip(1)) {
+      final d = GeoMath.haversineMeters(seekerPosition, lm);
+      if (d < bestDist) {
+        bestDist = d;
+        best = lm;
+      }
+    }
+    return best;
+  }
+
+  @override
+  QuestionType get type => QuestionType.matching;
+
+  @override
+  String get title =>
+      isDistrictMatch ? 'Matching: District' : 'Matching: $categoryDisplay';
+
+  @override
+  String get answerLabel => isSame ? positiveAnswerLabel : negativeAnswerLabel;
+
+  @override
+  String get positiveAnswerLabel => 'YES (Same)';
+
+  @override
+  String get negativeAnswerLabel => 'NO (Different)';
+
+  @override
+  bool get currentOutcome => isSame;
+
+  @override
+  String get summary => isDistrictMatch
+      ? 'District${districtName.trim().isNotEmpty ? ' ($districtName)' : ''} -> ${isSame ? 'Same' : 'Different'}'
+      : 'Nearest $categoryDisplay -> ${isSame ? 'Same' : 'Different'}';
+
+  @override
+  MatchingQuestion copyWith({
+    bool? isActive,
+    String? notes,
+    bool? positiveOutcome,
+    int? answerAvailableAtEpochMs,
+    bool clearAnswerWait = false,
+  }) =>
+      MatchingQuestion(
+        id: id,
+        createdAt: createdAt,
+        isActive: isActive ?? this.isActive,
+        seekerPosition: seekerPosition,
+        landmarks: landmarks,
+        category: category,
+        isSame: positiveOutcome ?? isSame,
+        customLabel: customLabel,
+        districtName: districtName,
+        districtPolygon: districtPolygon,
+        notes: notes ?? this.notes,
+        answerAvailableAtEpochMs: clearAnswerWait
+            ? null
+            : (answerAvailableAtEpochMs ?? this.answerAvailableAtEpochMs),
+      );
+
+  @override
+  Map<String, dynamic> toJson() => {
+        'type': 'matching',
+        'id': id,
+        'createdAt': createdAt.toIso8601String(),
+        'isActive': isActive,
+        'seekerPosition': seekerPosition.toJson(),
+        'landmarks': landmarks.map((l) => l.toJson()).toList(),
+        'category': category.name,
+        'customLabel': customLabel,
+        'districtName': districtName,
+        'districtPolygon': districtPolygon.map((p) => p.toJson()).toList(),
+        'isSame': isSame,
+        'notes': notes,
+        'answerAvailableAtEpochMs': answerAvailableAtEpochMs,
+      };
+
+  factory MatchingQuestion.fromJson(Map<String, dynamic> json) =>
+      MatchingQuestion(
+        id: json['id'] as String,
+        createdAt: DateTime.parse(json['createdAt'] as String),
+        isActive: json['isActive'] as bool? ?? true,
+        seekerPosition:
+            GeoPoint.fromJson(json['seekerPosition'] as Map<String, dynamic>),
+        landmarks: (json['landmarks'] as List<dynamic>? ?? const [])
+            .map((e) => GeoPoint.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        category: MeasuringCategory.values.firstWhere(
+          (c) => c.name == json['category'],
+          orElse: () => MeasuringCategory.custom,
+        ),
+        customLabel: json['customLabel'] as String? ?? '',
+        districtName: json['districtName'] as String? ?? '',
+        districtPolygon:
+            (json['districtPolygon'] as List<dynamic>? ?? const [])
+                .map((e) => GeoPoint.fromJson(e as Map<String, dynamic>))
+                .toList(),
+        isSame: json['isSame'] as bool,
         notes: json['notes'] as String? ?? '',
         answerAvailableAtEpochMs:
             (json['answerAvailableAtEpochMs'] as num?)?.toInt(),

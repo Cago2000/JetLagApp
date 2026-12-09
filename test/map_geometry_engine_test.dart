@@ -139,5 +139,93 @@ void main() {
       );
       expect(res.remainingPercent, closeTo(100.0, 0.01));
     });
+
+    test('Matching Same keeps Voronoi cell of seeker nearest landmark and Different excludes it',
+        () {
+      final north = GeoMath.destinationPoint(center, 2000, 0);
+      final south = GeoMath.destinationPoint(center, 2000, 3.14159265);
+      final seeker = GeoMath.destinationPoint(center, 1500, 0);
+
+      final sameQ = MatchingQuestion(
+        id: 'match_same',
+        createdAt: DateTime(2026),
+        isActive: true,
+        seekerPosition: seeker,
+        landmarks: [north, south],
+        category: MeasuringCategory.hospital,
+        isSame: true,
+      );
+      final sameRes = MapGeometryEngine.analyze(
+        gameAreaOuter: squareArea,
+        questions: [sameQ],
+      );
+      expect(sameRes.remainingPercent, closeTo(50.0, 2.0));
+      expect(
+        MapGeometryEngine.isPointInValidRegion(north, sameRes),
+        isTrue,
+      );
+      expect(
+        MapGeometryEngine.isPointInValidRegion(south, sameRes),
+        isFalse,
+      );
+
+      final diffQ = sameQ.copyWith(positiveOutcome: false);
+      final diffRes = MapGeometryEngine.analyze(
+        gameAreaOuter: squareArea,
+        questions: [diffQ],
+      );
+      expect(diffRes.remainingPercent, closeTo(50.0, 2.0));
+      expect(
+        MapGeometryEngine.isPointInValidRegion(north, diffRes),
+        isFalse,
+      );
+      expect(
+        MapGeometryEngine.isPointInValidRegion(south, diffRes),
+        isTrue,
+      );
+    });
+
+    test('Matching District Same keeps only district and Different excludes it',
+        () {
+      final districtPoly = [
+        GeoMath.destinationPoint(center, 1500, 0),
+        GeoMath.destinationPoint(center, 1500, 1.57),
+        GeoMath.destinationPoint(center, 1500, 3.14),
+        GeoMath.destinationPoint(center, 1500, 4.71),
+      ];
+      final outsidePt = GeoMath.destinationPoint(center, 4000, 0);
+
+      final sameQ = MatchingQuestion(
+        id: 'match_dist_same',
+        createdAt: DateTime(2026),
+        isActive: true,
+        seekerPosition: center,
+        landmarks: const [],
+        category: MeasuringCategory.custom,
+        isSame: true,
+        districtName: 'Zentrum',
+        districtPolygon: districtPoly,
+      );
+      final sameRes = MapGeometryEngine.analyze(
+        gameAreaOuter: squareArea,
+        questions: [sameQ],
+      );
+      expect(MapGeometryEngine.isPointInValidRegion(center, sameRes), isTrue);
+      expect(
+        MapGeometryEngine.isPointInValidRegion(outsidePt, sameRes),
+        isFalse,
+      );
+
+      final diffQ = sameQ.copyWith(positiveOutcome: false);
+      final diffRes = MapGeometryEngine.analyze(
+        gameAreaOuter: squareArea,
+        questions: [diffQ],
+      );
+      expect(MapGeometryEngine.isPointInValidRegion(center, diffRes), isFalse);
+      expect(
+        MapGeometryEngine.isPointInValidRegion(outsidePt, diffRes),
+        isTrue,
+      );
+    });
   });
 }

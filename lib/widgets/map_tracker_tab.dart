@@ -8,7 +8,6 @@ import '../models/geo_models.dart';
 import '../models/question_models.dart';
 import '../models/station_models.dart';
 import '../state/game_controller.dart';
-import 'debug_menu_sheet.dart';
 import 'hider_question_dialog.dart';
 import 'lobby_sheet.dart';
 import 'question_sheets.dart';
@@ -55,7 +54,9 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
   @override
   void initState() {
     super.initState();
-    _autoCenterIfReady();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _autoCenterIfReady();
+    });
   }
 
   @override
@@ -376,6 +377,71 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                 Polyline(
                   points: [_toLatLng(m.seekerPosition), _toLatLng(nearest)],
                   color: Colors.deepPurple.shade400,
+                  strokeWidth: 2.0,
+                  pattern: StrokePattern.dashed(segments: const [8, 5]),
+                ),
+              );
+            }
+          }
+        case MatchingQuestion m:
+          if (m.isDistrictMatch) {
+            if (showGuides) {
+              final color = m.isSame ? Colors.teal : Colors.deepPurple;
+              markers.add(
+                _badgeMarker(
+                  point: _toLatLng(m.seekerPosition),
+                  label: 'M$qNum',
+                  color: color,
+                ),
+              );
+              if (m.districtPolygon.length >= 3) {
+                final ring = m.districtPolygon.map(_toLatLng).toList();
+                ring.add(ring.first);
+                polylines.add(
+                  Polyline(
+                    points: ring,
+                    color: color,
+                    strokeWidth: 2.2,
+                    pattern: StrokePattern.dashed(segments: const [8, 5]),
+                  ),
+                );
+              }
+            }
+          } else if (showMatchedMeasuring) {
+            markers.add(
+              _badgeMarker(
+                point: _toLatLng(m.seekerPosition),
+                label: 'M$qNum',
+                color: m.isSame ? Colors.teal : Colors.deepPurple,
+              ),
+            );
+            final nearest = m.seekerNearestLandmark;
+            if (nearest != null) {
+              final resolvedName = widget.controller.resolveLandmarkName(
+                m.category,
+                nearest,
+                fallback: m.categoryDisplay,
+              );
+              matchedMeasuringPairs.add(
+                (seeker: m.seekerPosition, nearest: nearest),
+              );
+              if (!matchedMeasuringLocations
+                  .any((p) => GeoMath.haversineMeters(p, nearest) < 5.0)) {
+                matchedMeasuringLocations.add(nearest);
+                markers.add(
+                  _landmarkPreviewMarker(
+                    point: _toLatLng(nearest),
+                    name: resolvedName,
+                    category: m.category,
+                    seekerLoc: m.seekerPosition,
+                    hiderLoc: previewHiderLoc,
+                  ),
+                );
+              }
+              polylines.add(
+                Polyline(
+                  points: [_toLatLng(m.seekerPosition), _toLatLng(nearest)],
+                  color: (m.isSame ? Colors.teal : Colors.deepPurple).shade400,
                   strokeWidth: 2.0,
                   pattern: StrokePattern.dashed(segments: const [8, 5]),
                 ),
@@ -1042,12 +1108,6 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     );
   }
 
-  Future<void> _showDebugSheet() => showDebugMenuSheet(
-        context,
-        widget.controller,
-        fallbackCenter: _toGeoPoint(_cameraCenter),
-      );
-
   void _onMapTap(LatLng latLng) {
     final prevTool = widget.controller.activeTool;
     widget.controller.handleMapTap(_toGeoPoint(latLng));
@@ -1135,7 +1195,10 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
             // OpenStreetMap attribution chip
             if (widget.mapBuilder == null)
               Positioned(
-                bottom: tool == MapPlacementTool.drawGameArea ? 8 : 82,
+                bottom: (tool == MapPlacementTool.drawGameArea ||
+                        game.role != PlayerRole.seeker)
+                    ? 8
+                    : 82,
                 right: 12,
                 child: IgnorePointer(
                   child: Container(
@@ -1205,7 +1268,6 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                     const SizedBox(height: 6),
                     _QuestionWaitBanner(
                       controller: widget.controller,
-                      onOpenDebug: _showDebugSheet,
                     ),
                   ],
                   if (tool != MapPlacementTool.none) ...[
@@ -1230,8 +1292,9 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
               ),
             ),
 
-            // Bottom Action Bar
-            if (tool != MapPlacementTool.drawGameArea)
+            // Bottom Action Bar (Seekers only; Hiders cannot ask questions)
+            if (tool != MapPlacementTool.drawGameArea &&
+                game.role == PlayerRole.seeker)
               Positioned(
                 bottom: 12,
                 left: 12,
@@ -1273,6 +1336,16 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                               icon: Icons.straighten,
                               label: 'Measure',
                               onPressed: () => showMeasuringSheet(
+                                context,
+                                widget.controller,
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: _ActionButton(
+                              icon: Icons.compare_arrows,
+                              label: 'Matching',
+                              onPressed: () => showMatchingSheet(
                                 context,
                                 widget.controller,
                               ),
@@ -1772,11 +1845,9 @@ class _ActionButton extends StatelessWidget {
 class _QuestionWaitBanner extends StatelessWidget {
   const _QuestionWaitBanner({
     required this.controller,
-    required this.onOpenDebug,
   });
 
   final GameController controller;
-  final VoidCallback onOpenDebug;
 
   @override
   Widget build(BuildContext context) {
@@ -1822,15 +1893,6 @@ class _QuestionWaitBanner extends StatelessWidget {
                   }
                 },
                 child: const Text('Answer'),
-              )
-            else
-              TextButton(
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  minimumSize: const Size(0, 32),
-                ),
-                onPressed: onOpenDebug,
-                child: const Text('Debug'),
               ),
           ],
         ),

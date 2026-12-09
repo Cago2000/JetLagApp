@@ -25,10 +25,12 @@ class GameSetupScreen extends StatefulWidget {
     super.key,
     required this.controller,
     this.mapBuilder,
+    this.onBack,
   });
 
   final GameController controller;
   final MapCanvasBuilder? mapBuilder;
+  final VoidCallback? onBack;
 
   @override
   State<GameSetupScreen> createState() => _GameSetupScreenState();
@@ -236,6 +238,13 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
 
         return Scaffold(
           appBar: AppBar(
+            leading: widget.onBack != null
+                ? IconButton(
+                    tooltip: 'Back',
+                    onPressed: widget.onBack,
+                    icon: const Icon(Icons.arrow_back),
+                  )
+                : null,
             title: const Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -292,10 +301,10 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             children: [
-              // 1. Game Details & Role
+              // 1. Game Details & Scale
               _SetupSectionCard(
                 stepNumber: '1',
-                title: 'Game Scale & Role',
+                title: 'Game Scale',
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -335,21 +344,6 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                       '${game.size.scopeDescription} • ${game.size.hidingPeriodMinutes} min hiding period • $radiusLabel station zone',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
-                    const SizedBox(height: 12),
-                    Text(
-                      'Your Role',
-                      style: Theme.of(context).textTheme.labelLarge,
-                    ),
-                    const SizedBox(height: 6),
-                    SegmentedButton<PlayerRole>(
-                      segments: [
-                        for (final r in PlayerRole.values)
-                          ButtonSegment(value: r, label: Text(r.label)),
-                      ],
-                      selected: {game.role},
-                      onSelectionChanged: (sel) =>
-                          widget.controller.setRole(sel.first),
-                    ),
                   ],
                 ),
               ),
@@ -374,68 +368,49 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                       borderRadius: BorderRadius.circular(12),
                       child: SizedBox(
                         height: 185,
-                        child: Stack(
-                          children: [
-                            Positioned.fill(
-                              child: widget.mapBuilder != null
-                                  ? widget.mapBuilder!(
-                                      context,
-                                      mapController: _previewMapController,
-                                      initialCenter: LatLng(
-                                        _fallbackCenter.latitude,
-                                        _fallbackCenter.longitude,
-                                      ),
-                                      polygons: previewPolygons,
-                                      polylines: const [],
-                                      circles: previewCircles,
-                                      markers: previewMarkers,
-                                      onCameraCenterChanged: (_) {},
-                                      onTap: (_) {},
-                                    )
-                                  : FlutterMap(
-                                      mapController: _previewMapController,
-                                      options: MapOptions(
-                                        initialCenter: LatLng(
-                                          _fallbackCenter.latitude,
-                                          _fallbackCenter.longitude,
-                                        ),
-                                        initialZoom: 11.0,
-                                        interactionOptions:
-                                            const InteractionOptions(
-                                          flags: InteractiveFlag.none,
-                                        ),
-                                        onMapReady: () {
-                                          _previewMapReady = true;
-                                          _fitPreviewIfReady();
-                                        },
-                                      ),
-                                      children: [
-                                        TileLayer(
-                                          urlTemplate:
-                                              'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                                          userAgentPackageName:
-                                              'com.example.jetlag_app',
-                                        ),
-                                        PolygonLayer(polygons: previewPolygons),
-                                        CircleLayer(circles: previewCircles),
-                                        MarkerLayer(markers: previewMarkers),
-                                      ],
-                                    ),
-                            ),
-                            Positioned(
-                              bottom: 8,
-                              right: 8,
-                              child: FilledButton.tonalIcon(
-                                onPressed: () =>
-                                    _openRegionPicker(drawPolygon: true),
-                                icon: const Icon(Icons.polyline, size: 18),
-                                label: Text(
-                                  hasArea ? 'Edit on Map' : 'Draw on Map',
+                        child: widget.mapBuilder != null
+                            ? widget.mapBuilder!(
+                                context,
+                                mapController: _previewMapController,
+                                initialCenter: LatLng(
+                                  _fallbackCenter.latitude,
+                                  _fallbackCenter.longitude,
                                 ),
+                                polygons: previewPolygons,
+                                polylines: const [],
+                                circles: previewCircles,
+                                markers: previewMarkers,
+                                onCameraCenterChanged: (_) {},
+                                onTap: (_) {},
+                              )
+                            : FlutterMap(
+                                mapController: _previewMapController,
+                                options: MapOptions(
+                                  initialCenter: LatLng(
+                                    _fallbackCenter.latitude,
+                                    _fallbackCenter.longitude,
+                                  ),
+                                  initialZoom: 11.0,
+                                  interactionOptions: const InteractionOptions(
+                                    flags: InteractiveFlag.none,
+                                  ),
+                                  onMapReady: () {
+                                    _previewMapReady = true;
+                                    _fitPreviewIfReady();
+                                  },
+                                ),
+                                children: [
+                                  TileLayer(
+                                    urlTemplate:
+                                        'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                                    userAgentPackageName:
+                                        'com.example.jetlag_app',
+                                  ),
+                                  PolygonLayer(polygons: previewPolygons),
+                                  CircleLayer(circles: previewCircles),
+                                  MarkerLayer(markers: previewMarkers),
+                                ],
                               ),
-                            ),
-                          ],
-                        ),
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -555,49 +530,21 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                       ),
                     ],
                     if (hasArea) ...[
-                      const Divider(height: 20),
-                      Text(
-                        'Customize Boundary (${game.allRegionBoundaryPoints.length} vertices)',
-                        style: Theme.of(context).textTheme.labelLarge,
-                      ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          ActionChip(
-                            label: const Text('-1 km'),
-                            onPressed: () =>
-                                widget.controller.bufferActiveGameArea(-1000),
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          onPressed: widget.controller.clearGameArea,
+                          icon: const Icon(
+                            Icons.delete_outline,
+                            size: 18,
+                            color: Colors.red,
                           ),
-                          ActionChip(
-                            label: const Text('+1 km'),
-                            onPressed: () =>
-                                widget.controller.bufferActiveGameArea(1000),
+                          label: const Text(
+                            'Clear Region',
+                            style: TextStyle(color: Colors.red),
                           ),
-                          ActionChip(
-                            label: const Text('+2 km'),
-                            onPressed: () =>
-                                widget.controller.bufferActiveGameArea(2000),
-                          ),
-                          ActionChip(
-                            label: const Text('+5 km'),
-                            onPressed: () =>
-                                widget.controller.bufferActiveGameArea(5000),
-                          ),
-                          TextButton.icon(
-                            onPressed: widget.controller.clearGameArea,
-                            icon: const Icon(
-                              Icons.delete_outline,
-                              size: 18,
-                              color: Colors.red,
-                            ),
-                            label: const Text(
-                              'Clear Region',
-                              style: TextStyle(color: Colors.red),
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
                     ],
                   ],
@@ -899,12 +846,90 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                 ),
               ),
 
-              // 5. Optional Starting Hiding Station (especially for Hider)
+              // 5. Districts (for District Matching)
+              const SizedBox(height: 12),
+              _SetupSectionCard(
+                stepNumber: '5',
+                title: 'Load Districts',
+                trailing: game.districts.isNotEmpty
+                    ? Chip(
+                        label: Text('${game.districts.length} districts'),
+                        backgroundColor: Colors.teal.withValues(alpha: 0.14),
+                      )
+                    : null,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Load city district boundaries inside your region for District Matching questions.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            onPressed: (!hasArea ||
+                                    widget.controller.isFetchingDistricts)
+                                ? null
+                                : () async {
+                                    final fetched = await widget.controller
+                                        .fetchDistrictsInRegion();
+                                    if (!context.mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          fetched.isEmpty
+                                              ? 'No districts found in this region.'
+                                              : 'Loaded ${fetched.length} districts inside the game region.',
+                                        ),
+                                      ),
+                                    );
+                                  },
+                            icon: widget.controller.isFetchingDistricts
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.cloud_download, size: 18),
+                            label: Text(
+                              widget.controller.isFetchingDistricts
+                                  ? 'Loading districts...'
+                                  : 'Load Districts in Region',
+                            ),
+                          ),
+                        ),
+                        if (game.districts.isNotEmpty) ...[
+                          const SizedBox(width: 8),
+                          IconButton(
+                            tooltip: 'Clear loaded districts',
+                            onPressed: widget.controller.clearDistricts,
+                            icon: const Icon(Icons.delete_outline),
+                          ),
+                        ],
+                      ],
+                    ),
+                    if (!hasArea)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(
+                          'Select a play region in Step 2 first so districts are filtered to your region.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+
+              // 6. Optional Starting Hiding Station (especially for Hider)
               if (game.role == PlayerRole.hider ||
                   game.hidingStation != null) ...[
                 const SizedBox(height: 12),
                 _SetupSectionCard(
-                  stepNumber: '5',
+                  stepNumber: '6',
                   title: 'Hiding Station (Optional)',
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1006,9 +1031,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                   FilledButton.icon(
                     onPressed: _finishSetupAndOpenMap,
                     icon: const Icon(Icons.map),
-                    label: Text(
-                      hasArea ? 'Go to Map' : 'Skip Setup & Go to Map',
-                    ),
+                    label: const Text('Go To Map'),
                   ),
                 ],
               ),

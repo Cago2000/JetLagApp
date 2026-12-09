@@ -9,6 +9,7 @@ import 'package:jetlag_app/models/lobby_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
 import 'package:jetlag_app/services/game_transfer_service.dart';
 import 'package:jetlag_app/services/lobby_sync_service.dart';
+import 'package:jetlag_app/services/local_notification_service.dart';
 import 'package:jetlag_app/services/location_service.dart';
 import 'package:jetlag_app/state/game_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -17,6 +18,22 @@ class _FakeLocationService extends LocationService {
   @override
   Future<LocationResult> getCurrentLocation() async =>
       const LocationResult.success(GeoPoint(47.3769, 8.5417));
+}
+
+class _FakeNotificationService extends LocalNotificationService {
+  final List<({int id, String title, String body})> sent = [];
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<void> showPush({
+    required int id,
+    required String title,
+    required String body,
+  }) async {
+    sent.add((id: id, title: title, body: body));
+  }
 }
 
 void main() {
@@ -105,6 +122,78 @@ void main() {
         ),
         isNull,
       );
+    });
+
+    test('evaluateMatchingLandmark detects same vs different nearest landmark',
+        () {
+      const uszHospital = GeoPoint(47.3765, 8.5495);
+      const triemliHospital = GeoPoint(47.3659, 8.4979);
+      const hospitals = [uszHospital, triemliHospital];
+
+      const seeker = GeoPoint(47.3769, 8.5417); // nearest USZ
+      const hiderSame = GeoPoint(47.3767, 8.5488); // nearest USZ
+      const hiderDiff = GeoPoint(47.3665, 8.4990); // nearest Triemli
+
+      final sameRes = AutoAnswerEngine.evaluateMatchingLandmark(
+        seekerPosition: seeker,
+        hiderPosition: hiderSame,
+        landmarks: hospitals,
+      );
+      expect(sameRes, isNotNull);
+      expect(sameRes!.isSame, isTrue);
+
+      final diffRes = AutoAnswerEngine.evaluateMatchingLandmark(
+        seekerPosition: seeker,
+        hiderPosition: hiderDiff,
+        landmarks: hospitals,
+      );
+      expect(diffRes, isNotNull);
+      expect(diffRes!.isSame, isFalse);
+    });
+
+    test('evaluateMatchingDistrict detects same vs different district', () {
+      const districtA = DistrictBoundary(
+        id: 'd1',
+        name: 'District A',
+        points: [
+          GeoPoint(47.37, 8.53),
+          GeoPoint(47.37, 8.55),
+          GeoPoint(47.39, 8.55),
+          GeoPoint(47.39, 8.53),
+        ],
+      );
+      const districtB = DistrictBoundary(
+        id: 'd2',
+        name: 'District B',
+        points: [
+          GeoPoint(47.35, 8.53),
+          GeoPoint(47.35, 8.55),
+          GeoPoint(47.37, 8.55),
+          GeoPoint(47.37, 8.53),
+        ],
+      );
+
+      const seeker = GeoPoint(47.38, 8.54);
+      const hiderSame = GeoPoint(47.385, 8.545);
+      const hiderDiff = GeoPoint(47.36, 8.54);
+
+      final sameRes = AutoAnswerEngine.evaluateMatchingDistrict(
+        seekerPosition: seeker,
+        hiderPosition: hiderSame,
+        districts: const [districtA, districtB],
+      );
+      expect(sameRes, isNotNull);
+      expect(sameRes!.isSame, isTrue);
+      expect(sameRes.seekerDistrict.name, 'District A');
+
+      final diffRes = AutoAnswerEngine.evaluateMatchingDistrict(
+        seekerPosition: seeker,
+        hiderPosition: hiderDiff,
+        districts: const [districtA, districtB],
+      );
+      expect(diffRes, isNotNull);
+      expect(diffRes!.isSame, isFalse);
+      expect(diffRes.hiderDistrict?.name, 'District B');
     });
   });
 
@@ -668,6 +757,7 @@ void main() {
       );
       await controller.initialize();
       controller.setDebugDisableQuestionWait(true);
+      await controller.updateLobbyConfig(enabled: true, roomCode: 'JET-DIST');
       await controller.updateLobbyConfig(enabled: true, roomCode: 'JET-RETRY');
 
       await controller.addRadarQuestion(
@@ -679,6 +769,204 @@ void main() {
 
       await controller.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
       expect(questionPostAttempts, 2);
+
+      controller.dispose();
+    });
+
+    test('Deleting a question automatically syncs removal to other lobby devices',
+        () async {
+      final roomMessages = <String>[];
+      final sharedClient = MockClient((req) async {
+        if (req.method == 'POST') {
+          roomMessages.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = roomMessages
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 2000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final seeker = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: sharedClient),
+      );
+      await seeker.initialize();
+      seeker.setDebugDisableQuestionWait(true);
+      await seeker.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+      await seeker.setRole(PlayerRole.seeker);
+      await seeker.hostLobby(roomCode: 'JET-DEL1');
+
+      final hider = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: sharedClient),
+      );
+      await hider.initialize();
+      hider.setDebugDisableQuestionWait(true);
+      await hider.joinLobbyAndPullSetup('JET-DEL1');
+      await hider.setRole(PlayerRole.hider);
+
+      // Seeker adds a question -> Hider receives it
+      await seeker.addRadarQuestion(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 1500,
+        isHit: true,
+      );
+      await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(hider.activeGame.questions.length, 1);
+
+      // Seeker deletes the question -> automatically published & synced to Hider
+      await seeker.removeQuestion(seeker.activeGame.questions.single.id);
+      expect(seeker.activeGame.questions, isEmpty);
+
+      await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(hider.activeGame.questions, isEmpty);
+
+      seeker.dispose();
+      hider.dispose();
+    });
+
+    test('Sends push notifications to Hiders on new question and Seekers on answer arrival',
+        () async {
+      final roomMessages = <String>[];
+      final sharedClient = MockClient((req) async {
+        if (req.method == 'POST') {
+          roomMessages.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = roomMessages
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 3000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final seekerNotifs = _FakeNotificationService();
+      final hiderNotifs = _FakeNotificationService();
+
+      final seeker = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: sharedClient),
+        notificationService: seekerNotifs,
+      );
+      await seeker.initialize();
+      await seeker.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+      await seeker.setRole(PlayerRole.seeker);
+      await seeker.hostLobby(roomCode: 'JET-PUSH');
+
+      final hider = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: sharedClient),
+        notificationService: hiderNotifs,
+      );
+      await hider.initialize();
+      await hider.joinLobbyAndPullSetup('JET-PUSH');
+      await hider.setRole(PlayerRole.hider);
+
+      // Seeker asks a waiting Radar question -> Hider receives push notification
+      await seeker.addRadarQuestion(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 1500,
+        isHit: true,
+        answerAvailableAtEpochMs: DateTime.now()
+            .add(const Duration(minutes: 5))
+            .millisecondsSinceEpoch,
+      );
+      await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+
+      expect(hiderNotifs.sent.length, 1);
+      expect(hiderNotifs.sent.single.title, 'New Question');
+      expect(hiderNotifs.sent.single.body, contains('Radar 1.50 km'));
+      expect(seekerNotifs.sent, isEmpty);
+
+      // Hider answers early -> Seeker syncs -> Seeker receives push notification
+      await hider.answerQuestionEarly(hider.activeGame.questions.single.id);
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+
+      expect(seekerNotifs.sent.length, 1);
+      expect(seekerNotifs.sent.single.title, 'Answer Arrived');
+      expect(seekerNotifs.sent.single.body, contains('Radar 1.50 km'));
+      expect(seekerNotifs.sent.single.body, contains('YES (Inside)'));
+
+      seeker.dispose();
+      hider.dispose();
+    });
+
+    test('autoAnswerDistrictMatching evaluates Seeker and Hider GPS automatically',
+        () async {
+      final controller = GameController(
+        locationService: _FakeLocationService(),
+      );
+      await controller.initialize();
+      controller.setDebugDisableQuestionWait(true);
+      await controller.updateLobbyConfig(enabled: true, roomCode: 'JET-DIST');
+
+      await controller.setStationsAndDistrictsForTest(
+        districts: const [
+          DistrictBoundary(
+            id: 'd1',
+            name: 'Südviertel',
+            points: [
+              GeoPoint(51.43, 7.00),
+              GeoPoint(51.43, 7.03),
+              GeoPoint(51.45, 7.03),
+              GeoPoint(51.45, 7.00),
+            ],
+          ),
+          DistrictBoundary(
+            id: 'd2',
+            name: 'Rüttenscheid',
+            points: [
+              GeoPoint(51.41, 7.00),
+              GeoPoint(51.41, 7.03),
+              GeoPoint(51.43, 7.03),
+              GeoPoint(51.43, 7.00),
+            ],
+          ),
+        ],
+      );
+
+      await controller.setGroupGpsManual(
+        team: PlayerRole.seeker,
+        location: const GeoPoint(51.44, 7.015),
+      );
+      await controller.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: const GeoPoint(51.445, 7.02),
+      );
+
+      final sameEval = await controller.autoAnswerDistrictMatching(
+        seekerPosition: const GeoPoint(51.44, 7.015),
+      );
+      expect(sameEval, isNotNull);
+      expect(sameEval!.isSame, isTrue);
+      expect(sameEval.seekerDistrict.name, 'Südviertel');
+
+      await controller.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: const GeoPoint(51.42, 7.015),
+      );
+      final diffEval = await controller.autoAnswerDistrictMatching(
+        seekerPosition: const GeoPoint(51.44, 7.015),
+      );
+      expect(diffEval, isNotNull);
+      expect(diffEval!.isSame, isFalse);
+      expect(diffEval.hiderDistrict?.name, 'Rüttenscheid');
 
       controller.dispose();
     });

@@ -328,10 +328,19 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Starts in Setup Mode
+    // Starts on Solo / Lobby choice screen
+    expect(find.text('Choose Play Mode'), findsOneWidget);
+    expect(find.text('Solo'), findsOneWidget);
+    expect(find.text('Lobby'), findsOneWidget);
+    await tester.tap(find.text('Solo'));
+    await tester.pumpAndSettle();
+
+    // Enters Game Setup Mode (role selection stays in Lobby, not Game Setup)
     expect(find.text('Game Setup'), findsOneWidget);
+    expect(find.text('Game Scale'), findsOneWidget);
+    expect(find.text('Your Role'), findsNothing);
     expect(find.text('Select Play Region'), findsOneWidget);
-    expect(find.text('Skip Setup & Go to Map'), findsOneWidget);
+    expect(find.text('Go To Map'), findsOneWidget);
 
     // Switch to Radius mode and select a quick circle region during setup
     final radiusModeBtn = find.text('Radius');
@@ -357,7 +366,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(controller.activeGame.gameAreaPoints.length, greaterThanOrEqualTo(3));
-    expect(find.text('Go to Map'), findsOneWidget);
+    expect(find.text('Go To Map'), findsOneWidget);
 
     // Scroll to Train Stations section, switch to Custom List & import one station
     await tester.scrollUntilVisible(
@@ -398,7 +407,7 @@ void main() {
     expect(controller.activeStations.length, 1);
 
     // Complete setup and enter the real map
-    await tester.tap(find.text('Go to Map'));
+    await tester.tap(find.text('Go To Map'));
     await tester.pumpAndSettle();
 
     expect(find.textContaining('km² area left'), findsOneWidget);
@@ -508,6 +517,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.tap(find.text('Solo'));
+    await tester.pumpAndSettle();
+
     final quickChip = find.widgetWithText(ActionChip, 'Zürich');
     await tester.scrollUntilVisible(
       quickChip,
@@ -556,7 +568,7 @@ void main() {
     expect(controller.activeGame.selectedRegions.length, 2);
     expect(controller.analysis.validPolygons.length, 2);
     expect(find.text('Added Cities / Regions (2)'), findsOneWidget);
-    expect(find.text('Go to Map'), findsOneWidget);
+    expect(find.text('Go To Map'), findsOneWidget);
 
     // Go to Map and verify both individual city borders are rendered on the map
     var mapPolylineCount = 0;
@@ -624,6 +636,9 @@ void main() {
         },
       ),
     );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Solo'));
     await tester.pumpAndSettle();
 
     // Open Export dialog from Setup AppBar
@@ -795,6 +810,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.tap(find.text('Solo'));
+    await tester.pumpAndSettle();
+
     // Deselect Museum and Library so only Hospital is fetched in test
     for (final label in ['Museum', 'Library']) {
       final chip = find.widgetWithText(FilterChip, label);
@@ -826,7 +844,7 @@ void main() {
     );
 
     // Go to Map -> open Measure -> switch to Hospital -> auto-fills cached landmark
-    await tester.tap(find.text('Go to Map'));
+    await tester.tap(find.text('Go To Map'));
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
 
@@ -1758,6 +1776,137 @@ void main() {
     expect(controller.activeGame.role, PlayerRole.hider);
     await tester.tap(find.byIcon(Icons.close).last);
     await tester.pumpAndSettle();
+    expect(find.text('Radar'), findsNothing);
+    expect(find.text('Thermo'), findsNothing);
+    expect(find.text('Measure'), findsNothing);
+    expect(find.text('Matching'), findsNothing);
+
+    controller.dispose();
+  });
+
+  testWidgets('Lobby onboarding flow routes Solo vs Lobby -> Host/Join -> Lobby Setup -> Game Setup',
+      (WidgetTester tester) async {
+    final controller = GameController(
+      locationService: _FakeLocationService(),
+      transferService: _NoFileScanTransferService(),
+    );
+    await controller.initialize();
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) =>
+            const SizedBox.shrink(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Starts with Solo vs Lobby choice
+    expect(find.text('Choose Play Mode'), findsOneWidget);
+    expect(find.text('Solo'), findsOneWidget);
+    expect(find.text('Lobby'), findsOneWidget);
+
+    // 2. Tapping Lobby asks Host or Join
+    await tester.tap(find.text('Lobby'));
+    await tester.pumpAndSettle();
+    expect(find.text('Host or Join a Lobby?'), findsOneWidget);
+    expect(find.text('Host Lobby'), findsOneWidget);
+    expect(find.text('Join Lobby'), findsOneWidget);
+
+    // 3. Tapping Join opens Join Lobby page, Back returns to Host/Join
+    await tester.tap(find.text('Join Lobby'));
+    await tester.pumpAndSettle();
+    expect(find.text('Join Lobby'), findsOneWidget);
+    expect(find.text('Join & Pull Setup'), findsOneWidget);
+    expect(controller.lobby.enabled, isTrue);
+    expect(controller.lobby.isHost, isFalse);
+
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    expect(find.text('Host or Join a Lobby?'), findsOneWidget);
+
+    // 4. Tapping Host opens Lobby Setup page with Enter Game Setup
+    await tester.tap(find.text('Host Lobby'));
+    await tester.pumpAndSettle();
+    expect(find.text('Lobby Setup'), findsOneWidget);
+    expect(find.text('Host & Publish'), findsOneWidget);
+    expect(find.text('Enter Game Setup'), findsOneWidget);
+    expect(controller.lobby.enabled, isTrue);
+    expect(controller.lobby.isHost, isTrue);
+
+    // 5. Enter Game Setup from Lobby Setup, then Back returns to Lobby Setup
+    await tester.tap(find.text('Enter Game Setup'));
+    await tester.pumpAndSettle();
+    expect(find.text('Game Setup'), findsOneWidget);
+    expect(find.text('Select Play Region'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    expect(find.text('Lobby Setup'), findsOneWidget);
+    expect(find.text('Enter Game Setup'), findsOneWidget);
+
+    // 6. Go To Map, then open Matching sheet next to Measure and check categories
+    await tester.tap(find.text('Go To Map'));
+    await tester.pumpAndSettle();
+    expect(find.text('Radar'), findsOneWidget);
+    expect(find.text('Measure'), findsOneWidget);
+    expect(find.text('Matching'), findsOneWidget);
+
+    await tester.tap(find.text('Matching'));
+    await tester.pumpAndSettle();
+    expect(find.text('Matching Question'), findsOneWidget);
+    expect(find.text('Transit'), findsOneWidget);
+    expect(find.text('District'), findsOneWidget);
+    expect(find.text('Landmarks'), findsOneWidget);
+    await tester.tap(find.text('District'));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.check_circle), findsNothing);
+    expect(find.text('Matching: District'), findsOneWidget);
+    await tester.tap(find.byTooltip('Back to Categories'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Landmarks'));
+    await tester.pumpAndSettle();
+    expect(find.text('Matching: Landmarks'), findsOneWidget);
+    expect(find.text('YES (Same)'), findsNothing);
+    expect(find.text('NO (Different)'), findsNothing);
+    await tester.tap(find.byTooltip('Back to Categories'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    // 7. Use Settings -> Return to Home Screen while keeping lobby persisted
+
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    final returnHomeBtn = find.text('Return to Home Screen');
+    await tester.scrollUntilVisible(
+      returnHomeBtn,
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.ensureVisible(returnHomeBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(returnHomeBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Return to Home Screen?'), findsOneWidget);
+    await tester.tap(find.text('Return'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Choose Play Mode'), findsOneWidget);
+    expect(controller.lobby.enabled, isTrue);
+    expect(controller.lobby.isHost, isTrue);
 
     controller.dispose();
   });

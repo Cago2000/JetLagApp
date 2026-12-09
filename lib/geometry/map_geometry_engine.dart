@@ -334,6 +334,7 @@ class MapGeometryEngine {
       RadarQuestion q => _applyRadar(currentValid, q, origin),
       ThermometerQuestion q => _applyThermometer(currentValid, gameGeom, q, origin),
       MeasuringQuestion q => _applyMeasuring(currentValid, q, origin),
+      MatchingQuestion q => _applyMatching(currentValid, gameGeom, q, origin),
     };
   }
 
@@ -351,30 +352,28 @@ class MapGeometryEngine {
         : _safeDifference(currentValid, validCircle);
   }
 
-  static dts.Geometry? _applyThermometer(
-    dts.Geometry currentValid,
-    dts.Geometry gameGeom,
-    ThermometerQuestion q,
-    GeoPoint origin,
-  ) {
-    final a = _toLocal(q.start, origin);
-    final b = _toLocal(q.end, origin);
+  static dts.Geometry? _halfPlaneBetween({
+    required GeoPoint pointA,
+    required GeoPoint pointB,
+    required bool keepCloserToB,
+    required dts.Geometry gameGeom,
+    required GeoPoint origin,
+  }) {
+    final a = _toLocal(pointA, origin);
+    final b = _toLocal(pointB, origin);
     final dx = b.x - a.x;
     final dy = b.y - a.y;
     final len = math.sqrt(dx * dx + dy * dy);
-    if (len < 1.0) return currentValid;
+    if (len < 1.0) return null;
 
-    // Unit vector from A -> B
     final ux = dx / len;
     final uy = dy / len;
-    // Perpendicular unit vector
     final nx = -uy;
     final ny = ux;
     final mx = (a.x + b.x) / 2.0;
     final my = (a.y + b.y) / 2.0;
 
-    // Keep +u side if hotter (closer to end B), else -u side (closer to start A)
-    final dirSign = q.isHotter ? 1.0 : -1.0;
+    final dirSign = keepCloserToB ? 1.0 : -1.0;
     final env = gameGeom.getEnvelopeInternal();
     final span = math.max(env.width, env.height) * 4.0 + 100000.0;
 
@@ -388,9 +387,70 @@ class MapGeometryEngine {
       p1.x + dirSign * ux * span,
       p1.y + dirSign * uy * span,
     );
+    return _ensureValid(_gf.createPolygon4([p1, p2, p3, p4, p1]));
+  }
 
-    final halfPlane = _ensureValid(_gf.createPolygon4([p1, p2, p3, p4, p1]));
+  static dts.Geometry? _applyThermometer(
+    dts.Geometry currentValid,
+    dts.Geometry gameGeom,
+    ThermometerQuestion q,
+    GeoPoint origin,
+  ) {
+    final halfPlane = _halfPlaneBetween(
+      pointA: q.start,
+      pointB: q.end,
+      keepCloserToB: q.isHotter,
+      gameGeom: gameGeom,
+      origin: origin,
+    );
+    if (halfPlane == null) return currentValid;
     return _safeIntersection(currentValid, halfPlane);
+  }
+
+  static dts.Geometry? _applyMatching(
+    dts.Geometry currentValid,
+    dts.Geometry gameGeom,
+    MatchingQuestion q,
+    GeoPoint origin,
+  ) {
+    if (q.isDistrictMatch) {
+      if (q.districtPolygon.length < 3) return currentValid;
+      final poly = _ringToDtsPolygon(q.districtPolygon, origin);
+      if (poly == null) return currentValid;
+      final validDistrict = _ensureValid(poly);
+      return q.isSame
+          ? _safeIntersection(currentValid, validDistrict)
+          : _safeDifference(currentValid, validDistrict);
+    }
+
+    final target = q.seekerNearestLandmark;
+    if (target == null) return currentValid;
+    if (q.landmarks.length == 1) {
+      return q.isSame ? currentValid : _gf.createPolygon();
+    }
+
+    dts.Geometry? voronoiCell = gameGeom;
+    for (final other in q.landmarks) {
+      if (GeoMath.haversineMeters(target, other) < 1.0) continue;
+      final halfPlane = _halfPlaneBetween(
+        pointA: target,
+        pointB: other,
+        keepCloserToB: false,
+        gameGeom: gameGeom,
+        origin: origin,
+      );
+      if (halfPlane == null) continue;
+      voronoiCell = _safeIntersection(voronoiCell!, halfPlane);
+      if (voronoiCell == null || voronoiCell.isEmpty()) break;
+      voronoiCell = _ensureValid(voronoiCell);
+    }
+    if (voronoiCell == null || voronoiCell.isEmpty()) {
+      return q.isSame ? _gf.createPolygon() : currentValid;
+    }
+
+    return q.isSame
+        ? _safeIntersection(currentValid, voronoiCell)
+        : _safeDifference(currentValid, voronoiCell);
   }
 
   static dts.Geometry? _applyMeasuring(

@@ -49,6 +49,42 @@ Future<void> showMeasuringSheet(
   );
 }
 
+enum MatchingCategoryGroup {
+  transit(
+    'Transit',
+    Icons.train,
+    'Compare commercial airports, transit lines, station name lengths, or streets.',
+  ),
+  district(
+    'District',
+    Icons.account_balance,
+    'Is your district the same as mine?',
+  ),
+  landmarks(
+    'Landmarks',
+    Icons.place,
+    'Compare nearest parks, hospitals, museums, libraries, zoos, and more.',
+  );
+
+  const MatchingCategoryGroup(this.label, this.icon, this.description);
+  final String label;
+  final IconData icon;
+  final String description;
+}
+
+/// Shows the Matching question category selector bottom sheet.
+Future<void> showMatchingSheet(
+  BuildContext context,
+  GameController controller,
+) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (ctx) => _MatchingSheet(controller: controller),
+  );
+}
+
 class _RadarSheet extends StatefulWidget {
   const _RadarSheet({
     required this.controller,
@@ -1277,6 +1313,627 @@ class _PointSelectorRow extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _MatchingSheet extends StatefulWidget {
+  const _MatchingSheet({required this.controller});
+
+  final GameController controller;
+
+  @override
+  State<_MatchingSheet> createState() => _MatchingSheetState();
+}
+
+class _MatchingSheetState extends State<_MatchingSheet> {
+  MatchingCategoryGroup? _selectedCategory;
+  bool _inLandmarksBuilder = false;
+  bool _inDistrictBuilder = false;
+  MeasuringCategory _landmarkCategory = MeasuringCategory.hospital;
+  final TextEditingController _customLabelController = TextEditingController();
+  final TextEditingController _notesController = TextEditingController();
+
+  @override
+  void dispose() {
+    _customLabelController.dispose();
+    _notesController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_inLandmarksBuilder) {
+      return _buildLandmarksBuilder(context);
+    }
+    if (_inDistrictBuilder) {
+      return _buildDistrictBuilder(context);
+    }
+    return _buildCategorySelector(context);
+  }
+
+  Widget _buildCategorySelector(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 16,
+        right: 16,
+        top: 16,
+        bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const _SheetHeader(
+              icon: Icons.compare_arrows,
+              title: 'Matching Question',
+              subtitle:
+                  'Is your nearest feature the same as mine? (Draw 3, Keep 1)',
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Select Category',
+              style: theme.textTheme.labelLarge,
+            ),
+            const SizedBox(height: 8),
+            for (final group in MatchingCategoryGroup.values) ...[
+              Card(
+                margin: const EdgeInsets.only(bottom: 8),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(
+                    color: _selectedCategory == group
+                        ? theme.colorScheme.primary
+                        : theme.colorScheme.outlineVariant,
+                    width: _selectedCategory == group ? 2 : 1,
+                  ),
+                ),
+                color: _selectedCategory == group
+                    ? theme.colorScheme.primary.withValues(alpha: 0.08)
+                    : null,
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () {
+                    if (group == MatchingCategoryGroup.landmarks) {
+                      widget.controller
+                          .applyCachedLandmarksToMeasuringDraft(_landmarkCategory);
+                    }
+                    setState(() {
+                      _selectedCategory = group;
+                      if (group == MatchingCategoryGroup.landmarks) {
+                        _inLandmarksBuilder = true;
+                      } else if (group == MatchingCategoryGroup.district) {
+                        _inDistrictBuilder = true;
+                      }
+                    });
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Row(
+                      children: [
+                        Icon(
+                          group.icon,
+                          color: _selectedCategory == group
+                              ? theme.colorScheme.primary
+                              : theme.colorScheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                group.label,
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                group.description,
+                                style: theme.textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Icon(Icons.chevron_right),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+            if (_selectedCategory != null &&
+                _selectedCategory == MatchingCategoryGroup.transit)
+              Padding(
+                padding: const EdgeInsets.only(top: 4, bottom: 4),
+                child: Text(
+                  '${_selectedCategory!.label} matching coming next — select District or Landmarks.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            const SizedBox(height: 4),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Close'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLandmarksBuilder(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final seeker = widget.controller.draftMeasuringSeeker ??
+            widget.controller.effectiveSeekerGroupLocation ??
+            widget.controller.currentLocation;
+        final landmarks = widget.controller.draftMeasuringLandmarks;
+        final landmarkNames = widget.controller.draftMeasuringLandmarkNames;
+        final preloaded =
+            widget.controller.activeGame.landmarksForCategory(_landmarkCategory);
+        final loadedStations = widget.controller.activeStations;
+        final supportsApi =
+            LandmarkSearchService.supportsApiLookup(_landmarkCategory);
+        final canSubmit = seeker != null && landmarks.isNotEmpty;
+
+        return Padding(
+          padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            top: 16,
+            bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    IconButton(
+                      tooltip: 'Back to Categories',
+                      onPressed: () =>
+                          setState(() => _inLandmarksBuilder = false),
+                      icon: const Icon(Icons.arrow_back),
+                    ),
+                    const Expanded(
+                      child: _SheetHeader(
+                        icon: Icons.place,
+                        title: 'Matching: Landmarks',
+                        subtitle:
+                            'Is your nearest landmark the same as mine? (Draw 3, Keep 1)',
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<MeasuringCategory>(
+                  initialValue: _landmarkCategory,
+                  decoration: const InputDecoration(
+                    labelText: 'Landmark Category',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  items: [
+                    for (final c in MeasuringCategory.values)
+                      DropdownMenuItem(value: c, child: Text(c.label)),
+                  ],
+                  onChanged: (val) {
+                    if (val != null) {
+                      setState(() => _landmarkCategory = val);
+                      widget.controller.clearDraftMeasuringLandmarks();
+                      widget.controller
+                          .applyCachedLandmarksToMeasuringDraft(val);
+                    }
+                  },
+                ),
+                if (_landmarkCategory == MeasuringCategory.custom) ...[
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _customLabelController,
+                    decoration: const InputDecoration(
+                      labelText: 'Custom landmark name',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                _PointSelectorRow(
+                  label: 'Seeker Position',
+                  point: seeker,
+                  isDraftSet: seeker != null,
+                  isLocating: widget.controller.isLocating,
+                  onUseGps: () async {
+                    final gps = await widget.controller.fetchCurrentLocation();
+                    if (gps != null) {
+                      widget.controller.setDraftMeasuringSeeker(gps);
+                    }
+                  },
+                  onPickOnMap: () {
+                    widget.controller
+                        .setActiveTool(MapPlacementTool.measuringSeeker);
+                    Navigator.of(context).pop();
+                  },
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Candidate Landmarks (${landmarks.length})',
+                        style: Theme.of(context).textTheme.labelLarge,
+                      ),
+                    ),
+                    if (landmarks.isNotEmpty)
+                      TextButton(
+                        onPressed:
+                            widget.controller.clearDraftMeasuringLandmarks,
+                        child: const Text('Clear'),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (preloaded.isNotEmpty)
+                      FilledButton.tonalIcon(
+                        onPressed: () => widget.controller
+                            .applyCachedLandmarksToMeasuringDraft(
+                          _landmarkCategory,
+                        ),
+                        icon: const Icon(Icons.offline_pin, size: 18),
+                        label: Text('Use Preloaded (${preloaded.length})'),
+                      ),
+                    if (_landmarkCategory == MeasuringCategory.railStation &&
+                        loadedStations.isNotEmpty)
+                      OutlinedButton.icon(
+                        onPressed: widget
+                            .controller.useLoadedStationsAsMeasuringLandmarks,
+                        icon: const Icon(Icons.train, size: 18),
+                        label: Text(
+                          'Use Loaded Stations (${loadedStations.length})',
+                        ),
+                      ),
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        widget.controller
+                            .setActiveTool(MapPlacementTool.measuringLandmark);
+                        Navigator.of(context).pop();
+                      },
+                      icon: const Icon(Icons.add_location_alt, size: 18),
+                      label: const Text('Tap Map to Add'),
+                    ),
+                    if (supportsApi && preloaded.isEmpty)
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.of(context).pop();
+                          widget.controller.reopenSetup();
+                        },
+                        icon: const Icon(Icons.tune, size: 18),
+                        label: const Text('Preload in Game Setup'),
+                      ),
+                  ],
+                ),
+                if (landmarks.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 140),
+                    child: SingleChildScrollView(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (var i = 0; i < landmarks.length; i++)
+                            InputChip(
+                              label: Text(
+                                '${i < landmarkNames.length ? landmarkNames[i] : 'Pin ${i + 1}'}'
+                                '${seeker == null ? '' : ' (${GeoMath.formatMeters(GeoMath.haversineMeters(seeker, landmarks[i]))})'}',
+                              ),
+                              onDeleted: () => widget.controller
+                                  .removeDraftMeasuringLandmark(i),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+                if (seeker != null && landmarks.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Builder(
+                    builder: (context) {
+                      var nearestIdx = 0;
+                      var best =
+                          GeoMath.haversineMeters(seeker, landmarks.first);
+                      for (var i = 1; i < landmarks.length; i++) {
+                        final d = GeoMath.haversineMeters(seeker, landmarks[i]);
+                        if (d < best) {
+                          best = d;
+                          nearestIdx = i;
+                        }
+                      }
+                      final nearestName = nearestIdx < landmarkNames.length
+                          ? landmarkNames[nearestIdx]
+                          : 'Pin ${nearestIdx + 1}';
+                      final visibleHider =
+                          widget.controller.shouldShowHiderGroupPinOnMap
+                              ? widget.controller.effectiveHiderGroupLocation
+                              : null;
+                      final eval = visibleHider == null
+                          ? null
+                          : AutoAnswerEngine.evaluateMatchingLandmark(
+                              seekerPosition: seeker,
+                              hiderPosition: visibleHider,
+                              landmarks: landmarks,
+                            );
+                      return Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.teal.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Seeker nearest ${_landmarkCategory.label}: $nearestName (${GeoMath.formatMeters(best)})',
+                              style: Theme.of(context).textTheme.bodyMedium,
+                            ),
+                            if (eval != null)
+                              Text(
+                                'Hider nearest: ${eval.hiderNearestIndex < landmarkNames.length ? landmarkNames[eval.hiderNearestIndex] : 'Pin ${eval.hiderNearestIndex + 1}'} → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ],
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _notesController,
+                  decoration: const InputDecoration(
+                    labelText: 'Optional note',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                if (widget.controller.isQuestionWaitActive) ...[
+                  _QuestionWaitLockBanner(
+                    remainingSeconds:
+                        widget.controller.questionWaitRemainingSeconds,
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                if (widget.controller.lobby.enabled)
+                  _SendLobbyQuestionButton(
+                    hasHiderGps:
+                        widget.controller.effectiveHiderGroupLocation != null,
+                    canRun:
+                        canSubmit && !widget.controller.isQuestionWaitActive,
+                    onSendQuestion: () async {
+                      final res = await widget.controller.autoAnswerMatching(
+                        seekerPosition: seeker!,
+                        landmarks: landmarks,
+                        category: _landmarkCategory,
+                        customLabel: _customLabelController.text,
+                        notes: _notesController.text,
+                      );
+                      if (!context.mounted) return;
+                      if (res != null) {
+                        final msg = widget.controller.debugDisableQuestionWait
+                            ? 'Matching: ${res.isSame ? 'YES (Same)' : 'NO (Different)'}'
+                            : 'Matching question sent.';
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text(msg)),
+                        );
+                        Navigator.of(context).pop();
+                      }
+                    },
+                  )
+                else
+                  Text(
+                    'Enable a Lobby to send & auto-evaluate Matching questions.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildDistrictBuilder(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final seeker = widget.controller.draftMeasuringSeeker ??
+            widget.controller.effectiveSeekerGroupLocation ??
+            widget.controller.currentLocation;
+        final districts = widget.controller.activeGame.districts;
+        final selectedDistrict = seeker == null
+            ? null
+            : widget.controller.findDistrictForPoint(seeker);
+        final visibleHider = widget.controller.shouldShowHiderGroupPinOnMap
+            ? widget.controller.effectiveHiderGroupLocation
+            : null;
+        final eval = (seeker != null &&
+                selectedDistrict != null &&
+                visibleHider != null)
+            ? AutoAnswerEngine.evaluateMatchingDistrict(
+                seekerPosition: seeker,
+                hiderPosition: visibleHider,
+                districts: districts,
+                overrideSeekerDistrict: selectedDistrict,
+              )
+            : null;
+        final canSubmit = seeker != null && selectedDistrict != null;
+
+        return Padding(
+          padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            top: 16,
+            bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    IconButton(
+                      tooltip: 'Back to Categories',
+                      onPressed: () =>
+                          setState(() => _inDistrictBuilder = false),
+                      icon: const Icon(Icons.arrow_back),
+                    ),
+                    const Expanded(
+                      child: _SheetHeader(
+                        icon: Icons.account_balance,
+                        title: 'Matching: District',
+                        subtitle:
+                            'Is your district the same as mine? (Draw 3, Keep 1)',
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                _PointSelectorRow(
+                  label: 'Seeker Position',
+                  point: seeker,
+                  isDraftSet: seeker != null,
+                  isLocating: widget.controller.isLocating,
+                  onUseGps: () async {
+                    final gps = await widget.controller.fetchCurrentLocation();
+                    if (gps != null) {
+                      widget.controller.setDraftMeasuringSeeker(gps);
+                    }
+                  },
+                  onPickOnMap: () {
+                    widget.controller
+                        .setActiveTool(MapPlacementTool.measuringSeeker);
+                    Navigator.of(context).pop();
+                  },
+                ),
+                const SizedBox(height: 12),
+                if (districts.isEmpty) ...[
+                  Text(
+                    widget.controller.isFetchingDistricts
+                        ? 'Loading districts from Game Setup...'
+                        : 'No districts loaded — load a city or fetch districts in Game Setup first.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  if (widget.controller.activeGame.hasGameArea &&
+                      !widget.controller.isFetchingDistricts) ...[
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.of(context).pop();
+                        widget.controller.reopenSetup();
+                      },
+                      icon: const Icon(Icons.tune, size: 18),
+                      label: const Text('Open Game Setup'),
+                    ),
+                  ],
+                ] else if (selectedDistrict == null && seeker != null) ...[
+                  Text(
+                    'Seeker position is not inside any loaded district.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+                if (selectedDistrict != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.teal.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Seeker district: ${selectedDistrict.name}',
+                          style: Theme.of(context).textTheme.bodyMedium,
+                        ),
+                        if (eval != null)
+                          Text(
+                            'Hider district: ${eval.hiderDistrict?.name ?? 'Outside'} → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _notesController,
+                  decoration: const InputDecoration(
+                    labelText: 'Optional note',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                if (widget.controller.isQuestionWaitActive) ...[
+                  _QuestionWaitLockBanner(
+                    remainingSeconds:
+                        widget.controller.questionWaitRemainingSeconds,
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                if (widget.controller.lobby.enabled)
+                  _SendLobbyQuestionButton(
+                    hasHiderGps:
+                        widget.controller.effectiveHiderGroupLocation != null,
+                    canRun:
+                        canSubmit && !widget.controller.isQuestionWaitActive,
+                    onSendQuestion: () async {
+                      final res =
+                          await widget.controller.autoAnswerDistrictMatching(
+                        seekerPosition: seeker!,
+                        district: selectedDistrict,
+                        notes: _notesController.text,
+                      );
+                      if (!context.mounted) return;
+                      if (res != null) {
+                        final msg = widget.controller.debugDisableQuestionWait
+                            ? 'District: ${res.isSame ? 'YES (Same)' : 'NO (Different)'}'
+                            : 'District matching question sent.';
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text(msg)),
+                        );
+                        Navigator.of(context).pop();
+                      }
+                    },
+                  )
+                else
+                  Text(
+                    'Enable a Lobby to send & auto-evaluate District Matching questions.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

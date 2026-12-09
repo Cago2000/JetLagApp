@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jetlag_app/geometry/map_geometry_engine.dart';
 import 'package:jetlag_app/models/geo_models.dart';
+import 'package:jetlag_app/models/station_models.dart';
 import 'package:jetlag_app/services/location_service.dart';
 import 'package:jetlag_app/services/region_search_service.dart';
 import 'package:jetlag_app/state/game_controller.dart';
@@ -339,6 +340,263 @@ void main() {
       expect(res.validPolygons, isNotEmpty);
       expect(res.totalAreaSqKm, greaterThan(400));
       expect(sw.elapsedMilliseconds, lessThan(3000));
+    });
+
+    test('applyRegionPlace fetches and persists Stadtteil districts via Overpass',
+        () async {
+      final client = MockClient((request) async {
+        if (request.url.host.contains('nominatim')) {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode([
+                {
+                  'osm_type': 'relation',
+                  'osm_id': 62713,
+                  'name': 'Essen',
+                  'display_name': 'Essen, Nordrhein-Westfalen, Deutschland',
+                  'addresstype': 'city',
+                  'lat': '51.45',
+                  'lon': '7.01',
+                  'geojson': {
+                    'type': 'Polygon',
+                    'coordinates': [
+                      [
+                        [6.90, 51.38],
+                        [7.12, 51.38],
+                        [7.12, 51.52],
+                        [6.90, 51.52],
+                        [6.90, 51.38],
+                      ],
+                    ],
+                  },
+                },
+              ]),
+            ),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'elements': [
+                {
+                  'type': 'relation',
+                  'id': 9001,
+                  'tags': {
+                    'name': 'Südviertel',
+                    'boundary': 'administrative',
+                    'admin_level': '10',
+                  },
+                  'members': [
+                    {
+                      'role': 'outer',
+                      'geometry': [
+                        {'lat': 51.44, 'lon': 7.00},
+                        {'lat': 51.44, 'lon': 7.02},
+                        {'lat': 51.46, 'lon': 7.02},
+                      ],
+                    },
+                    {
+                      'role': 'outer',
+                      'geometry': [
+                        {'lat': 51.46, 'lon': 7.02},
+                        {'lat': 51.46, 'lon': 7.00},
+                        {'lat': 51.44, 'lon': 7.00},
+                      ],
+                    },
+                  ],
+                },
+              ],
+            }),
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final controller = GameController(
+        locationService: _FakeLocationService(),
+        regionSearchService: RegionSearchService(client: client),
+      );
+      await controller.initialize();
+
+      final searchRes = await controller.searchRegions('Essen');
+      expect(searchRes.isSuccess, isTrue);
+
+      await controller.applyRegionPlace(searchRes.places.first);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(controller.activeGame.districts.length, 1);
+      expect(controller.activeGame.districts.single.name, 'Südviertel');
+      expect(controller.activeGame.districts.single.points.length, greaterThanOrEqualTo(3));
+
+      controller.dispose();
+    });
+
+    test('parseOverpassDistricts excludes border-touching neighbor cities and prefers admin_level 10',
+        () {
+      final mulheimPoly = [
+        const GeoPoint(51.38, 6.80),
+        const GeoPoint(51.38, 6.95),
+        const GeoPoint(51.48, 6.95),
+        const GeoPoint(51.48, 6.80),
+      ];
+      final districts = RegionSearchService.parseOverpassDistricts(
+        {
+          'elements': [
+            {
+              'type': 'relation',
+              'id': 1,
+              'tags': {
+                'name': 'Duisburg-Neudorf (Neighbor)',
+                'boundary': 'administrative',
+                'admin_level': '10',
+              },
+              'members': [
+                {
+                  'role': 'outer',
+                  'geometry': [
+                    {'lat': 51.41, 'lon': 6.75},
+                    {'lat': 51.41, 'lon': 6.801}, // touches border inside
+                    {'lat': 51.44, 'lon': 6.75},
+                  ],
+                },
+              ],
+            },
+            {
+              'type': 'relation',
+              'id': 2,
+              'tags': {
+                'name': 'Stadtbezirk 1 (Level 9)',
+                'boundary': 'administrative',
+                'admin_level': '9',
+              },
+              'members': [
+                {
+                  'role': 'outer',
+                  'geometry': [
+                    {'lat': 51.40, 'lon': 6.84},
+                    {'lat': 51.40, 'lon': 6.90},
+                    {'lat': 51.45, 'lon': 6.87},
+                  ],
+                },
+              ],
+            },
+            {
+              'type': 'relation',
+              'id': 3,
+              'tags': {
+                'name': 'Broich',
+                'boundary': 'administrative',
+                'admin_level': '10',
+              },
+              'members': [
+                {
+                  'role': 'outer',
+                  'geometry': [
+                    {'lat': 51.41, 'lon': 6.84},
+                    {'lat': 51.41, 'lon': 6.88},
+                    {'lat': 51.44, 'lon': 6.86},
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        [mulheimPoly],
+      );
+
+      expect(districts.length, 1);
+      expect(districts.single.name, 'Broich');
+    });
+
+    test('removeSelectedRegion unloads that city\'s train stations and districts',
+        () async {
+      final controller = GameController(
+        locationService: _FakeLocationService(),
+      );
+      await controller.initialize();
+
+      const cityA = RegionPlace(
+        id: 'city_a',
+        name: 'City A',
+        displayName: 'City A',
+        placeType: 'city',
+        center: GeoPoint(51.43, 6.85),
+        hasExactPolygon: true,
+        boundaryPolygon: [
+          GeoPoint(51.40, 6.80),
+          GeoPoint(51.40, 6.90),
+          GeoPoint(51.46, 6.90),
+          GeoPoint(51.46, 6.80),
+        ],
+      );
+      const cityB = RegionPlace(
+        id: 'city_b',
+        name: 'City B',
+        displayName: 'City B',
+        placeType: 'city',
+        center: GeoPoint(51.43, 7.05),
+        hasExactPolygon: true,
+        boundaryPolygon: [
+          GeoPoint(51.40, 7.00),
+          GeoPoint(51.40, 7.10),
+          GeoPoint(51.46, 7.10),
+          GeoPoint(51.46, 7.00),
+        ],
+      );
+
+      await controller.applyRegionPlace(cityA);
+      await controller.applyRegionPlace(cityB);
+
+      // Seed stations & districts across both cities
+      await controller.setStationsAndDistrictsForTest(
+        stations: const [
+          TrainStation(
+            id: 's_a',
+            name: 'Station A',
+            location: GeoPoint(51.43, 6.85),
+            source: StationSource.api,
+          ),
+          TrainStation(
+            id: 's_b',
+            name: 'Station B',
+            location: GeoPoint(51.43, 7.05),
+            source: StationSource.api,
+          ),
+        ],
+        districts: const [
+          DistrictBoundary(
+            id: 'd_a',
+            name: 'District A',
+            points: [
+              GeoPoint(51.42, 6.83),
+              GeoPoint(51.42, 6.87),
+              GeoPoint(51.44, 6.85),
+            ],
+          ),
+          DistrictBoundary(
+            id: 'd_b',
+            name: 'District B',
+            points: [
+              GeoPoint(51.42, 7.03),
+              GeoPoint(51.42, 7.07),
+              GeoPoint(51.44, 7.05),
+            ],
+          ),
+        ],
+      );
+
+      await controller.removeSelectedRegion('city_a');
+      expect(controller.activeGame.apiStations.map((s) => s.id), ['s_b']);
+      expect(controller.activeGame.districts.map((d) => d.id), ['d_b']);
+
+      await controller.removeSelectedRegion('city_b');
+      expect(controller.activeGame.apiStations, isEmpty);
+      expect(controller.activeGame.districts, isEmpty);
+
+      controller.dispose();
     });
   });
 }

@@ -100,6 +100,34 @@ class SelectedRegion {
       );
 }
 
+/// A city district / Stadtteil boundary polygon loaded from OpenStreetMap.
+class DistrictBoundary {
+  const DistrictBoundary({
+    required this.id,
+    required this.name,
+    required this.points,
+  });
+
+  final String id;
+  final String name;
+  final List<GeoPoint> points;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'points': points.map((p) => p.toJson()).toList(),
+      };
+
+  factory DistrictBoundary.fromJson(Map<String, dynamic> json) =>
+      DistrictBoundary(
+        id: json['id'] as String? ?? '',
+        name: json['name'] as String? ?? 'District',
+        points: (json['points'] as List<dynamic>? ?? const [])
+            .map((e) => GeoPoint.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      );
+}
+
 /// A named geographic landmark (e.g. hospital, museum, library) used in Measuring questions.
 class LandmarkPin {
   const LandmarkPin({
