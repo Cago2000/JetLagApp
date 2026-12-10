@@ -5,6 +5,8 @@ import 'state/game_controller.dart';
 import 'widgets/debug_menu_sheet.dart';
 import 'widgets/game_manager_sheet.dart';
 import 'widgets/hider_question_dialog.dart';
+import 'widgets/hiding_timer_screen.dart';
+import 'widgets/hiding_zone_select_screen.dart';
 import 'widgets/lobby_sheet.dart';
 import 'widgets/map_tracker_tab.dart';
 import 'widgets/question_history_tab.dart';
@@ -41,7 +43,8 @@ class _JetLagAppState extends State<JetLagApp> {
   late final GameController _controller;
   late final bool _ownsController;
   int _tabIndex = 0;
-  bool _reopenedSetupFromMap = false;
+  bool _showingHome = false;
+  int _lastRoundNumber = 1;
 
   @override
   void initState() {
@@ -64,7 +67,7 @@ class _JetLagAppState extends State<JetLagApp> {
   void _maybeShowIncomingHiderPopup() {
     if (!mounted ||
         !_controller.isInitialized ||
-        !_controller.activeGame.isSetupComplete) {
+        _controller.activeGame.phase != GamePhase.playing) {
       return;
     }
     if (_controller.activeGame.role == PlayerRole.seeker) {
@@ -96,10 +99,14 @@ class _JetLagAppState extends State<JetLagApp> {
         .firstOrNull;
     if (pending != null) {
       _promptedPendingQuestionIds.add(pending.id);
+      // Already viewing the Questions tab where the pending question is shown inline.
+      if (_tabIndex == 1) {
+        return;
+      }
       _showingHiderPopup = true;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         final navCtx = _navigatorKey.currentContext;
-        if (navCtx == null || !mounted) {
+        if (navCtx == null || !mounted || _tabIndex == 1) {
           _showingHiderPopup = false;
           return;
         }
@@ -149,6 +156,34 @@ class _JetLagAppState extends State<JetLagApp> {
     }
   }
 
+  Future<void> _confirmReturnToMainMenu(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Return to Main Menu?'),
+        content: const Text(
+          'Your current game and lobby settings will remain saved.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Main Menu'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      setState(() {
+        _showingHome = true;
+        _tabIndex = 0;
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
@@ -180,16 +215,50 @@ class _JetLagAppState extends State<JetLagApp> {
           }
 
           final game = _controller.activeGame;
-          if (!game.isSetupComplete) {
+          if (game.roundNumber != _lastRoundNumber) {
+            _lastRoundNumber = game.roundNumber;
+            _tabIndex = 0;
+          }
+          if (_showingHome) {
             return StartFlowScreen(
               controller: _controller,
               mapBuilder: widget.mapBuilder,
-              initialStep: _reopenedSetupFromMap
-                  ? StartFlowStep.gameSetup
-                  : StartFlowStep.modeSelect,
+              initialStep: StartFlowStep.lobbyRoleChoice,
+              onResumeActiveGame: game.phase != GamePhase.setup
+                  ? () => setState(() => _showingHome = false)
+                  : null,
+              onExitHome: () {
+                if (_showingHome) {
+                  setState(() => _showingHome = false);
+                }
+              },
             );
           }
-          _reopenedSetupFromMap = false;
+          if (game.phase == GamePhase.setup || game.phase == GamePhase.lobby) {
+            return StartFlowScreen(
+              controller: _controller,
+              mapBuilder: widget.mapBuilder,
+              initialStep: game.phase == GamePhase.lobby
+                  ? StartFlowStep.lobbyRoom
+                  : StartFlowStep.lobbyRoleChoice,
+              onReturnToMainMenu: game.phase == GamePhase.lobby
+                  ? () => setState(() => _showingHome = true)
+                  : null,
+            );
+          }
+          if (game.phase == GamePhase.hiding) {
+            return HidingTimerScreen(
+              controller: _controller,
+              onReturnToMainMenu: () => _confirmReturnToMainMenu(context),
+            );
+          }
+          if (game.phase == GamePhase.selectingZone) {
+            return HidingZoneSelectScreen(
+              controller: _controller,
+              mapBuilder: widget.mapBuilder,
+              onReturnToMainMenu: () => _confirmReturnToMainMenu(context),
+            );
+          }
 
           final activeQuestions =
               game.questions.where((q) => q.isActive).length;
@@ -197,6 +266,11 @@ class _JetLagAppState extends State<JetLagApp> {
 
           return Scaffold(
             appBar: AppBar(
+              leading: IconButton(
+                tooltip: 'Main Menu',
+                onPressed: () => _confirmReturnToMainMenu(context),
+                icon: const Icon(Icons.home_outlined),
+              ),
               title: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -206,23 +280,25 @@ class _JetLagAppState extends State<JetLagApp> {
                     overflow: TextOverflow.ellipsis,
                   ),
                   Text(
-                    '${game.size.label} • ${game.role.label}',
+                    'Round ${game.roundNumber} • ${game.size.label} • ${game.role.label}',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
               ),
               actions: [
-                IconButton(
-                  tooltip: 'Debug Menu',
-                  onPressed: () => showDebugMenuSheet(context, _controller),
-                  icon: Badge(
-                    isLabelVisible: _controller.debugRevealHiderToSeeker ||
-                        _controller.debugDisableQuestionWait ||
-                        _controller.useMockGps,
-                    backgroundColor: Colors.amber.shade800,
-                    child: const Icon(Icons.bug_report),
+                if (_controller.isDebugModeEnabled)
+                  IconButton(
+                    tooltip: 'Debug Menu',
+                    onPressed: () => showDebugMenuSheet(context, _controller),
+                    icon: Badge(
+                      isLabelVisible: _controller.debugRevealHiderToSeeker ||
+                          _controller.debugDisableQuestionWait ||
+                          _controller.debugSkipHidingTimer ||
+                          _controller.useMockGps,
+                      backgroundColor: Colors.amber.shade800,
+                      child: const Icon(Icons.bug_report),
+                    ),
                   ),
-                ),
                 IconButton(
                   tooltip: 'Lobby & Group GPS',
                   onPressed: () => showLobbySheet(context, _controller),
@@ -236,15 +312,7 @@ class _JetLagAppState extends State<JetLagApp> {
                   ),
                 ),
                 IconButton(
-                  tooltip: 'Game Setup (Region & Stations)',
-                  onPressed: () {
-                    setState(() => _reopenedSetupFromMap = true);
-                    _controller.reopenSetup();
-                  },
-                  icon: const Icon(Icons.tune),
-                ),
-                IconButton(
-                  tooltip: 'Saved Games & Scale',
+                  tooltip: 'Saved Games',
                   onPressed: () =>
                       showGameManagerSheet(context, _controller),
                   icon: const Icon(Icons.folder_open),
@@ -264,10 +332,9 @@ class _JetLagAppState extends State<JetLagApp> {
                   controller: _controller,
                   onReturnToHome: () {
                     setState(() {
-                      _reopenedSetupFromMap = false;
+                      _showingHome = true;
                       _tabIndex = 0;
                     });
-                    _controller.reopenSetup();
                   },
                 ),
               ],

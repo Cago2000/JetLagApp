@@ -7,6 +7,7 @@ import 'package:jetlag_app/models/game_models.dart';
 import 'package:jetlag_app/models/geo_models.dart';
 import 'package:jetlag_app/models/lobby_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
+import 'package:jetlag_app/models/station_models.dart';
 import 'package:jetlag_app/services/game_transfer_service.dart';
 import 'package:jetlag_app/services/lobby_sync_service.dart';
 import 'package:jetlag_app/services/local_notification_service.dart';
@@ -254,13 +255,13 @@ void main() {
 
       final service = LobbySyncService(client: client);
       final pub = await service.publishGroupLocation(
-        roomCode: 'JET-4242',
+        roomCode: '4242',
         team: PlayerRole.seeker,
         location: const GeoPoint(47.3769, 8.5417),
         playerName: 'Seekers Live',
       );
       expect(pub.isSuccess, isTrue);
-      expect(capturedUris.first.toString(), 'https://ntfy.sh/jetlag-hs-jet-4242');
+      expect(capturedUris.first.toString(), 'https://ntfy.sh/jetlag-hs-4242');
       final posted = jsonDecode(capturedBodies.first) as Map<String, dynamic>;
       expect(posted['kind'], 'group_gps');
       expect(posted['team'], 'seeker');
@@ -268,7 +269,7 @@ void main() {
       expect(posted['lng'], 8.5417);
       expect(posted['sender'], 'Seekers Live');
 
-      final poll = await service.pollRoom(roomCode: 'JET-4242');
+      final poll = await service.pollRoom(roomCode: '4242');
       expect(poll.isSuccess, isTrue);
       expect(poll.seekerGps?.updatedBy, 'Seekers Live');
       expect(poll.seekerGps?.location.latitude, 47.3769);
@@ -324,7 +325,7 @@ void main() {
         idGenerator: () => 'imported-1',
       );
       expect(imported.isSuccess, isTrue);
-      expect(imported.games.single.lobby.roomCode, 'JET-9999');
+      expect(imported.games.single.lobby.roomCode, '9999');
       expect(imported.games.single.lobby.seekerGroupGps, isNull);
     });
   });
@@ -360,9 +361,9 @@ void main() {
       expect(controller.shouldShowHiderGroupPinOnMap, isFalse);
 
       // Hider role DOES see Hider pin
-      await controller.setRole(PlayerRole.hider);
+      await controller.setRole(PlayerRole.hider, forceDebug: true);
       expect(controller.shouldShowHiderGroupPinOnMap, isTrue);
-      await controller.setRole(PlayerRole.seeker);
+      await controller.setRole(PlayerRole.seeker, forceDebug: true);
       expect(controller.shouldShowHiderGroupPinOnMap, isFalse);
 
       // Auto-answer Radar (1 km from Zurich HB -> Hider is ~590 m away -> HIT)
@@ -429,10 +430,10 @@ void main() {
       await host.setPresetCircleGameArea(const GeoPoint(52.5200, 13.4050), 8000);
       await host.setRole(PlayerRole.hider);
 
-      final hostRes = await host.hostLobby(roomCode: 'JET-BER1');
+      final hostRes = await host.hostLobby(roomCode: '4821');
       expect(hostRes.isSuccess, isTrue);
       expect(host.lobby.isHost, isTrue);
-      expect(host.lobby.roomCode, 'JET-BER1');
+      expect(host.lobby.roomCode, '4821');
 
       // Apply Mock GPS to both Seeker & Hider teams on host for debug
       host.setMockGpsLocation(const GeoPoint(52.5210, 13.4100));
@@ -451,7 +452,7 @@ void main() {
       await joiner.initialize();
       await joiner.setRole(PlayerRole.seeker);
 
-      final joinRes = await joiner.joinLobbyAndPullSetup('JET-BER1');
+      final joinRes = await joiner.joinLobbyAndPullSetup('4821');
       expect(joinRes.isSuccess, isTrue);
       expect(joiner.lobby.isHost, isFalse);
       expect(joiner.activeGame.name, 'Berlin Hide & Seek');
@@ -967,6 +968,884 @@ void main() {
       expect(diffEval, isNotNull);
       expect(diffEval!.isSame, isFalse);
       expect(diffEval.hiderDistrict?.name, 'Rüttenscheid');
+
+      controller.dispose();
+    });
+
+    test('Lobby syncs multi-player team rosters, identifies 1st Hider, and broadcasts Host Start Game',
+        () async {
+      final roomMessages = <String>[];
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          roomMessages.add(req.body);
+          return http.Response('{"id":"m${roomMessages.length}"}', 200);
+        }
+        final ndjson = roomMessages
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 9000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final host = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await host.initialize();
+      await host.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.updateLobbyConfig(playerName: 'Alice');
+      await host.setRole(PlayerRole.hider);
+      await host.finishHostSetupAndOpenLobby(
+        roomCode: 'JET-ROST',
+        publishSetup: false,
+      );
+      await host.publishGameSetupToLobby();
+      await host.publishLobbyPresence(force: true);
+
+      // Simulate separate phone storage for Guest 1 (Bob)
+      SharedPreferences.setMockInitialValues({});
+      final guestHider = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await guestHider.initialize();
+      await guestHider.updateLobbyConfig(playerName: 'Bob');
+      await guestHider.setRole(PlayerRole.hider);
+      final joinBob = await guestHider.joinLobbyAndPullSetup('JET-ROST');
+      expect(joinBob.isSuccess, isTrue);
+      expect(guestHider.phase, GamePhase.lobby);
+
+      // Simulate separate phone storage for Guest 2 (Cara)
+      SharedPreferences.setMockInitialValues({});
+      final guestSeeker = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await guestSeeker.initialize();
+      await guestSeeker.updateLobbyConfig(playerName: 'Cara');
+      await guestSeeker.setRole(PlayerRole.seeker);
+      final joinCara = await guestSeeker.joinLobbyAndPullSetup('JET-ROST');
+      expect(joinCara.isSuccess, isTrue);
+      expect(guestSeeker.phase, GamePhase.lobby);
+
+      // Sync all devices so everyone sees the full 3-player team roster
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await guestHider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await guestSeeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+
+      expect(host.hiderPlayers.map((p) => p.name).toList(), ['Alice', 'Bob']);
+      expect(host.seekerPlayers.map((p) => p.name).toList(), ['Cara']);
+      expect(host.leadHider?.name, 'Alice');
+      expect(host.isLeadHider, isTrue);
+      expect(guestHider.isLeadHider, isFalse);
+
+      // Debug Mode is host-only and syncs to all players when enabled
+      expect(host.isDebugModeEnabled, isFalse);
+      expect(guestHider.isDebugModeEnabled, isFalse);
+      final guestDbgAttempt = await guestHider.setLobbyDebugMode(true);
+      expect(guestDbgAttempt.isSuccess, isFalse);
+      expect(guestHider.isDebugModeEnabled, isFalse);
+
+      final hostDbgRes = await host.setLobbyDebugMode(true);
+      expect(hostDbgRes.isSuccess, isTrue);
+      expect(host.isDebugModeEnabled, isTrue);
+      await guestHider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await guestSeeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guestHider.isDebugModeEnabled, isTrue);
+      expect(guestSeeker.isDebugModeEnabled, isTrue);
+
+      // Host starts game -> all devices enter hiding timer phase and teams lock
+      final startRes = await host.startGameFromLobby();
+      expect(startRes.isSuccess, isTrue);
+      expect(host.phase, GamePhase.hiding);
+      expect(host.activeGame.hidingTimer.isRunning, isTrue);
+      expect(host.isTeamsLocked, isTrue);
+
+      await guestHider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await guestSeeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guestHider.phase, GamePhase.hiding);
+      expect(guestHider.activeGame.hidingTimer.isRunning, isTrue);
+      expect(guestSeeker.phase, GamePhase.hiding);
+      expect(guestSeeker.activeGame.hidingTimer.isRunning, isTrue);
+      expect(guestSeeker.leadHider?.name, 'Alice');
+
+      // Teams cannot be changed after game starts
+      await guestSeeker.setRole(PlayerRole.hider);
+      expect(guestSeeker.activeGame.role, PlayerRole.seeker);
+
+      // Once hiding timer completes, devices advance to selectingZone
+      await host.completeHidingTimerNow();
+      await guestHider.completeHidingTimerNow();
+      await guestSeeker.completeHidingTimerNow();
+      expect(host.phase, GamePhase.selectingZone);
+      expect(guestHider.phase, GamePhase.selectingZone);
+      expect(guestSeeker.phase, GamePhase.selectingZone);
+
+      // Non-lead hider and seeker cannot confirm the hiding zone
+      final bobAttempt = await guestHider.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      expect(bobAttempt.isSuccess, isFalse);
+      final caraAttempt = await guestSeeker.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      expect(caraAttempt.isSuccess, isFalse);
+
+      // 1st Hider (Alice) confirms zone -> everyone enters playing, zone stays secret from Seekers
+      const chosenZone = GeoPoint(47.3779, 8.5402);
+      final confirmRes =
+          await host.confirmHidingZoneAndStartPlaying(station: chosenZone);
+      expect(confirmRes.isSuccess, isTrue);
+      expect(host.phase, GamePhase.playing);
+      expect(host.activeGame.hidingStation, chosenZone);
+
+      await guestHider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await guestSeeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guestHider.phase, GamePhase.playing);
+      expect(guestHider.activeGame.hidingStation, chosenZone);
+      expect(guestSeeker.phase, GamePhase.playing);
+      expect(guestSeeker.activeGame.hidingStation, isNull);
+
+      // Add a question and curse in Round 1, then verify Seeker cannot trigger Round Over
+      await guestSeeker.addRadarQuestion(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 2000,
+        isHit: true,
+      );
+      await host.addCardFromCatalog(CardCatalog.curses.first);
+      // Hiders cannot clear curses (only Seekers can)
+      await host.clearCurse(host.activeGame.activeCurses.single.id);
+      expect(host.activeGame.activeCurses.length, 1);
+
+      final seekerEndAttempt = await guestSeeker.endRoundAndPrepareNextRound();
+      expect(seekerEndAttempt.isSuccess, isFalse);
+      expect(guestSeeker.phase, GamePhase.playing);
+
+      // Hider triggers Round Over -> Round 2 Lobby, round-robin rotation preserving 2 Hiders
+      final endRes = await host.endRoundAndPrepareNextRound();
+      expect(endRes.isSuccess, isTrue);
+      expect(host.phase, GamePhase.lobby);
+      expect(host.roundNumber, 2);
+      expect(host.isSetupLocked, isTrue);
+      expect(host.isTeamsLocked, isFalse);
+      expect(host.activeGame.questions, isEmpty);
+      expect(host.activeGame.cards, isEmpty);
+      expect(host.activeGame.hidingStation, isNull);
+      expect(host.hiderPlayers.map((p) => p.name).toList(), ['Cara', 'Alice']);
+      expect(host.seekerPlayers.map((p) => p.name).toList(), ['Bob']);
+      expect(host.leadHider?.name, 'Cara');
+
+      // Guests sync -> automatically move to Round 2 Lobby with rotated roles & cleared state
+      await guestHider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await guestSeeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+
+      expect(guestSeeker.phase, GamePhase.lobby);
+      expect(guestSeeker.roundNumber, 2);
+      expect(guestSeeker.activeGame.role, PlayerRole.hider);
+      expect(guestSeeker.isLeadHider, isTrue);
+      expect(guestSeeker.activeGame.questions, isEmpty);
+      expect(guestSeeker.activeGame.cards, isEmpty);
+
+      expect(guestHider.phase, GamePhase.lobby);
+      expect(guestHider.roundNumber, 2);
+      expect(guestHider.activeGame.role, PlayerRole.seeker);
+      expect(guestHider.isLeadHider, isFalse);
+      expect(guestHider.activeGame.hidingStation, isNull);
+
+      host.dispose();
+      guestHider.dispose();
+      guestSeeker.dispose();
+    });
+
+    test('GameLobbyState.rotateTeamsRoundRobin preserves Hider team size across full cycles',
+        () {
+      LobbyPlayer p(String id, String name, PlayerRole role) => LobbyPlayer(
+            id: id,
+            name: name,
+            role: role,
+          );
+
+      // 3 players, 1 Hider -> A -> B -> C -> A
+      var r = [
+        p('1', 'A', PlayerRole.hider),
+        p('2', 'B', PlayerRole.seeker),
+        p('3', 'C', PlayerRole.seeker),
+      ];
+      r = GameLobbyState.rotateTeamsRoundRobin(r);
+      expect(r.where((x) => x.role == PlayerRole.hider).map((x) => x.name), ['B']);
+      r = GameLobbyState.rotateTeamsRoundRobin(r);
+      expect(r.where((x) => x.role == PlayerRole.hider).map((x) => x.name), ['C']);
+      r = GameLobbyState.rotateTeamsRoundRobin(r);
+      expect(r.where((x) => x.role == PlayerRole.hider).map((x) => x.name), ['A']);
+
+      // 5 players, 2 Hiders -> [A, B] -> [C, D] -> [E, A] -> [B, C]
+      var five = [
+        p('1', 'A', PlayerRole.hider),
+        p('2', 'B', PlayerRole.hider),
+        p('3', 'C', PlayerRole.seeker),
+        p('4', 'D', PlayerRole.seeker),
+        p('5', 'E', PlayerRole.seeker),
+      ];
+      five = GameLobbyState.rotateTeamsRoundRobin(five);
+      expect(
+        five.where((x) => x.role == PlayerRole.hider).map((x) => x.name),
+        ['C', 'D'],
+      );
+      five = GameLobbyState.rotateTeamsRoundRobin(five);
+      expect(
+        five.where((x) => x.role == PlayerRole.hider).map((x) => x.name),
+        ['E', 'A'],
+      );
+      five = GameLobbyState.rotateTeamsRoundRobin(five);
+      expect(
+        five.where((x) => x.role == PlayerRole.hider).map((x) => x.name),
+        ['B', 'C'],
+      );
+    });
+
+    test('stale start_game and hiding_timer_aborted events never overwrite a Seeker into Hiders',
+        () async {
+      final roomMessages = <String>[];
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          roomMessages.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = roomMessages
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 50000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final host = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await host.initialize();
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.setRole(PlayerRole.hider);
+      await host.updateLobbyConfig(playerName: 'Alice');
+      await host.finishHostSetupAndOpenLobby(roomCode: 'JET-TEAM');
+
+      SharedPreferences.setMockInitialValues({});
+      final guest = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await guest.initialize();
+      await guest.setRole(PlayerRole.seeker);
+      await guest.updateLobbyConfig(playerName: 'Bob');
+      await guest.joinLobbyAndPullSetup('JET-TEAM');
+
+      // Inject a stale start_game event from Host that mistakenly lists Bob as Hider,
+      // followed by a hiding_timer_aborted event that also carries stale players.
+      roomMessages.add(
+        jsonEncode(
+          LobbyControlEvent(
+            action: 'start_game',
+            phase: GamePhase.hiding,
+            roundNumber: 1,
+            ts: DateTime.now().millisecondsSinceEpoch + 1000,
+            eventId: 'evt-start-stale',
+            senderId: host.localPlayerId,
+            players: [
+              LobbyPlayer(
+                id: host.localPlayerId,
+                name: 'Alice',
+                role: PlayerRole.hider,
+                isHost: true,
+              ),
+              LobbyPlayer(
+                id: guest.localPlayerId,
+                name: 'Bob',
+                role: PlayerRole.hider, // Stale! Bob is actually Seeker
+              ),
+            ],
+            hidingEndsAtEpochMs:
+                DateTime.now().millisecondsSinceEpoch + 600000,
+          ).toJson(),
+        ),
+      );
+      roomMessages.add(
+        jsonEncode(
+          LobbyControlEvent(
+            action: 'hiding_timer_aborted',
+            phase: GamePhase.selectingZone,
+            roundNumber: 1,
+            ts: DateTime.now().millisecondsSinceEpoch + 2000,
+            eventId: 'evt-skip-stale',
+            senderId: host.localPlayerId,
+            players: [
+              LobbyPlayer(
+                id: host.localPlayerId,
+                name: 'Alice',
+                role: PlayerRole.hider,
+                isHost: true,
+              ),
+              LobbyPlayer(
+                id: guest.localPlayerId,
+                name: 'Bob',
+                role: PlayerRole.hider, // Stale!
+              ),
+            ],
+          ).toJson(),
+        ),
+      );
+
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+
+      // Guest advances to selectingZone, stays Seeker, and is NOT put in Hider team.
+      expect(guest.phase, GamePhase.selectingZone);
+      expect(guest.activeGame.role, PlayerRole.seeker);
+      expect(guest.isLeadHider, isFalse);
+      expect(guest.hiderPlayers.map((p) => p.name).toList(), ['Alice']);
+      expect(guest.seekerPlayers.map((p) => p.name).toList(), ['Bob']);
+
+      host.dispose();
+      guest.dispose();
+    });
+
+    test('rate-limited control events queue and retry cleanly on next sync',
+        () async {
+      final roomMessages = <String>[];
+      var rateLimitControlOnce = true;
+
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          final decoded = jsonDecode(req.body) as Map<String, dynamic>;
+          if (decoded['kind'] == 'game_control' && rateLimitControlOnce) {
+            rateLimitControlOnce = false;
+            return http.Response(
+              '{"error":"too many requests"}',
+              429,
+              headers: const {'retry-after': '30'},
+            );
+          }
+          roomMessages.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = roomMessages
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 60000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final host = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await host.initialize();
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.setRole(PlayerRole.hider);
+      await host.updateLobbyConfig(playerName: 'HostA');
+      await host.finishHostSetupAndOpenLobby(roomCode: 'JET-RETRY');
+
+      SharedPreferences.setMockInitialValues({});
+      final guest = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await guest.initialize();
+      await guest.setRole(PlayerRole.seeker);
+      await guest.updateLobbyConfig(playerName: 'GuestB');
+      await guest.joinLobbyAndPullSetup('JET-RETRY');
+
+      // Start Game hits HTTP 429 -> locally transitions & queues control event.
+      final startRes = await host.startGameFromLobby(
+        hidingDurationSecondsOverride: 600,
+      );
+      expect(startRes.isRateLimited, isTrue);
+      expect(host.phase, GamePhase.hiding);
+
+      // Before host retries, guest is still in lobby.
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guest.phase, GamePhase.lobby);
+
+      // Host syncs once backoff clears -> queued start_game is flushed automatically!
+      final retryPoll =
+          await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(retryPoll.isSuccess, isTrue);
+
+      // Guest now receives start_game cleanly and stays Seeker.
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guest.phase, GamePhase.hiding);
+      expect(guest.activeGame.role, PlayerRole.seeker);
+
+      host.dispose();
+      guest.dispose();
+    });
+
+    test('control events apply reliably even when sender clock is behind receiver clock',
+        () async {
+      final roomMessages = <String>[];
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          roomMessages.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = roomMessages
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 70000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final host = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await host.initialize();
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.setRole(PlayerRole.hider);
+      await host.updateLobbyConfig(playerName: 'HostA');
+      await host.finishHostSetupAndOpenLobby(roomCode: 'JET-SKEW');
+
+      SharedPreferences.setMockInitialValues({});
+      final guest = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await guest.initialize();
+      await guest.setRole(PlayerRole.seeker);
+      await guest.updateLobbyConfig(playerName: 'GuestB');
+      await guest.joinLobbyAndPullSetup('JET-SKEW');
+
+      // Phone A starts game with a clock 60 seconds AHEAD of Phone B.
+      final futureTs = DateTime.now().millisecondsSinceEpoch + 60000;
+      roomMessages.add(
+        jsonEncode(
+          LobbyControlEvent(
+            action: 'start_game',
+            phase: GamePhase.hiding,
+            roundNumber: 1,
+            ts: futureTs,
+            eventId: 'evt-skew-start',
+            senderId: host.localPlayerId,
+            hidingEndsAtEpochMs: futureTs + 600000,
+          ).toJson(),
+        ),
+      );
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guest.phase, GamePhase.hiding);
+
+      // Phone B (clock 60 seconds BEHIND) skips the hiding timer -> ts < futureTs!
+      final earlierTs = futureTs - 60000;
+      roomMessages.add(
+        jsonEncode(
+          LobbyControlEvent(
+            action: 'hiding_timer_aborted',
+            phase: GamePhase.selectingZone,
+            roundNumber: 1,
+            ts: earlierTs,
+            eventId: 'evt-skew-skip',
+            senderId: host.localPlayerId,
+          ).toJson(),
+        ),
+      );
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guest.phase, GamePhase.selectingZone);
+
+      // Lead Hider selects a zone with an even earlier skewed clock -> still applies!
+      roomMessages.add(
+        jsonEncode(
+          LobbyControlEvent(
+            action: 'zone_selected',
+            phase: GamePhase.playing,
+            roundNumber: 1,
+            ts: earlierTs - 5000,
+            eventId: 'evt-skew-zone',
+            senderId: host.localPlayerId,
+            hidingStation: const GeoPoint(47.3769, 8.5417),
+          ).toJson(),
+        ),
+      );
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guest.phase, GamePhase.playing);
+      // Secret hiding station remains hidden from Seeker
+      expect(guest.activeGame.hidingStation, isNull);
+      expect(guest.activeGame.role, PlayerRole.seeker);
+
+      host.dispose();
+      guest.dispose();
+    });
+
+    test('allows sending questions without Hider GPS, holds after 5-min timer, and resolves once Hider GPS arrives',
+        () async {
+      final roomMessages = <String>[];
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          roomMessages.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = roomMessages
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 80000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final hider = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await hider.initialize();
+      await hider.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        10000,
+      );
+      await hider.setStationSourceMode(StationSourceMode.custom);
+      await hider.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await hider.setRole(PlayerRole.hider);
+      await hider.hostLobby(roomCode: 'JET-NGPS');
+
+      SharedPreferences.setMockInitialValues({});
+      final seeker = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await seeker.initialize();
+      await seeker.setRole(PlayerRole.seeker);
+      await seeker.joinLobbyAndPullSetup('JET-NGPS');
+      await seeker.setGroupGpsManual(
+        team: PlayerRole.seeker,
+        location: const GeoPoint(47.3800, 8.5450),
+      );
+
+      // Confirm Hider GPS is missing on both devices
+      expect(seeker.effectiveHiderGroupLocation, isNull);
+      expect(hider.effectiveHiderGroupLocation, isNull);
+      final initialArea = seeker.analysis.remainingAreaSqKm;
+
+      // 1. Seeker can still send a Radar question even without Hider GPS
+      final res = await seeker.autoAnswerRadar(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 2000,
+      );
+      expect(res, isNull);
+      expect(seeker.activeGame.questions.length, 1);
+      final q1 = seeker.activeGame.questions.single;
+      expect(q1.isAwaitingHiderGps, isTrue);
+      expect(q1.isWaitingForAnswer, isTrue);
+      expect(q1.isAnswerRevealed, isFalse);
+      expect(q1.isHeldForMissingGps, isFalse);
+      expect(seeker.isQuestionWaitActive, isTrue);
+      expect(seeker.analysis.remainingAreaSqKm, closeTo(initialArea, 0.5));
+
+      // 2. Timer runs out while Hider GPS is STILL missing -> question is HELD
+      await seeker.revealPendingQuestionAnswersNow();
+      final heldQ = seeker.activeGame.questions.single;
+      expect(heldQ.isAwaitingHiderGps, isTrue);
+      expect(heldQ.isHeldForMissingGps, isTrue);
+      expect(heldQ.isWaitingForAnswer, isTrue);
+      expect(heldQ.isAnswerRevealed, isFalse);
+      expect(seeker.hasQuestionHeldForGps, isTrue);
+      expect(seeker.isQuestionWaitActive, isFalse);
+      // Area is STILL not narrowed until Hider GPS evaluates the true answer
+      expect(seeker.analysis.remainingAreaSqKm, closeTo(initialArea, 0.5));
+
+      // 3. Hider pulls the held question, then enables GPS inside the 2km radar
+      await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(hider.activeGame.questions.single.isHeldForMissingGps, isTrue);
+
+      await hider.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: const GeoPoint(47.3775, 8.5420),
+        publishIfLive: true,
+      );
+
+      // Held question auto-evaluates & reveals immediately on Hider (YES / Inside)
+      final hiderResolved = hider.activeGame.questions.single as RadarQuestion;
+      expect(hiderResolved.isAwaitingHiderGps, isFalse);
+      expect(hiderResolved.isAnswerRevealed, isTrue);
+      expect(hiderResolved.isHit, isTrue);
+
+      // Seeker syncs and receives the evaluated answer & narrowed map area
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      final seekerResolved =
+          seeker.activeGame.questions.single as RadarQuestion;
+      expect(seekerResolved.isAwaitingHiderGps, isFalse);
+      expect(seekerResolved.isAnswerRevealed, isTrue);
+      expect(seekerResolved.isHit, isTrue);
+      expect(seeker.hasQuestionHeldForGps, isFalse);
+      expect(seeker.analysis.remainingAreaSqKm, lessThan(20));
+
+      hider.dispose();
+      seeker.dispose();
+    });
+
+    test('generates 4-digit room codes and auto-publishes/migrates guests when Host changes room code',
+        () async {
+      for (var i = 0; i < 10; i++) {
+        final code = LobbySyncService.generateRoomCode();
+        expect(RegExp(r'^\d{4}$').hasMatch(code), isTrue);
+        expect(code.startsWith('JET-'), isFalse);
+      }
+      expect(LobbySyncService.normalizeRoomCode('JET-4821'), '4821');
+      expect(LobbySyncService.normalizeRoomCode(' 4821 '), '4821');
+
+      final topics = <String, List<String>>{};
+      final client = MockClient((req) async {
+        final topic = req.url.pathSegments.first;
+        final list = topics.putIfAbsent(topic, () => <String>[]);
+        if (req.method == 'POST') {
+          list.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = list
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 90000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final host = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await host.initialize();
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.setRole(PlayerRole.hider);
+      await host.finishHostSetupAndOpenLobby(
+        roomCode: '1234',
+        publishSetup: false,
+      );
+      await host.publishGameSetupToLobby();
+      expect(host.lobby.roomCode, '1234');
+
+      SharedPreferences.setMockInitialValues({});
+      final guest = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await guest.initialize();
+      await guest.setRole(PlayerRole.seeker);
+      final joined = await guest.joinLobbyAndPullSetup('1234');
+      expect(joined.isSuccess, isTrue);
+      expect(guest.lobby.roomCode, '1234');
+
+      // Host changes room code -> notifies old room & auto-publishes setup on new room
+      final changeRes = await host.changeHostRoomCode('5678');
+      expect(changeRes.isSuccess, isTrue);
+      expect(host.lobby.roomCode, '5678');
+
+      // Connected guest syncs on old room -> automatically migrates to 5678
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guest.lobby.roomCode, '5678');
+
+      // A newly joining player can pull the auto-published setup directly from 5678
+      SharedPreferences.setMockInitialValues({});
+      final lateGuest = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await lateGuest.initialize();
+      final lateJoin = await lateGuest.joinLobbyAndPullSetup('5678');
+      expect(lateJoin.isSuccess, isTrue);
+      expect(lateGuest.activeGame.activeStations.length, 1);
+
+      host.dispose();
+      guest.dispose();
+      lateGuest.dispose();
+    });
+
+    test('GPS arriving during 5-min timer does not answer early and evaluates from Hider position when answered or expired',
+        () async {
+      final roomMessages = <String>[];
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          roomMessages.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = roomMessages
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 95000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final hider = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await hider.initialize();
+      await hider.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        10000,
+      );
+      await hider.setStationSourceMode(StationSourceMode.custom);
+      await hider.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await hider.setRole(PlayerRole.hider);
+      await hider.hostLobby(roomCode: '4321');
+
+      SharedPreferences.setMockInitialValues({});
+      final seeker = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await seeker.initialize();
+      await seeker.setRole(PlayerRole.seeker);
+      await seeker.joinLobbyAndPullSetup('4321');
+
+      // 1. Seeker asks a 1 km Radar while Hider GPS is missing
+      await seeker.autoAnswerRadar(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 1000,
+      );
+      await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(hider.activeGame.questions.single.isWaitingForAnswer, isTrue);
+      expect(hider.activeGame.questions.single.isAwaitingHiderGps, isTrue);
+
+      // 2. Hider GPS arrives DURING the 5-min timer (initially INSIDE 1 km circle)
+      await hider.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: const GeoPoint(47.3772, 8.5420),
+        publishIfLive: true,
+      );
+      // Must NOT auto-answer early while timer is still running!
+      expect(hider.activeGame.questions.single.isWaitingForAnswer, isTrue);
+      expect(hider.activeGame.questions.single.isAnswerRevealed, isFalse);
+      expect(
+        hider.livePendingAnswerLabel(hider.activeGame.questions.single),
+        'YES (Inside)',
+      );
+
+      // 3. Hider moves OUTSIDE the 1 km circle before the timer runs out
+      await hider.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: const GeoPoint(47.4100, 8.5417), // ~3.68 km away -> Outside
+        publishIfLive: true,
+      );
+      expect(hider.activeGame.questions.single.isAnswerRevealed, isFalse);
+      expect(
+        hider.livePendingAnswerLabel(hider.activeGame.questions.single),
+        'NO (Outside)',
+      );
+
+      // 4. 5-min timer runs out -> evaluates automatically from the Hider's NEW position!
+      await hider.revealPendingQuestionAnswersNow();
+      final answered = hider.activeGame.questions.single as RadarQuestion;
+      expect(answered.isAnswerRevealed, isTrue);
+      expect(answered.isAwaitingHiderGps, isFalse);
+      expect(answered.isHit, isFalse);
+
+      // Seeker syncs and receives NO (Outside)
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      final seekerQ = seeker.activeGame.questions.single as RadarQuestion;
+      expect(seekerQ.isAnswerRevealed, isTrue);
+      expect(seekerQ.isHit, isFalse);
+
+      hider.dispose();
+      seeker.dispose();
+    });
+
+    test('Hider cannot delete questions and can toggle pending question preview using live Hider GPS',
+        () async {
+      final controller = GameController(locationService: _FakeLocationService());
+      await controller.initialize();
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        10000,
+      );
+      await controller.updateLobbyConfig(enabled: true, roomCode: '4999');
+      await controller.setRole(PlayerRole.hider);
+      await controller.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: const GeoPoint(47.3772, 8.5420), // Inside 2 km radar
+      );
+
+      final baselineArea = controller.analysis.remainingAreaSqKm;
+
+      // Add a pending 2 km Radar question (5-min timer running)
+      await controller.autoAnswerRadar(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 2000,
+      );
+      final q = controller.activeGame.questions.single;
+      expect(q.isWaitingForAnswer, isTrue);
+      expect(controller.analysis.remainingAreaSqKm, closeTo(baselineArea, 0.5));
+
+      // Hider cannot delete, undo, or clear questions
+      await controller.removeQuestion(q.id);
+      await controller.undoLastQuestion();
+      await controller.clearAllQuestions();
+      expect(controller.activeGame.questions.length, 1);
+
+      // Hider toggles pending question ON -> preview narrows area to ~2 km circle (HIT)
+      await controller.toggleQuestionActive(q.id);
+      expect(controller.isPendingQuestionPreviewEnabled(q.id), isTrue);
+      final hitPreviewArea = controller.analysis.remainingAreaSqKm;
+      expect(hitPreviewArea, lessThan(20));
+
+      // Hider moves OUTSIDE the 2 km circle -> preview recomputes live to MISS (huge area)
+      await controller.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: const GeoPoint(47.4100, 8.5417), // ~3.7 km away -> Outside
+      );
+      final missPreviewArea = controller.analysis.remainingAreaSqKm;
+      expect(missPreviewArea, greaterThan(200));
+      expect(missPreviewArea, lessThan(baselineArea));
+
+      // Hider toggles pending question OFF -> returns to baseline area
+      await controller.toggleQuestionActive(q.id);
+      expect(controller.isPendingQuestionPreviewEnabled(q.id), isFalse);
+      expect(controller.analysis.remainingAreaSqKm, closeTo(baselineArea, 0.5));
 
       controller.dispose();
     });

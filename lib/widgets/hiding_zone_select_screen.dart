@@ -1,0 +1,538 @@
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../models/game_models.dart';
+import '../models/geo_models.dart';
+import '../models/station_models.dart';
+import '../state/game_controller.dart';
+import 'debug_menu_sheet.dart';
+import 'lobby_sheet.dart';
+import 'map_tracker_tab.dart';
+
+/// Post-start step where the first player in the Hider Team list selects the
+/// round's Hiding Station / Zone before active gameplay begins.
+class HidingZoneSelectScreen extends StatefulWidget {
+  const HidingZoneSelectScreen({
+    super.key,
+    required this.controller,
+    this.mapBuilder,
+    this.onReturnToMainMenu,
+  });
+
+  final GameController controller;
+  final MapCanvasBuilder? mapBuilder;
+  final VoidCallback? onReturnToMainMenu;
+
+  @override
+  State<HidingZoneSelectScreen> createState() => _HidingZoneSelectScreenState();
+}
+
+class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
+  static const GeoPoint _defaultCenter = GeoPoint(47.3769, 8.5417);
+
+  final MapController _mapController = MapController();
+  String? _selectedStationId;
+  bool _mapReady = false;
+  bool _isConfirming = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final existing = widget.controller.activeGame.hidingStation;
+    if (existing != null) {
+      final matched = widget.controller.activeStations
+          .where((s) => GeoMath.haversineMeters(s.location, existing) < 1.0)
+          .firstOrNull;
+      _selectedStationId = matched?.id;
+    }
+  }
+
+  @override
+  void dispose() {
+    _mapController.dispose();
+    super.dispose();
+  }
+
+  TrainStation? _resolveSelectedStation(List<TrainStation> stations) {
+    if (_selectedStationId == null) return null;
+    return stations.where((s) => s.id == _selectedStationId).firstOrNull;
+  }
+
+  GeoPoint _initialCenter(TrainStation? selectedStation) {
+    final game = widget.controller.activeGame;
+    if (selectedStation != null) return selectedStation.location;
+    if (game.activeStations.isNotEmpty) return game.activeStations.first.location;
+    if (game.allRegionBoundaryPoints.isNotEmpty) {
+      return game.allRegionBoundaryPoints.first;
+    }
+    return _defaultCenter;
+  }
+
+  void _fitRegionIfReady() {
+    final points = widget.controller.activeGame.allRegionBoundaryPoints;
+    if (!_mapReady || points.length < 3 || widget.mapBuilder != null) return;
+    final bounds = LatLngBounds.fromPoints(
+      points.map((p) => LatLng(p.latitude, p.longitude)).toList(),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_mapReady) return;
+      _mapController.fitCamera(
+        CameraFit.bounds(
+          bounds: bounds,
+          padding: const EdgeInsets.all(24),
+        ),
+      );
+    });
+  }
+
+  void _selectStation(TrainStation station) {
+    setState(() {
+      _selectedStationId = station.id;
+    });
+  }
+
+  Future<void> _confirmZone(TrainStation? selectedStation) async {
+    if (selectedStation == null || _isConfirming) return;
+    setState(() => _isConfirming = true);
+    final res = await widget.controller.confirmHidingZoneAndStartPlaying(
+      station: selectedStation.location,
+    );
+    if (!mounted) return;
+    setState(() => _isConfirming = false);
+    if (!res.isSuccess &&
+        widget.controller.phase == GamePhase.selectingZone) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(res.errorMessage ?? 'Could not confirm hiding zone.'),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final controller = widget.controller;
+        final game = controller.activeGame;
+        final isPicker = !game.lobby.enabled ||
+            game.lobby.players.isEmpty ||
+            controller.isLeadHider;
+        final leadName = controller.leadHider?.displayName ?? 'Lead Hider';
+        final stations = game.activeStations;
+        final selectedStation = _resolveSelectedStation(stations);
+        final radiusMeters = game.effectiveHidingZoneRadiusMeters;
+        final radiusLabel = GeoMath.formatMeters(radiusMeters);
+
+        return Scaffold(
+          appBar: AppBar(
+            leading: widget.onReturnToMainMenu != null
+                ? IconButton(
+                    tooltip: 'Main Menu',
+                    onPressed: widget.onReturnToMainMenu,
+                    icon: const Icon(Icons.home_outlined),
+                  )
+                : null,
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  isPicker ? 'Select Hiding Zone' : 'Waiting for Hiding Zone',
+                  style: const TextStyle(fontSize: 18),
+                ),
+                Text(
+                  'Round ${game.roundNumber} • ${game.name}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+            actions: [
+              if (controller.isDebugModeEnabled)
+                IconButton(
+                  tooltip: 'Debug Menu',
+                  onPressed: () => showDebugMenuSheet(context, controller),
+                  icon: Badge(
+                    isLabelVisible: controller.debugRevealHiderToSeeker ||
+                        controller.debugDisableQuestionWait ||
+                        controller.debugSkipHidingTimer ||
+                        controller.useMockGps,
+                    backgroundColor: Colors.amber.shade800,
+                    child: const Icon(Icons.bug_report),
+                  ),
+                ),
+              IconButton(
+                tooltip: 'Lobby & Group GPS',
+                onPressed: () => showLobbySheet(context, controller),
+                icon: const Icon(Icons.groups),
+              ),
+            ],
+          ),
+          body: isPicker
+              ? _buildPickerBody(
+                  context,
+                  game: game,
+                  stations: stations,
+                  selectedStation: selectedStation,
+                  radiusMeters: radiusMeters,
+                  radiusLabel: radiusLabel,
+                )
+              : _buildWaitingBody(
+                  context,
+                  game: game,
+                  leadName: leadName,
+                ),
+          bottomNavigationBar: SafeArea(
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surface,
+                border: Border(
+                  top: BorderSide(
+                    color: Theme.of(context).colorScheme.outlineVariant,
+                  ),
+                ),
+              ),
+              child: isPicker
+                  ? Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          selectedStation == null
+                              ? 'Select one of the train stations to set your $radiusLabel hiding zone.'
+                              : 'Hiding station: ${selectedStation.name} ($radiusLabel radius). Seekers will not see your selection.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 8),
+                        FilledButton.icon(
+                          onPressed:
+                              (selectedStation == null || _isConfirming)
+                                  ? null
+                                  : () => _confirmZone(selectedStation),
+                          icon: _isConfirming
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.check_circle_outline),
+                          label: const Text('Confirm Hiding Zone'),
+                        ),
+                      ],
+                    )
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          'Game starts automatically once $leadName confirms the Hiding Zone.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          onPressed: controller.isSyncingLobby
+                              ? null
+                              : () => controller.syncLobbyNow(
+                                    fetchLocationFirst: false,
+                                    forcePoll: true,
+                                  ),
+                          icon: controller.isSyncingLobby
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.sync),
+                          label: const Text('Check Status Now'),
+                        ),
+                      ],
+                    ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildPickerBody(
+    BuildContext context, {
+    required JetLagGame game,
+    required List<TrainStation> stations,
+    required TrainStation? selectedStation,
+    required double radiusMeters,
+    required String radiusLabel,
+  }) {
+    final center = _initialCenter(selectedStation);
+    final polygons = <Polygon>[
+      for (final poly in game.effectiveRegionPolygons)
+        Polygon(
+          points: poly.map((p) => LatLng(p.latitude, p.longitude)).toList(),
+          color: Colors.teal.withValues(alpha: 0.12),
+          borderColor: Colors.teal.shade700,
+          borderStrokeWidth: 2.5,
+        ),
+    ];
+
+    final circles = <CircleMarker>[
+      if (selectedStation != null)
+        CircleMarker(
+          point: LatLng(
+            selectedStation.location.latitude,
+            selectedStation.location.longitude,
+          ),
+          radius: radiusMeters,
+          useRadiusInMeter: true,
+          color: Colors.blue.withValues(alpha: 0.14),
+          borderColor: Colors.blue.shade700,
+          borderStrokeWidth: 2.5,
+        ),
+    ];
+
+    final markers = <Marker>[
+      for (final s in stations)
+        Marker(
+          point: LatLng(s.location.latitude, s.location.longitude),
+          width: selectedStation?.id == s.id ? 32 : 24,
+          height: selectedStation?.id == s.id ? 32 : 24,
+          child: GestureDetector(
+            onTap: () => _selectStation(s),
+            child: Tooltip(
+              message: s.name,
+              child: Container(
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: selectedStation?.id == s.id
+                      ? Colors.blue.shade700
+                      : Colors.teal.shade700,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: Colors.white,
+                    width: selectedStation?.id == s.id ? 2.5 : 1.5,
+                  ),
+                ),
+                child: const Icon(
+                  Icons.train,
+                  color: Colors.white,
+                  size: 13,
+                ),
+              ),
+            ),
+          ),
+        ),
+    ];
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      children: [
+        Card(
+          color: Colors.green.withValues(alpha: 0.08),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              children: [
+                Icon(Icons.shield_outlined, color: Colors.green.shade700),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'You are the 1st Hider in the team list. Pick one of the train stations for this round\'s $radiusLabel Hiding Zone — teams are now locked.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: SizedBox(
+            height: 240,
+            child: widget.mapBuilder != null
+                ? widget.mapBuilder!(
+                    context,
+                    mapController: _mapController,
+                    initialCenter: LatLng(
+                      center.latitude,
+                      center.longitude,
+                    ),
+                    polygons: polygons,
+                    polylines: const [],
+                    circles: circles,
+                    markers: markers,
+                    onCameraCenterChanged: (_) {},
+                    onTap: (_) {},
+                  )
+                : FlutterMap(
+                    mapController: _mapController,
+                    options: MapOptions(
+                      initialCenter: LatLng(
+                        center.latitude,
+                        center.longitude,
+                      ),
+                      initialZoom: 12.0,
+                      onMapReady: () {
+                        _mapReady = true;
+                        _fitRegionIfReady();
+                      },
+                    ),
+                    children: [
+                      TileLayer(
+                        urlTemplate:
+                            'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                        userAgentPackageName: 'com.example.jetlag_app',
+                      ),
+                      PolygonLayer(polygons: polygons),
+                      CircleLayer(circles: circles),
+                      MarkerLayer(markers: markers),
+                    ],
+                  ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Choose Hiding Station',
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+                const SizedBox(height: 10),
+                if (stations.isNotEmpty) ...[
+                  DropdownButtonFormField<String>(
+                    key: ValueKey(
+                      'zone_station_${stations.length}_${selectedStation?.id}',
+                    ),
+                    initialValue: selectedStation?.id,
+                    decoration: const InputDecoration(
+                      labelText: 'Pick a train station',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    items: [
+                      for (final s in stations)
+                        DropdownMenuItem(
+                          value: s.id,
+                          child: Text(
+                            s.name,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (id) {
+                      if (id == null) return;
+                      final chosen =
+                          stations.where((s) => s.id == id).firstOrNull;
+                      if (chosen != null) _selectStation(chosen);
+                    },
+                  ),
+                  if (selectedStation != null) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Selected: ${selectedStation.name} ($radiusLabel zone)',
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(
+                                  color: Colors.blue.shade700,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => setState(() {
+                            _selectedStationId = null;
+                          }),
+                          child: const Text('Clear'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ] else
+                  Text(
+                    'No train stations were loaded in Game Setup. Start a new game and load train stations in Step 3 to pick a legal hiding zone.',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildWaitingBody(
+    BuildContext context, {
+    required JetLagGame game,
+    required String leadName,
+  }) {
+    final theme = Theme.of(context);
+    final isSeeker = game.role == PlayerRole.seeker;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              children: [
+                Icon(
+                  Icons.hourglass_top,
+                  size: 48,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Waiting for $leadName to Select Zone',
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  isSeeker
+                      ? 'Teams are now locked for Round ${game.roundNumber}. The map will open automatically once the Hider team locks in their hiding zone.'
+                      : 'Teams are now locked for Round ${game.roundNumber}. Your Lead Hider ($leadName) is choosing the team\'s hiding station.',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: LobbyTeamRosterSection(
+              controller: widget.controller,
+              allowRoleSwitch: false,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}

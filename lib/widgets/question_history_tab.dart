@@ -3,7 +3,6 @@ import 'package:material_ui/material_ui.dart';
 import '../models/game_models.dart';
 import '../models/question_models.dart';
 import '../state/game_controller.dart';
-import 'hider_question_dialog.dart';
 
 /// Displays all Radar, Thermometer, and Measuring questions with toggle & undo.
 class QuestionHistoryTab extends StatelessWidget {
@@ -17,9 +16,10 @@ class QuestionHistoryTab extends StatelessWidget {
       listenable: controller,
       builder: (context, _) {
         final questions = controller.activeGame.questions;
+        final mapQuestions = controller.effectiveQuestionsForMap;
         final analysis = controller.analysis;
         final activeCount =
-            questions.where((q) => q.isActive && q.isAnswerRevealed).length;
+            mapQuestions.where((q) => q.isActive && q.isAnswerRevealed).length;
         final isHider = controller.activeGame.role == PlayerRole.hider;
         final hidePendingAnswer =
             controller.activeGame.role == PlayerRole.seeker &&
@@ -55,7 +55,8 @@ class QuestionHistoryTab extends StatelessWidget {
                           ],
                         ),
                       ),
-                      if (questions.isNotEmpty || controller.canRedoQuestion) ...[
+                      if (!isHider &&
+                          (questions.isNotEmpty || controller.canRedoQuestion)) ...[
                         IconButton(
                           tooltip: 'Undo last question',
                           onPressed: questions.isNotEmpty
@@ -82,7 +83,8 @@ class QuestionHistoryTab extends StatelessWidget {
                 ),
               ),
             ),
-            if (controller.isQuestionWaitActive)
+            if (controller.isQuestionWaitActive &&
+                !controller.hasPendingQuestionAnswer)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                 child: Card(
@@ -109,24 +111,6 @@ class QuestionHistoryTab extends StatelessWidget {
                             ),
                           ),
                         ),
-                        if (isHider && controller.hasPendingQuestionAnswer)
-                          FilledButton.tonal(
-                            onPressed: () {
-                              final pending = questions
-                                  .where((q) => q.isWaitingForAnswer)
-                                  .firstOrNull;
-                              if (pending != null) {
-                                showHiderQuestionPopup(
-                                  context,
-                                  controller,
-                                  pending,
-                                );
-                              } else {
-                                controller.revealPendingQuestionAnswersNow();
-                              }
-                            },
-                            child: const Text('Send Answer Now'),
-                          ),
                       ],
                     ),
                   ),
@@ -149,12 +133,16 @@ class QuestionHistoryTab extends StatelessWidget {
                             ),
                             const SizedBox(height: 12),
                             Text(
-                              'No questions tracked yet',
+                              isHider
+                                  ? 'No questions asked yet'
+                                  : 'No questions tracked yet',
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
                             const SizedBox(height: 6),
                             Text(
-                              'Use Radar, Thermo, or Measure on the Map tab to start narrowing down the hiding zone.',
+                              isHider
+                                  ? 'All questions asked by the Seekers show up in this tab.'
+                                  : 'Use Radar, Thermo, Measure, or Matching on the Map tab to start narrowing down the hiding zone.',
                               textAlign: TextAlign.center,
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
@@ -168,15 +156,60 @@ class QuestionHistoryTab extends StatelessWidget {
                       itemBuilder: (context, revIndex) {
                         final index = questions.length - 1 - revIndex;
                         final q = questions[index];
+                        final costMultiplier =
+                            controller.questionCostMultiplierAt(index);
+                        final costLabel = controller.formatQuestionCost(
+                          q.type,
+                          costMultiplier,
+                        );
+                        final isPreviewOn = q.isWaitingForAnswer &&
+                            controller.isPendingQuestionPreviewEnabled(q.id);
                         return _QuestionCard(
                           number: index + 1,
                           question: q,
+                          costLabel: costLabel,
+                          isHider: isHider,
+                          isPreviewingPending: isPreviewOn,
+                          hasHiderGps:
+                              controller.effectiveHiderGroupLocation != null,
                           hidePendingAnswer: hidePendingAnswer,
                           canHiderAnswerEarly: isHider && q.isWaitingForAnswer,
-                          onSendAutoAnswerEarly: () =>
-                              controller.answerQuestionEarly(q.id),
-                          onToggle: () => controller.toggleQuestionActive(q.id),
-                          onDelete: () => controller.removeQuestion(q.id),
+                          liveHiderAnswerLabel: isHider
+                              ? controller.livePendingAnswerLabel(q)
+                              : null,
+                          onSendAutoAnswerEarly: () async {
+                            final ok =
+                                await controller.answerQuestionEarly(q.id);
+                            if (!ok && context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Hider GPS is still unavailable — enable GPS to send the answer.',
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                          onToggle: () {
+                            if (q.isWaitingForAnswer &&
+                                isHider &&
+                                !isPreviewOn &&
+                                controller.effectiveHiderGroupLocation ==
+                                    null) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Enable Hider GPS to preview this pending question on the map.',
+                                  ),
+                                ),
+                              );
+                              return;
+                            }
+                            controller.toggleQuestionActive(q.id);
+                          },
+                          onDelete: isHider
+                              ? null
+                              : () => controller.removeQuestion(q.id),
                         );
                       },
                     ),
@@ -217,8 +250,13 @@ class _QuestionCard extends StatelessWidget {
   const _QuestionCard({
     required this.number,
     required this.question,
+    required this.costLabel,
+    required this.isHider,
+    required this.isPreviewingPending,
+    required this.hasHiderGps,
     required this.hidePendingAnswer,
     required this.canHiderAnswerEarly,
+    required this.liveHiderAnswerLabel,
     required this.onSendAutoAnswerEarly,
     required this.onToggle,
     required this.onDelete,
@@ -226,51 +264,71 @@ class _QuestionCard extends StatelessWidget {
 
   final int number;
   final TrackedQuestion question;
+  final String costLabel;
+  final bool isHider;
+  final bool isPreviewingPending;
+  final bool hasHiderGps;
   final bool hidePendingAnswer;
   final bool canHiderAnswerEarly;
+  final String? liveHiderAnswerLabel;
   final VoidCallback onSendAutoAnswerEarly;
   final VoidCallback onToggle;
-  final VoidCallback onDelete;
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
-    final isHiddenWait = hidePendingAnswer && question.isWaitingForAnswer;
-    final (icon, color) = isHiddenWait
-        ? (Icons.hourglass_top, Colors.amber.shade800)
-        : switch (question) {
-            RadarQuestion r => (
-                Icons.radar,
-                r.isHit ? Colors.teal : Colors.redAccent,
-              ),
-            ThermometerQuestion t => (
-                Icons.thermostat,
-                t.isHotter ? Colors.deepOrange : Colors.blue,
-              ),
-            MeasuringQuestion m => (
-                Icons.straighten,
-                m.isCloser ? Colors.teal : Colors.deepPurple,
-              ),
-            MatchingQuestion m => (
-                Icons.compare_arrows,
-                m.isSame ? Colors.teal : Colors.deepPurple,
-              ),
-          };
+    final isMissingGps =
+        question.isAwaitingHiderGps && liveHiderAnswerLabel == null;
+    final isHiddenWait =
+        (hidePendingAnswer && question.isWaitingForAnswer) || isMissingGps;
+    final (icon, color) = question.isHeldForMissingGps
+        ? (Icons.gps_off, Colors.amber.shade800)
+        : isHiddenWait
+            ? (Icons.hourglass_top, Colors.amber.shade800)
+            : switch (question) {
+                RadarQuestion r => (
+                    Icons.radar,
+                    r.isHit ? Colors.teal : Colors.redAccent,
+                  ),
+                ThermometerQuestion t => (
+                    Icons.thermostat,
+                    t.isHotter ? Colors.deepOrange : Colors.blue,
+                  ),
+                MeasuringQuestion m => (
+                    Icons.straighten,
+                    m.isCloser ? Colors.teal : Colors.deepPurple,
+                  ),
+                MatchingQuestion m => (
+                    Icons.compare_arrows,
+                    m.isSame ? Colors.teal : Colors.deepPurple,
+                  ),
+              };
 
     final timeStr =
         '${question.createdAt.hour.toString().padLeft(2, '0')}:${question.createdAt.minute.toString().padLeft(2, '0')}';
     final waitSecs = question.answerWaitRemainingSeconds;
     final waitLabel =
         '${(waitSecs ~/ 60).toString().padLeft(2, '0')}:${(waitSecs % 60).toString().padLeft(2, '0')}';
-    final subtitleText = question.isWaitingForAnswer
-        ? (isHiddenWait
-            ? 'Waiting ($waitLabel)  •  $timeStr'
-            : '${question.answerLabel}  •  Sends in $waitLabel')
-        : '${question.answerLabel}  •  $timeStr  •  ${question.type.cardDrawRule}';
+    final hiderPreview = liveHiderAnswerLabel;
+    final subtitleText = question.isHeldForMissingGps
+        ? 'Held — waiting for Hider GPS  •  $costLabel  •  $timeStr'
+        : isMissingGps
+            ? 'Waiting ($waitLabel)  •  Awaiting Hider GPS  •  $costLabel'
+            : question.isWaitingForAnswer
+                ? (hidePendingAnswer
+                    ? 'Waiting ($waitLabel)  •  $costLabel  •  $timeStr'
+                    : '${hiderPreview ?? question.answerLabel}  •  Sends in $waitLabel  •  $costLabel${isPreviewingPending ? '  •  Previewing on map' : ''}')
+                : '${question.answerLabel}  •  $timeStr  •  $costLabel';
+
+    final switchValue =
+        question.isWaitingForAnswer ? isPreviewingPending : question.isActive;
+    final canToggleSwitch =
+        !question.isWaitingForAnswer || (isHider && (hasHiderGps || isPreviewingPending));
 
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       child: Opacity(
-        opacity: question.isActive ? 1.0 : 0.52,
+        opacity: (question.isWaitingForAnswer || question.isActive) ? 1.0 : 0.52,
         child: ListTile(
           leading: CircleAvatar(
             backgroundColor: color.withValues(alpha: 0.16),
@@ -299,8 +357,15 @@ class _QuestionCard extends StatelessWidget {
                     minimumSize: const Size(0, 32),
                   ),
                   onPressed: onSendAutoAnswerEarly,
-                  icon: const Icon(Icons.send, size: 15),
-                  label: Text('Send Answer (${question.answerLabel})'),
+                  icon: Icon(
+                    isMissingGps ? Icons.my_location : Icons.send,
+                    size: 15,
+                  ),
+                  label: Text(
+                    isMissingGps
+                        ? 'Enable GPS & Send Answer'
+                        : 'Send Answer (${hiderPreview ?? question.answerLabel})',
+                  ),
                 ),
               ],
             ],
@@ -309,14 +374,15 @@ class _QuestionCard extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               Switch(
-                value: question.isActive,
-                onChanged: (_) => onToggle(),
+                value: switchValue,
+                onChanged: canToggleSwitch ? (_) => onToggle() : null,
               ),
-              IconButton(
-                tooltip: 'Delete question',
-                onPressed: onDelete,
-                icon: const Icon(Icons.delete_outline),
-              ),
+              if (onDelete != null)
+                IconButton(
+                  tooltip: 'Delete question',
+                  onPressed: onDelete,
+                  icon: const Icon(Icons.delete_outline),
+                ),
             ],
           ),
         ),

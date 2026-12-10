@@ -3,11 +3,17 @@ import 'lobby_models.dart';
 import 'question_models.dart';
 import 'station_models.dart';
 
-enum PlayerRole {
-  seeker('Seeker'),
-  hider('Hider');
+export 'lobby_models.dart' show PlayerRole, LobbyPlayer;
 
-  const PlayerRole(this.label);
+/// High-level lifecycle stage of a Jet Lag game.
+enum GamePhase {
+  setup('Setup'),
+  lobby('Lobby'),
+  hiding('Hiding Period'),
+  selectingZone('Selecting Zone'),
+  playing('Playing');
+
+  const GamePhase(this.label);
   final String label;
 }
 
@@ -164,16 +170,22 @@ class JetLagGame {
     this.showStationHidingZones = false,
     this.stationsFetchedAt,
     this.isSetupComplete = false,
+    this.phase = GamePhase.setup,
+    this.roundNumber = 1,
     this.selectedRegions = const [],
     this.districts = const [],
     this.cachedLandmarks = const {},
     this.lobby = const GameLobbyState(),
+    this.customHidingPeriodMinutes = 60,
+    this.customHidingZoneRadiusMeters = 500,
   });
 
   final String id;
   final String name;
   final DateTime updatedAt;
   final GameSize size;
+  final int customHidingPeriodMinutes;
+  final double customHidingZoneRadiusMeters;
   final PlayerRole role;
   final List<GeoPoint> gameAreaPoints;
   final List<TrackedQuestion> questions;
@@ -191,10 +203,20 @@ class JetLagGame {
   final bool showStationHidingZones;
   final DateTime? stationsFetchedAt;
   final bool isSetupComplete;
+  final GamePhase phase;
+  final int roundNumber;
   final List<SelectedRegion> selectedRegions;
   final List<DistrictBoundary> districts;
   final Map<String, List<LandmarkPin>> cachedLandmarks;
   final GameLobbyState lobby;
+
+  int get effectiveHidingPeriodMinutes => size == GameSize.custom
+      ? (customHidingPeriodMinutes < 1 ? 1 : customHidingPeriodMinutes)
+      : size.hidingPeriodMinutes;
+
+  double get effectiveHidingZoneRadiusMeters => size == GameSize.custom
+      ? (customHidingZoneRadiusMeters < 50 ? 50 : customHidingZoneRadiusMeters)
+      : size.hidingZoneRadiusMeters;
 
   List<LandmarkPin> landmarksForCategory(MeasuringCategory category) =>
       cachedLandmarks[category.name] ?? const [];
@@ -206,13 +228,24 @@ class JetLagGame {
     required String id,
     String name = 'New Hide & Seek Game',
     GameSize size = GameSize.medium,
+    int customHidingPeriodMinutes = 60,
+    double customHidingZoneRadiusMeters = 500,
   }) {
-    final hidingSeconds = size.hidingPeriodMinutes * 60;
+    final safeCustomMinutes =
+        customHidingPeriodMinutes < 1 ? 1 : customHidingPeriodMinutes;
+    final safeCustomRadius =
+        customHidingZoneRadiusMeters < 50 ? 50.0 : customHidingZoneRadiusMeters;
+    final effectiveMinutes = size == GameSize.custom
+        ? safeCustomMinutes
+        : size.hidingPeriodMinutes;
+    final hidingSeconds = effectiveMinutes * 60;
     return JetLagGame(
       id: id,
       name: name,
       updatedAt: DateTime.now(),
       size: size,
+      customHidingPeriodMinutes: safeCustomMinutes,
+      customHidingZoneRadiusMeters: safeCustomRadius,
       role: PlayerRole.seeker,
       gameAreaPoints: const [],
       questions: const [],
@@ -279,6 +312,8 @@ class JetLagGame {
     String? name,
     DateTime? updatedAt,
     GameSize? size,
+    int? customHidingPeriodMinutes,
+    double? customHidingZoneRadiusMeters,
     PlayerRole? role,
     List<GeoPoint>? gameAreaPoints,
     List<TrackedQuestion>? questions,
@@ -299,6 +334,8 @@ class JetLagGame {
     DateTime? stationsFetchedAt,
     bool clearStationsFetchedAt = false,
     bool? isSetupComplete,
+    GamePhase? phase,
+    int? roundNumber,
     List<SelectedRegion>? selectedRegions,
     List<DistrictBoundary>? districts,
     Map<String, List<LandmarkPin>>? cachedLandmarks,
@@ -309,6 +346,10 @@ class JetLagGame {
         name: name ?? this.name,
         updatedAt: updatedAt ?? this.updatedAt,
         size: size ?? this.size,
+        customHidingPeriodMinutes:
+            customHidingPeriodMinutes ?? this.customHidingPeriodMinutes,
+        customHidingZoneRadiusMeters:
+            customHidingZoneRadiusMeters ?? this.customHidingZoneRadiusMeters,
         role: role ?? this.role,
         gameAreaPoints: gameAreaPoints ?? this.gameAreaPoints,
         questions: questions ?? this.questions,
@@ -333,6 +374,8 @@ class JetLagGame {
             ? null
             : (stationsFetchedAt ?? this.stationsFetchedAt),
         isSetupComplete: isSetupComplete ?? this.isSetupComplete,
+        phase: phase ?? this.phase,
+        roundNumber: roundNumber ?? this.roundNumber,
         selectedRegions: selectedRegions ?? this.selectedRegions,
         districts: districts ?? this.districts,
         cachedLandmarks: cachedLandmarks ?? this.cachedLandmarks,
@@ -344,6 +387,8 @@ class JetLagGame {
         'name': name,
         'updatedAt': updatedAt.toIso8601String(),
         'size': size.name,
+        'customHidingPeriodMinutes': customHidingPeriodMinutes,
+        'customHidingZoneRadiusMeters': customHidingZoneRadiusMeters,
         'role': role.name,
         'gameAreaPoints': gameAreaPoints.map((p) => p.toJson()).toList(),
         'questions': questions.map((q) => q.toJson()).toList(),
@@ -361,6 +406,8 @@ class JetLagGame {
         'showStationHidingZones': showStationHidingZones,
         'stationsFetchedAt': stationsFetchedAt?.toIso8601String(),
         'isSetupComplete': isSetupComplete,
+        'phase': phase.name,
+        'roundNumber': roundNumber,
         'selectedRegions': selectedRegions.map((r) => r.toJson()).toList(),
         'districts': districts.map((d) => d.toJson()).toList(),
         'cachedLandmarks': cachedLandmarks.map(
@@ -385,6 +432,16 @@ class JetLagGame {
               .map((e) => LandmarkPin.fromJson(e as Map<String, dynamic>))
               .toList(),
     };
+    final setupComplete = json['isSetupComplete'] as bool? ??
+        (areaPoints.length >= 3 || regions.isNotEmpty);
+    final rawPhase = json['phase'] as String?;
+    final parsedPhase = rawPhase != null
+        ? GamePhase.values.firstWhere(
+            (p) => p.name == rawPhase,
+            orElse: () => setupComplete ? GamePhase.playing : GamePhase.setup,
+          )
+        : (setupComplete ? GamePhase.playing : GamePhase.setup);
+    final rawRound = json['roundNumber'] as int? ?? 1;
     return JetLagGame(
       id: json['id'] as String,
       name: json['name'] as String,
@@ -393,6 +450,12 @@ class JetLagGame {
         (s) => s.name == json['size'],
         orElse: () => GameSize.medium,
       ),
+      customHidingPeriodMinutes:
+          ((json['customHidingPeriodMinutes'] as num?)?.toInt() ?? 60)
+              .clamp(1, 10080),
+      customHidingZoneRadiusMeters:
+          ((json['customHidingZoneRadiusMeters'] as num?)?.toDouble() ?? 500.0)
+              .clamp(50.0, 50000.0),
       role: PlayerRole.values.firstWhere(
         (r) => r.name == json['role'],
         orElse: () => PlayerRole.seeker,
@@ -443,8 +506,9 @@ class JetLagGame {
       stationsFetchedAt: json['stationsFetchedAt'] != null
           ? DateTime.tryParse(json['stationsFetchedAt'] as String)
           : null,
-      isSetupComplete: json['isSetupComplete'] as bool? ??
-          (areaPoints.length >= 3 || regions.isNotEmpty),
+      isSetupComplete: setupComplete,
+      phase: parsedPhase,
+      roundNumber: rawRound < 1 ? 1 : rawRound,
       selectedRegions: regions,
       districts: (json['districts'] as List<dynamic>? ?? const [])
           .map((e) => DistrictBoundary.fromJson(e as Map<String, dynamic>))
