@@ -427,7 +427,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.phase, GamePhase.lobby);
     expect(controller.isSetupLocked, isTrue);
-    expect(find.text('Lobby (Host)'), findsOneWidget);
+    expect(find.text('Lobby'), findsOneWidget);
     expect(find.text('Hider Team (0)'), findsOneWidget);
     expect(find.text('Seeker Team (1)'), findsOneWidget);
     expect(find.text('Start Game'), findsOneWidget);
@@ -1238,7 +1238,8 @@ void main() {
     controller.setActiveTool(MapPlacementTool.none);
     await tester.pumpAndSettle();
 
-    // Verify Measuring named Hospital landmark preview renders on map
+    // Verify Measuring named Hospital landmark preview renders on map when All Landmark Icons is enabled
+    controller.setShowLandmarkPreviewsOnMap(true);
     controller.setPreviewLandmarkCategory(MeasuringCategory.hospital);
     controller.addDraftMeasuringLandmark(
       const GeoPoint(47.3810, 8.5500),
@@ -1386,10 +1387,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.showQuestionIcons, isFalse);
     expect(capturedPolylines, isEmpty);
-    // All Landmark Icons is still ON, so the landmark icon stays visible!
+    // All Landmark Icons defaults to OFF, so no landmark preview icons are shown
+    expect(controller.showLandmarkPreviewsOnMap, isFalse);
+    expect(capturedMarkers, isEmpty);
+
+    // Toggling All Landmark Icons ON shows the draft landmark preview independently
+    await tester.tap(find.text('All Landmark Icons'));
+    await tester.pumpAndSettle();
+    expect(controller.showLandmarkPreviewsOnMap, isTrue);
     expect(capturedMarkers.length, 1);
 
-    // Toggling All Landmark Icons off hides landmark icons too
+    // Toggling All Landmark Icons back OFF hides landmark icons again
     await tester.tap(find.text('All Landmark Icons'));
     await tester.pumpAndSettle();
     expect(controller.showLandmarkPreviewsOnMap, isFalse);
@@ -2067,7 +2075,7 @@ void main() {
     expect(controller.isSetupLocked, isTrue);
     expect(controller.phase, GamePhase.lobby);
     expect(RegExp(r'^\d{4}$').hasMatch(controller.lobby.roomCode), isTrue);
-    expect(find.text('Lobby (Host)'), findsOneWidget);
+    expect(find.text('Lobby'), findsOneWidget);
     expect(find.text('Locked Game Setup'), findsOneWidget);
     expect(find.text('Multiplayer Lobby & 2-Group GPS'), findsNothing);
     expect(find.text('Host & Publish'), findsNothing);

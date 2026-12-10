@@ -100,6 +100,8 @@ Future<void> showDebugMenuSheet(
                     const Expanded(
                       child: Text(
                         'Debug Menu',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w800,
@@ -119,16 +121,27 @@ Future<void> showDebugMenuSheet(
                 ),
                 const SizedBox(height: 6),
                 SegmentedButton<PlayerRole>(
+                  showSelectedIcon: false,
+                  style: SegmentedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    visualDensity: VisualDensity.compact,
+                  ),
                   segments: const [
                     ButtonSegment<PlayerRole>(
                       value: PlayerRole.seeker,
-                      icon: Icon(Icons.search),
-                      label: Text('Seeker'),
+                      icon: Icon(Icons.search, size: 18),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('Seeker', maxLines: 1, softWrap: false),
+                      ),
                     ),
                     ButtonSegment<PlayerRole>(
                       value: PlayerRole.hider,
-                      icon: Icon(Icons.visibility_off),
-                      label: Text('Hider'),
+                      icon: Icon(Icons.visibility_off, size: 18),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('Hider', maxLines: 1, softWrap: false),
+                      ),
                     ),
                   ],
                   selected: {role},

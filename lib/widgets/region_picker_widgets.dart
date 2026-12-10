@@ -37,9 +37,14 @@ Future<void> showCityRegionPickerSheet(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            'Pick Cities or Regions',
-                            style: Theme.of(ctx).textTheme.titleLarge,
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              'Pick Cities or Regions',
+                              maxLines: 1,
+                              style: Theme.of(ctx).textTheme.titleLarge,
+                            ),
                           ),
                           Text(
                             'Add one or multiple city boundaries to your play region',
@@ -48,12 +53,23 @@ Future<void> showCityRegionPickerSheet(
                         ],
                       ),
                     ),
+                    const SizedBox(width: 8),
                     FilledButton(
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                      ),
                       onPressed: () {
                         Navigator.of(ctx).pop();
                         onDone?.call();
                       },
-                      child: Text(count > 0 ? 'Done ($count)' : 'Close'),
+                      child: Text(
+                        count > 0 ? 'Done ($count)' : 'Close',
+                        maxLines: 1,
+                        softWrap: false,
+                      ),
                     ),
                   ],
                 ),
@@ -191,6 +207,12 @@ class _CityRegionSearchPanelState extends State<CityRegionSearchPanel> {
                 ),
                 const SizedBox(width: 8),
                 FilledButton(
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                  ),
                   onPressed: isSearching ? null : () => _runSearch(),
                   child: isSearching
                       ? const SizedBox(
@@ -201,7 +223,7 @@ class _CityRegionSearchPanelState extends State<CityRegionSearchPanel> {
                             color: Colors.white,
                           ),
                         )
-                      : const Text('Find'),
+                      : const Text('Find', maxLines: 1, softWrap: false),
                 ),
               ],
             ),
@@ -290,8 +312,15 @@ class _RegionSearchResultTile extends StatelessWidget {
         ),
         trailing: isAdded
             ? Chip(
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 avatar: const Icon(Icons.check, size: 15),
-                label: const Text('Added', style: TextStyle(fontSize: 11)),
+                label: const Text(
+                  'Added',
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(fontSize: 11),
+                ),
                 backgroundColor: Colors.teal.withValues(alpha: 0.16),
               )
             : const Icon(Icons.add_circle_outline),
