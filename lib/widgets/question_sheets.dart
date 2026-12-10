@@ -113,6 +113,20 @@ Future<void> showTentaclesSheet(
   );
 }
 
+/// Shows the Photo question selector bottom sheet (tracking & timer only;
+/// photos are sent externally via chat messenger).
+Future<void> showPhotoSheet(
+  BuildContext context,
+  GameController controller,
+) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (ctx) => _PhotoSheet(controller: controller),
+  );
+}
+
 class _RadarSheet extends StatefulWidget {
   const _RadarSheet({
     required this.controller,
@@ -318,9 +332,20 @@ class _RadarSheetState extends State<_RadarSheet> {
                       ),
                       const SizedBox(width: 8),
                       SegmentedButton<bool>(
+                        showSelectedIcon: false,
+                        style: SegmentedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          visualDensity: VisualDensity.compact,
+                        ),
                         segments: const [
-                          ButtonSegment(value: false, label: Text('m')),
-                          ButtonSegment(value: true, label: Text('km')),
+                          ButtonSegment(
+                            value: false,
+                            label: Text('m', maxLines: 1, softWrap: false),
+                          ),
+                          ButtonSegment(
+                            value: true,
+                            label: Text('km', maxLines: 1, softWrap: false),
+                          ),
                         ],
                         selected: {_customInKm},
                         onSelectionChanged: (val) {
@@ -385,6 +410,10 @@ class _RadarSheetState extends State<_RadarSheet> {
                         child: FilledButton.icon(
                           style: FilledButton.styleFrom(
                             backgroundColor: Colors.teal.shade700,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 12,
+                            ),
                           ),
                           onPressed: effectiveRadius <= 0 ||
                                   widget.controller.isQuestionWaitActive
@@ -401,15 +430,26 @@ class _RadarSheetState extends State<_RadarSheet> {
                                     Navigator.of(context).pop();
                                   }
                                 },
-                          icon: const Icon(Icons.check_circle_outline),
-                          label: const Text('YES (Inside)'),
+                          icon: const Icon(Icons.check_circle_outline, size: 18),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              'YES (Inside)',
+                              maxLines: 1,
+                              softWrap: false,
+                            ),
+                          ),
                         ),
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 10),
                       Expanded(
                         child: FilledButton.icon(
                           style: FilledButton.styleFrom(
                             backgroundColor: Colors.red.shade700,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 12,
+                            ),
                           ),
                           onPressed: effectiveRadius <= 0 ||
                                   widget.controller.isQuestionWaitActive
@@ -426,8 +466,15 @@ class _RadarSheetState extends State<_RadarSheet> {
                                     Navigator.of(context).pop();
                                   }
                                 },
-                          icon: const Icon(Icons.cancel_outlined),
-                          label: const Text('NO (Outside)'),
+                          icon: const Icon(Icons.cancel_outlined, size: 18),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              'NO (Outside)',
+                              maxLines: 1,
+                              softWrap: false,
+                            ),
+                          ),
                         ),
                       ),
                     ],
@@ -484,13 +531,18 @@ class _RadarSheetState extends State<_RadarSheet> {
             ),
           ),
           TextButton.icon(
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              minimumSize: const Size(0, 32),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
             onPressed: () {
               widget.controller.setDraftRadarCenter(center);
               widget.controller.setDraftRadarRadius(radiusMeters);
               Navigator.of(context).pop();
             },
             icon: const Icon(Icons.map, size: 16),
-            label: const Text('Map'),
+            label: const Text('Map', maxLines: 1, softWrap: false),
           ),
         ],
       ),
@@ -677,6 +729,11 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
                           ),
                         ),
                         TextButton.icon(
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            minimumSize: const Size(0, 32),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
                           onPressed: () {
                             widget.controller.setDraftThermoTargetMeters(
                               _targetDistanceMeters,
@@ -684,7 +741,7 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
                             Navigator.of(context).pop();
                           },
                           icon: const Icon(Icons.map, size: 16),
-                          label: const Text('Map'),
+                          label: const Text('Map', maxLines: 1, softWrap: false),
                         ),
                       ],
                     ),
@@ -739,9 +796,20 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
                               ),
                             ),
                             TextButton.icon(
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                                minimumSize: const Size(0, 32),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
                               onPressed: () => Navigator.of(context).pop(),
                               icon: const Icon(Icons.map, size: 16),
-                              label: const Text('Map'),
+                              label: const Text(
+                                'Map',
+                                maxLines: 1,
+                                softWrap: false,
+                              ),
                             ),
                           ],
                         ),
@@ -798,6 +866,10 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
                         child: FilledButton.icon(
                           style: FilledButton.styleFrom(
                             backgroundColor: Colors.deepOrange.shade700,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 12,
+                            ),
                           ),
                           onPressed: !canSubmit ||
                                   widget.controller.isQuestionWaitActive
@@ -814,15 +886,29 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
                                     Navigator.of(context).pop();
                                   }
                                 },
-                          icon: const Icon(Icons.local_fire_department),
-                          label: const Text('HOTTER (Near B)'),
+                          icon: const Icon(
+                            Icons.local_fire_department,
+                            size: 18,
+                          ),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              'HOTTER (Near B)',
+                              maxLines: 1,
+                              softWrap: false,
+                            ),
+                          ),
                         ),
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 10),
                       Expanded(
                         child: FilledButton.icon(
                           style: FilledButton.styleFrom(
                             backgroundColor: Colors.blue.shade700,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 12,
+                            ),
                           ),
                           onPressed: !canSubmit ||
                                   widget.controller.isQuestionWaitActive
@@ -839,8 +925,15 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
                                     Navigator.of(context).pop();
                                   }
                                 },
-                          icon: const Icon(Icons.ac_unit),
-                          label: const Text('COLDER (Near A)'),
+                          icon: const Icon(Icons.ac_unit, size: 18),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              'COLDER (Near A)',
+                              maxLines: 1,
+                              softWrap: false,
+                            ),
+                          ),
                         ),
                       ),
                     ],
@@ -1004,6 +1097,7 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                 if (enabledCategories.isNotEmpty)
                   DropdownButtonFormField<MeasuringCategory>(
                     key: ValueKey('measuring_cat_${_category.name}'),
+                    isExpanded: true,
                     initialValue: _category,
                     decoration: const InputDecoration(
                       labelText: 'Landmark Category',
@@ -1012,7 +1106,14 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                     ),
                     items: [
                       for (final c in enabledCategories)
-                        DropdownMenuItem(value: c, child: Text(c.label)),
+                        DropdownMenuItem(
+                          value: c,
+                          child: Text(
+                            c.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
                     ],
                     onChanged: (val) {
                       if (val != null) {
@@ -1093,17 +1194,24 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                           children: [
                             for (final wf in waterFeatures)
                               Chip(
-                                label: Text(() {
-                                  if (seeker == null) return wf.name;
-                                  final d = GeoMath.nearestPointOnPolylines(
-                                    seeker,
-                                    wf.polylines,
-                                    closed: false,
-                                  )?.distanceMeters;
-                                  return d == null
-                                      ? wf.name
-                                      : '${wf.name} (${GeoMath.formatMeters(d)})';
-                                }()),
+                                visualDensity: VisualDensity.compact,
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                                label: Text(
+                                  () {
+                                    if (seeker == null) return wf.name;
+                                    final d = GeoMath.nearestPointOnPolylines(
+                                      seeker,
+                                      wf.polylines,
+                                      closed: false,
+                                    )?.distanceMeters;
+                                    return d == null
+                                        ? wf.name
+                                        : '${wf.name} (${GeoMath.formatMeters(d)})';
+                                  }(),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
                           ],
                         ),
@@ -1121,9 +1229,18 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                       ),
                       if (landmarks.isNotEmpty)
                         TextButton.icon(
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            minimumSize: const Size(0, 32),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
                           onPressed: () => Navigator.of(context).pop(),
                           icon: const Icon(Icons.map, size: 16),
-                          label: const Text('Preview on Map'),
+                          label: const Text(
+                            'Preview on Map',
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
                         ),
                     ],
                   ),
@@ -1147,9 +1264,14 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                           children: [
                             for (var i = 0; i < landmarks.length; i++)
                               Chip(
+                                visualDensity: VisualDensity.compact,
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
                                 label: Text(
                                   '${i < landmarkNames.length ? landmarkNames[i] : 'Pin ${i + 1}'}'
                                   '${seeker == null ? '' : ' (${GeoMath.formatMeters(GeoMath.haversineMeters(seeker, landmarks[i]))})'}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
                               ),
                           ],
@@ -1306,6 +1428,10 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                         child: FilledButton.icon(
                           style: FilledButton.styleFrom(
                             backgroundColor: Colors.teal.shade700,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 12,
+                            ),
                           ),
                           onPressed: !canSubmit ||
                                   widget.controller.isQuestionWaitActive
@@ -1359,15 +1485,27 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                             isSeaLevel
                                 ? Icons.arrow_downward
                                 : Icons.my_location,
+                            size: 18,
                           ),
-                          label: Text(isSeaLevel ? 'LOWER' : 'CLOSER'),
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              isSeaLevel ? 'LOWER' : 'CLOSER',
+                              maxLines: 1,
+                              softWrap: false,
+                            ),
+                          ),
                         ),
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 10),
                       Expanded(
                         child: FilledButton.icon(
                           style: FilledButton.styleFrom(
                             backgroundColor: Colors.deepPurple.shade700,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 12,
+                            ),
                           ),
                           onPressed: !canSubmit ||
                                   widget.controller.isQuestionWaitActive
@@ -1419,8 +1557,16 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                                 },
                           icon: Icon(
                             isSeaLevel ? Icons.arrow_upward : Icons.public,
+                            size: 18,
                           ),
-                          label: Text(isSeaLevel ? 'HIGHER' : 'FURTHER'),
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              isSeaLevel ? 'HIGHER' : 'FURTHER',
+                              maxLines: 1,
+                              softWrap: false,
+                            ),
+                          ),
                         ),
                       ),
                     ],
@@ -1525,7 +1671,15 @@ class _SheetHeader extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(title, style: Theme.of(context).textTheme.titleLarge),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
               const SizedBox(height: 2),
               Text(
                 subtitle,
@@ -1537,6 +1691,8 @@ class _SheetHeader extends StatelessWidget {
         IconButton(
           tooltip: 'Close',
           visualDensity: VisualDensity.compact,
+          constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+          padding: EdgeInsets.zero,
           onPressed: () => Navigator.of(context).pop(),
           icon: const Icon(Icons.close, size: 20),
         ),
@@ -1580,13 +1736,20 @@ class _PointSelectorRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(label, style: Theme.of(context).textTheme.labelMedium),
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelMedium,
+                ),
                 const SizedBox(height: 2),
                 Text(
                   point == null
                       ? emptyHint
                       : '${point!.latitude.toStringAsFixed(5)}, ${point!.longitude.toStringAsFixed(5)}'
                           '${isDraftSet ? '' : ' (default)'}',
+                  maxLines: point == null ? 2 : 1,
+                  overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ],
@@ -1594,6 +1757,9 @@ class _PointSelectorRow extends StatelessWidget {
           ),
           IconButton(
             tooltip: 'Use current GPS',
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+            padding: EdgeInsets.zero,
             onPressed: isLocating ? null : onUseGps,
             icon: isLocating
                 ? const SizedBox(
@@ -1601,12 +1767,17 @@ class _PointSelectorRow extends StatelessWidget {
                     height: 18,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : const Icon(Icons.gps_fixed),
+                : const Icon(Icons.gps_fixed, size: 20),
           ),
           TextButton.icon(
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              minimumSize: const Size(0, 34),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
             onPressed: onPickOnMap,
-            icon: const Icon(Icons.touch_app, size: 18),
-            label: const Text('Tap Map'),
+            icon: const Icon(Icons.touch_app, size: 17),
+            label: const Text('Tap Map', maxLines: 1, softWrap: false),
           ),
         ],
       ),
@@ -1859,10 +2030,17 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                   children: [
                     IconButton(
                       tooltip: 'Back to Categories',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 36,
+                        height: 36,
+                      ),
+                      padding: EdgeInsets.zero,
                       onPressed: () =>
                           setState(() => _inTransitBuilder = false),
                       icon: const Icon(Icons.arrow_back),
                     ),
+                    const SizedBox(width: 4),
                     Expanded(
                       child: _SheetHeader(
                         icon: Icons.train,
@@ -1878,6 +2056,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                 if (enabledOptions.isNotEmpty)
                   DropdownButtonFormField<TransitMatchingOption>(
                     key: ValueKey('matching_transit_${_transitOption.name}'),
+                    isExpanded: true,
                     initialValue: _transitOption,
                     decoration: const InputDecoration(
                       labelText: 'Transit Category',
@@ -1888,20 +2067,24 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                       for (final opt in enabledOptions)
                         DropdownMenuItem(
                           value: opt,
-                          child: Text(() {
-                            final optKey =
-                                opt == TransitMatchingOption.commercialAirport
-                                    ? TrackedQuestion.landmarkMatchingCostKey(
-                                        MeasuringCategory.commercialAirport,
-                                      )
-                                    : TrackedQuestion
-                                        .stationNameLengthMatchingCostKey();
-                            final optMult = widget.controller
-                                .nextQuestionCostMultiplier(optKey);
-                            return optMult > 1
-                                ? '${opt.label} (${optMult}x)'
-                                : opt.label;
-                          }()),
+                          child: Text(
+                            () {
+                              final optKey =
+                                  opt == TransitMatchingOption.commercialAirport
+                                      ? TrackedQuestion.landmarkMatchingCostKey(
+                                          MeasuringCategory.commercialAirport,
+                                        )
+                                      : TrackedQuestion
+                                          .stationNameLengthMatchingCostKey();
+                              final optMult = widget.controller
+                                  .nextQuestionCostMultiplier(optKey);
+                              return optMult > 1
+                                  ? '${opt.label} (${optMult}x)'
+                                  : opt.label;
+                            }(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                     ],
                     onChanged: (val) {
@@ -2197,10 +2380,17 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                   children: [
                     IconButton(
                       tooltip: 'Back to Categories',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 36,
+                        height: 36,
+                      ),
+                      padding: EdgeInsets.zero,
                       onPressed: () =>
                           setState(() => _inLandmarksBuilder = false),
                       icon: const Icon(Icons.arrow_back),
                     ),
+                    const SizedBox(width: 4),
                     Expanded(
                       child: _SheetHeader(
                         icon: Icons.place,
@@ -2226,6 +2416,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                 if (enabledCategories.isNotEmpty)
                   DropdownButtonFormField<MeasuringCategory>(
                     key: ValueKey('matching_lm_${_landmarkCategory.name}'),
+                    isExpanded: true,
                     initialValue: _landmarkCategory,
                     decoration: const InputDecoration(
                       labelText: 'Landmark Category',
@@ -2236,13 +2427,17 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                       for (final c in enabledCategories)
                         DropdownMenuItem(
                           value: c,
-                          child: Text(() {
-                            final mult = widget.controller
-                                .nextQuestionCostMultiplier(
-                              TrackedQuestion.landmarkMatchingCostKey(c),
-                            );
-                            return mult > 1 ? '${c.label} (${mult}x)' : c.label;
-                          }()),
+                          child: Text(
+                            () {
+                              final mult = widget.controller
+                                  .nextQuestionCostMultiplier(
+                                TrackedQuestion.landmarkMatchingCostKey(c),
+                              );
+                              return mult > 1 ? '${c.label} (${mult}x)' : c.label;
+                            }(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                     ],
                     onChanged: (val) {
@@ -2425,10 +2620,17 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                   children: [
                     IconButton(
                       tooltip: 'Back to Categories',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 36,
+                        height: 36,
+                      ),
+                      padding: EdgeInsets.zero,
                       onPressed: () =>
                           setState(() => _inDistrictBuilder = false),
                       icon: const Icon(Icons.arrow_back),
                     ),
+                    const SizedBox(width: 4),
                     Expanded(
                       child: _SheetHeader(
                         icon: Icons.account_balance,
@@ -2656,6 +2858,7 @@ class _TentaclesSheetState extends State<_TentaclesSheet> {
                 if (enabledCategories.isNotEmpty)
                   DropdownButtonFormField<TentacleCategory>(
                     key: ValueKey('tentacles_cat_${_category.name}'),
+                    isExpanded: true,
                     initialValue: _category,
                     decoration: const InputDecoration(
                       labelText: 'Tentacle Category',
@@ -2666,15 +2869,19 @@ class _TentaclesSheetState extends State<_TentaclesSheet> {
                       for (final c in enabledCategories)
                         DropdownMenuItem(
                           value: c,
-                          child: Text(() {
-                            final m = widget.controller
-                                .nextQuestionCostMultiplier(
-                              TrackedQuestion.tentacleCostKey(c),
-                            );
-                            final base =
-                                '${c.label} (${GeoMath.formatMeters(c.radiusMeters)})';
-                            return m > 1 ? '$base (${m}x)' : base;
-                          }()),
+                          child: Text(
+                            () {
+                              final m = widget.controller
+                                  .nextQuestionCostMultiplier(
+                                TrackedQuestion.tentacleCostKey(c),
+                              );
+                              final base =
+                                  '${c.label} (${GeoMath.formatMeters(c.radiusMeters)})';
+                              return m > 1 ? '$base (${m}x)' : base;
+                            }(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                     ],
                     onChanged: (val) {
@@ -2806,6 +3013,189 @@ class _TentaclesSheetState extends State<_TentaclesSheet> {
                     'Enable a Lobby to send & auto-evaluate Tentacles questions.',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _PhotoSheet extends StatefulWidget {
+  const _PhotoSheet({required this.controller});
+
+  final GameController controller;
+
+  @override
+  State<_PhotoSheet> createState() => _PhotoSheetState();
+}
+
+class _PhotoSheetState extends State<_PhotoSheet> {
+  PhotoCategory _category = PhotoCategory.aTree;
+  final TextEditingController _notesController = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    final enabled = widget.controller.activeGame.enabledPhotoCategories;
+    if (enabled.isNotEmpty && !enabled.contains(_category)) {
+      _category = enabled.first;
+    }
+  }
+
+  @override
+  void dispose() {
+    _notesController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final game = widget.controller.activeGame;
+        final enabledCategories = game.enabledPhotoCategories;
+        if (enabledCategories.isNotEmpty &&
+            !enabledCategories.contains(_category)) {
+          _category = enabledCategories.first;
+        }
+        final timeLimitMinutes = game.effectivePhotoTimeLimitMinutes;
+        final mult = widget.controller.nextQuestionCostMultiplier(
+          TrackedQuestion.photoCostKey(_category),
+        );
+        final costText = widget.controller.formatQuestionCost(
+          QuestionType.photo,
+          mult,
+        );
+        final canSubmit = enabledCategories.isNotEmpty &&
+            !widget.controller.isQuestionWaitActive;
+
+        return Padding(
+          padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            top: 16,
+            bottom: _sheetBottomPadding(context),
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _SheetHeader(
+                  icon: Icons.photo_camera,
+                  title: 'Photo Question',
+                  subtitle:
+                      'Send me a photo of ${_category.label.toLowerCase()}. ($timeLimitMinutes min • $costText)',
+                ),
+                const SizedBox(height: 12),
+                if (enabledCategories.isNotEmpty)
+                  DropdownButtonFormField<PhotoCategory>(
+                    key: ValueKey('photo_cat_${_category.name}'),
+                    isExpanded: true,
+                    initialValue: _category,
+                    decoration: const InputDecoration(
+                      labelText: 'Photo Prompt',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    items: [
+                      for (final c in enabledCategories)
+                        DropdownMenuItem(
+                          value: c,
+                          child: Text(
+                            () {
+                              final m = widget.controller
+                                  .nextQuestionCostMultiplier(
+                                TrackedQuestion.photoCostKey(c),
+                              );
+                              return m > 1 ? '${c.label} (${m}x)' : c.label;
+                            }(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) {
+                        setState(() => _category = val);
+                      }
+                    },
+                  )
+                else
+                  Text(
+                    'No photo questions are enabled for this game.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.teal.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Requirement',
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: Colors.teal.shade800,
+                            ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        _category.specification,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _notesController,
+                  decoration: const InputDecoration(
+                    labelText: 'Optional note',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                if (widget.controller.isQuestionWaitActive) ...[
+                  _QuestionWaitLockBanner(
+                    remainingSeconds:
+                        widget.controller.questionWaitRemainingSeconds,
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                FilledButton.icon(
+                  onPressed: canSubmit
+                      ? () async {
+                          await widget.controller.addPhotoQuestion(
+                            category: _category,
+                            notes: _notesController.text,
+                          );
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'Photo question sent: ${_category.label} ($timeLimitMinutes min timer).',
+                              ),
+                            ),
+                          );
+                          Navigator.of(context).pop();
+                        }
+                      : null,
+                  icon: const Icon(Icons.photo_camera, size: 18),
+                  label: const Text(
+                    'Send Photo Question',
+                    maxLines: 1,
+                    softWrap: false,
+                  ),
+                ),
               ],
             ),
           ),

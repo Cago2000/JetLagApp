@@ -171,7 +171,7 @@ class GameController extends ChangeNotifier {
   double? _draftRadarRadiusMeters;
   MeasuringCategory? _previewLandmarkCategory;
   bool _debugRevealHiderToSeeker = false;
-  bool _showLandmarkPreviewsOnMap = true;
+  bool _showLandmarkPreviewsOnMap = false;
   bool _showQuestionIcons = true;
   bool _showQuestionLines = true;
   bool _debugDisableQuestionWait = false;
@@ -2270,6 +2270,35 @@ class GameController extends ChangeNotifier {
     _landmarkFetchError = null;
   }
 
+  /// Sends a Photo question for tracking & countdown notifications only.
+  /// Photo questions are never answered automatically in-app — photos are sent
+  /// via external chat messenger. When the timer expires, both Hiders and
+  /// Seekers receive a push notification and in-app popup.
+  Future<PhotoQuestion> addPhotoQuestion({
+    required PhotoCategory category,
+    String notes = '',
+    int? answerAvailableAtEpochMs,
+  }) async {
+    final limitMinutes = _activeGame.effectivePhotoTimeLimitMinutes;
+    final effectiveWaitMs = answerAvailableAtEpochMs ??
+        (_debugDisableQuestionWait
+            ? null
+            : DateTime.now()
+                .add(Duration(minutes: limitMinutes))
+                .millisecondsSinceEpoch);
+    final question = PhotoQuestion(
+      id: _uuid.v4(),
+      createdAt: DateTime.now(),
+      isActive: true,
+      category: category,
+      timeLimitMinutes: limitMinutes,
+      notes: notes,
+      answerAvailableAtEpochMs: effectiveWaitMs,
+    );
+    await _appendQuestion(question);
+    return question;
+  }
+
   /// Filters preloaded landmarks of [category] to those within [category.radiusMeters]
   /// of [seekerPosition], sorted nearest-first.
   List<LandmarkPin> tentacleCandidatesInRange({
@@ -3535,12 +3564,15 @@ class GameController extends ChangeNotifier {
           isAwaitingHiderGps: false,
           clearAnswerWait: clearAnswerWait,
         );
+      case PhotoQuestion p:
+        return p.copyWith(clearAnswerWait: clearAnswerWait);
     }
   }
 
   /// Returns the live GPS-evaluated answer label for a pending question [q]
   /// based on the Hider's current GPS position (or `null` if awaiting GPS).
   String? livePendingAnswerLabel(TrackedQuestion q) {
+    if (q is PhotoQuestion) return null;
     final hiderPos = effectiveHiderGroupLocation;
     if (hiderPos != null && q.isWaitingForAnswer) {
       return _evaluateQuestionAgainstHiderPos(
@@ -4089,6 +4121,10 @@ class GameController extends ChangeNotifier {
         if (!q.isWaitingForAnswer && q.answerAvailableAtEpochMs == null) {
           return q;
         }
+        if (q is PhotoQuestion) {
+          // Photo questions are never auto-answered; clearing the wait marks time expired.
+          return q.copyWith(clearAnswerWait: true);
+        }
         if (hiderPos != null) {
           // Evaluate against the Hider's GPS at the moment the timer expires.
           return _evaluateQuestionAgainstHiderPos(
@@ -4135,6 +4171,13 @@ class GameController extends ChangeNotifier {
   }
 
   String _pendingQuestionPushBody(TrackedQuestion q, {required bool isHider}) {
+    if (q is PhotoQuestion) {
+      final notes = q.notes.trim();
+      final suffix = notes.isNotEmpty ? ' · $notes' : '';
+      return isHider
+          ? '${q.title} (${q.timeLimitMinutes} min) — Send via chat or tap to mark answered$suffix'
+          : '${q.title} (${q.timeLimitMinutes} min) — Waiting for photo in chat$suffix';
+    }
     if (q.isHeldForMissingGps) {
       return isHider
           ? '${q.title} — Held, enable GPS to answer'
@@ -4162,10 +4205,13 @@ class GameController extends ChangeNotifier {
     if (q.isHeldForMissingGps) {
       _notifiedHeldGpsQuestionIds.add(q.id);
     }
+    final isPhoto = q is PhotoQuestion;
     unawaited(
       _notificationService.showPush(
         id: id,
-        title: isHider ? 'New Question' : 'Pending Question',
+        title: isPhoto
+            ? (isHider ? 'New Photo Question' : 'Pending Photo Question')
+            : (isHider ? 'New Question' : 'Pending Question'),
         body: _pendingQuestionPushBody(q, isHider: isHider),
         ongoing: true,
         autoCancel: false,
@@ -4236,10 +4282,11 @@ class GameController extends ChangeNotifier {
           if (q.isWaitingForAnswer) {
             _showPendingQuestionNotification(q, isHider: true);
           } else {
+            final isPhoto = q is PhotoQuestion;
             unawaited(
               _notificationService.showPush(
                 id: pendingQuestionNotificationId(q.id),
-                title: 'New Question',
+                title: isPhoto ? 'New Photo Question' : 'New Question',
                 body: _pendingQuestionPushBody(q, isHider: true),
                 ongoing: false,
                 payload: 'answered:${q.id}',
@@ -4261,11 +4308,20 @@ class GameController extends ChangeNotifier {
           _cancelPendingQuestionNotification(q.id);
           if (_notifiedHiderAnswerIds.add(q.id)) {
             _pendingHiderAnswerAlerts.add(q);
+            final photo = q is PhotoQuestion ? q : null;
             unawaited(
               _notificationService.showPush(
                 id: answeredQuestionNotificationId(q.id),
-                title: 'Question Answered',
-                body: '${q.title}: ${q.answerLabel}',
+                title: photo != null
+                    ? (photo.isAnswered
+                        ? 'Photo Answered'
+                        : 'Photo Time Ran Out')
+                    : 'Question Answered',
+                body: photo != null
+                    ? (photo.isAnswered
+                        ? '${photo.title}: ${photo.answerLabel}'
+                        : 'Time ran out for ${photo.title} (${photo.timeLimitMinutes} min).')
+                    : '${q.title}: ${q.answerLabel}',
                 ongoing: false,
                 payload: 'answered:${q.id}',
               ),
@@ -4288,11 +4344,20 @@ class GameController extends ChangeNotifier {
           _cancelPendingQuestionNotification(q.id);
           if (_notifiedSeekerAnswerIds.add(q.id)) {
             _pendingSeekerAnswerAlerts.add(q);
+            final photo = q is PhotoQuestion ? q : null;
             unawaited(
               _notificationService.showPush(
                 id: answeredQuestionNotificationId(q.id),
-                title: 'Answer Arrived',
-                body: '${q.title}: ${q.answerLabel}',
+                title: photo != null
+                    ? (photo.isAnswered
+                        ? 'Photo Answered'
+                        : 'Photo Time Ran Out')
+                    : 'Answer Arrived',
+                body: photo != null
+                    ? (photo.isAnswered
+                        ? '${photo.title}: ${photo.answerLabel}'
+                        : 'Time ran out for ${photo.title} (${photo.timeLimitMinutes} min).')
+                    : '${q.title}: ${q.answerLabel}',
                 ongoing: false,
                 autoCancel: false,
                 payload: 'answered:${q.id}',
@@ -4330,6 +4395,36 @@ class GameController extends ChangeNotifier {
         .where((q) => q.id == questionId)
         .firstOrNull;
     if (target == null) return false;
+
+    if (target is PhotoQuestion) {
+      final updated = _activeGame.questions.map((q) {
+        if (q.id != questionId) return q;
+        return q.copyWith(
+          positiveOutcome: outcome ?? true,
+          isAwaitingHiderGps: false,
+          clearAnswerWait: true,
+        );
+      }).toList();
+      _hiderPreviewPendingQuestionIds.remove(questionId);
+      _notifiedHiderAnswerIds.add(questionId);
+      _cancelPendingQuestionNotification(questionId, force: true);
+      await _updateActiveGame(
+        _activeGame.copyWith(
+          questions: updated,
+          questionTimer: _nextTimerForQuestions(updated),
+        ),
+        recompute: true,
+      );
+      _syncTicker();
+      _reconcilePendingQuestionNotifications();
+      if (_activeGame.lobby.enabled &&
+          _activeGame.lobby.roomCode.trim().isNotEmpty) {
+        _hasPendingQuestionsPublish = true;
+        await _publishQuestionsToLobby();
+      }
+      notifyListeners();
+      return true;
+    }
 
     GeoPoint? hiderPos = effectiveHiderGroupLocation;
     if (target.isAwaitingHiderGps && outcome == null && hiderPos == null) {
@@ -4378,11 +4473,14 @@ class GameController extends ChangeNotifier {
     _redoQuestions.clear();
     final prevQuestions = _activeGame.questions;
     final nextQuestions = [...prevQuestions, question];
+    final waitSeconds = question is PhotoQuestion
+        ? question.timeLimitMinutes * 60
+        : 300;
     final nextTimer = _debugDisableQuestionWait
         ? _activeGame.questionTimer
         : CountdownTimerState(
-            totalSeconds: 300,
-            remainingSeconds: 300,
+            totalSeconds: waitSeconds,
+            remainingSeconds: waitSeconds,
             isRunning: true,
             lastStartedAtEpochMs: DateTime.now().millisecondsSinceEpoch,
           );

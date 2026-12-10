@@ -71,13 +71,7 @@ class LocationService {
     }
   }
 
-  /// Starts a continuous GPS stream configured to stay alive while the phone is
-  /// locked in a pocket during an active live game:
-  /// - Android: runs a foreground service (`foregroundServiceType="location"`)
-  ///   with a persistent notification and wake lock (works with "While using
-  ///   the app" permission when started while the app is open).
-  /// - iOS: enables background location updates with the blue status indicator
-  ///   (works with "While Using the App" or "Always" permission).
+  /// Starts a continuous GPS stream during an active live game.
   ///
   /// Returns `null` if location services or permissions are unavailable.
   Future<Stream<GeoPoint>?> watchPositionStream({
@@ -96,16 +90,6 @@ class LocationService {
           accuracy: LocationAccuracy.high,
           distanceFilter: 15,
           intervalDuration: const Duration(seconds: 15),
-          foregroundNotificationConfig: enableBackground
-              ? const ForegroundNotificationConfig(
-                  notificationTitle: 'Jet Lag: Live Game Active',
-                  notificationText:
-                      'Keeping GPS and live questions synced while screen is off',
-                  notificationChannelName: 'Live Game Tracking',
-                  enableWakeLock: true,
-                  setOngoing: true,
-                )
-              : null,
         );
       } else if (!kIsWeb &&
           (defaultTargetPlatform == TargetPlatform.iOS ||

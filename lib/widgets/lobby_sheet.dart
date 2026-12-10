@@ -1,4 +1,3 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/lobby_models.dart';
@@ -37,7 +36,9 @@ Future<void> showLobbySheet(BuildContext context, GameController controller) {
                       const SizedBox(width: 8),
                       const Expanded(
                         child: Text(
-                          'Lobby & Group GPS Sync',
+                          'Lobby',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.w800,
@@ -201,28 +202,15 @@ class _LobbyPanelState extends State<LobbyPanel> {
                         },
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    IconButton(
-                      tooltip: 'Apply Room Code',
-                      onPressed: controller.isSyncingLobby
-                          ? null
-                          : () async {
-                              final res = await controller.changeHostRoomCode(
-                                _roomController.text,
-                              );
-                              _roomController.text = controller.lobby.roomCode;
-                              _showSnack(
-                                res.isSuccess
-                                    ? 'Room code updated to ${controller.lobby.roomCode}.'
-                                    : (res.errorMessage ??
-                                        'Could not update room code'),
-                                isError: !res.isSuccess,
-                              );
-                            },
-                      icon: const Icon(Icons.check_circle_outline, size: 20),
-                    ),
+                    const SizedBox(width: 4),
                     IconButton(
                       tooltip: 'Generate New 4-Digit Code',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 36,
+                        height: 36,
+                      ),
+                      padding: EdgeInsets.zero,
                       onPressed: controller.isSyncingLobby
                           ? null
                           : () async {
@@ -238,20 +226,6 @@ class _LobbyPanelState extends State<LobbyPanel> {
                               );
                             },
                       icon: const Icon(Icons.refresh, size: 20),
-                    ),
-                    IconButton(
-                      tooltip: 'Copy Room Code',
-                      onPressed: lobby.roomCode.trim().isEmpty
-                          ? null
-                          : () {
-                              Clipboard.setData(
-                                ClipboardData(text: lobby.roomCode.trim()),
-                              );
-                              _showSnack(
-                                'Copied room code ${lobby.roomCode}.',
-                              );
-                            },
-                      icon: const Icon(Icons.copy, size: 18),
                     ),
                   ],
                 ),
@@ -287,8 +261,14 @@ class _LobbyPanelState extends State<LobbyPanel> {
                         },
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
                     FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                      ),
                       onPressed: controller.isSyncingLobby
                           ? null
                           : () async {
@@ -302,21 +282,7 @@ class _LobbyPanelState extends State<LobbyPanel> {
                               );
                             },
                       icon: const Icon(Icons.login, size: 16),
-                      label: const Text('Join'),
-                    ),
-                    IconButton(
-                      tooltip: 'Copy Room Code',
-                      onPressed: lobby.roomCode.trim().isEmpty
-                          ? null
-                          : () {
-                              Clipboard.setData(
-                                ClipboardData(text: lobby.roomCode.trim()),
-                              );
-                              _showSnack(
-                                'Copied room code ${lobby.roomCode}.',
-                              );
-                            },
-                      icon: const Icon(Icons.copy, size: 18),
+                      label: const Text('Join', maxLines: 1, softWrap: false),
                     ),
                   ],
                 ),
@@ -343,45 +309,8 @@ class _LobbyPanelState extends State<LobbyPanel> {
                 controller: controller,
                 allowRoleSwitch: !controller.isTeamsLocked,
               ),
-              const SizedBox(height: 6),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                title: const Text('GPS Question Evaluation'),
-                subtitle: const Text(
-                  'Evaluate questions using Seeker & Hider GPS.',
-                ),
-                value: lobby.autoAnswerEnabled,
-                onChanged: (val) =>
-                    controller.updateLobbyConfig(autoAnswerEnabled: val),
-              ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                title: const Text('Hide Hider Pin from Seekers'),
-                subtitle: const Text(
-                  'Keep Hider GPS hidden on Seeker maps.',
-                ),
-                value: lobby.hideHiderPinFromSeeker,
-                onChanged: (val) =>
-                    controller.updateLobbyConfig(hideHiderPinFromSeeker: val),
-              ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                title: const Text('Live HTTP Room Sync (every 20s)'),
-                subtitle: const Text(
-                  'Share GPS, questions & game setup live over your room code.',
-                ),
-                value: lobby.liveSyncEnabled,
-                onChanged: (val) async {
-                  await controller.updateLobbyConfig(
-                    roomCode: _roomController.text.trim().toUpperCase(),
-                    liveSyncEnabled: val,
-                  );
-                },
-              ),
-              if (isHostMode)
+              if (isHostMode) ...[
+                const SizedBox(height: 6),
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
                   dense: true,
@@ -392,43 +321,7 @@ class _LobbyPanelState extends State<LobbyPanel> {
                   value: lobby.debugModeEnabled,
                   onChanged: (val) => controller.setLobbyDebugMode(val),
                 ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  FilledButton.icon(
-                    onPressed: controller.isSyncingLobby
-                        ? null
-                        : () async {
-                            await controller.updateLobbyConfig(
-                              roomCode:
-                                  _roomController.text.trim().toUpperCase(),
-                              playerName: _nameController.text.trim(),
-                            );
-                            final res = await controller.syncLobbyNow(
-                              forcePoll: true,
-                            );
-                            if (res.isSuccess) {
-                              _showSnack('Synced lobby room GPS.');
-                            } else {
-                              _showSnack(
-                                res.errorMessage ?? 'Lobby sync failed',
-                                isError: true,
-                              );
-                            }
-                          },
-                    icon: controller.isSyncingLobby
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.sync, size: 16),
-                    label: const Text('Sync Now'),
-                  ),
-                ],
-              ),
+              ],
               if (controller.lobbySyncError != null) ...[
                 const SizedBox(height: 8),
                 Text(
@@ -467,6 +360,8 @@ class _LobbyPanelState extends State<LobbyPanel> {
                         children: [
                           Text(
                             myTeamGps != null ? 'GPS Enabled' : 'GPS Not Set',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
                               fontWeight: FontWeight.w700,
                               fontSize: 13,
@@ -476,6 +371,8 @@ class _LobbyPanelState extends State<LobbyPanel> {
                             myTeamGps != null
                                 ? '${myTeamGps.location.latitude.toStringAsFixed(5)}, ${myTeamGps.location.longitude.toStringAsFixed(5)}'
                                 : 'Share your location with the ${role.label} team.',
+                            maxLines: myTeamGps != null ? 1 : 2,
+                            overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.bodySmall,
                           ),
                         ],
@@ -483,6 +380,14 @@ class _LobbyPanelState extends State<LobbyPanel> {
                     ),
                     const SizedBox(width: 8),
                     FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        minimumSize: const Size(0, 36),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
                       onPressed: controller.isLocating
                           ? null
                           : () => _enableMyGps(role),
@@ -495,6 +400,8 @@ class _LobbyPanelState extends State<LobbyPanel> {
                           : const Icon(Icons.my_location, size: 16),
                       label: Text(
                         myTeamGps != null ? 'Update GPS' : 'Enable GPS',
+                        maxLines: 1,
+                        softWrap: false,
                       ),
                     ),
                   ],
@@ -628,6 +535,8 @@ class _TeamRosterBox extends StatelessWidget {
               Expanded(
                 child: Text(
                   '$title (${players.length})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontWeight: FontWeight.w700,
                     fontSize: 13,
@@ -640,6 +549,8 @@ class _TeamRosterBox extends StatelessWidget {
                   avatar: Icon(Icons.check, size: 14, color: color),
                   label: Text(
                     'Your Team',
+                    maxLines: 1,
+                    softWrap: false,
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
@@ -662,7 +573,12 @@ class _TeamRosterBox extends StatelessWidget {
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                   onPressed: onJoinTeam,
-                  child: Text(joinLabel, style: const TextStyle(fontSize: 11)),
+                  child: Text(
+                    joinLabel,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: const TextStyle(fontSize: 11),
+                  ),
                 ),
             ],
           ),
@@ -717,6 +633,8 @@ class _TeamRosterBox extends StatelessWidget {
                         ),
                         child: const Text(
                           'Host',
+                          maxLines: 1,
+                          softWrap: false,
                           style: TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.w700,
@@ -737,6 +655,8 @@ class _TeamRosterBox extends StatelessWidget {
                         ),
                         child: const Text(
                           'Zone Picker',
+                          maxLines: 1,
+                          softWrap: false,
                           style: TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.w700,
@@ -819,6 +739,8 @@ class LobbyGroupGpsTile extends StatelessWidget {
                   children: [
                     Text(
                       title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 12,
@@ -827,6 +749,8 @@ class LobbyGroupGpsTile extends StatelessWidget {
                     ),
                     Text(
                       subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 11),
                     ),
                   ],
@@ -837,6 +761,8 @@ class LobbyGroupGpsTile extends StatelessWidget {
                   avatar: Icon(Icons.check, size: 14, color: color),
                   label: Text(
                     'Your Role',
+                    maxLines: 1,
+                    softWrap: false,
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
@@ -861,6 +787,8 @@ class LobbyGroupGpsTile extends StatelessWidget {
                   onPressed: onSelectRole,
                   child: const Text(
                     'Select Role',
+                    maxLines: 1,
+                    softWrap: false,
                     style: TextStyle(fontSize: 11),
                   ),
                 ),
