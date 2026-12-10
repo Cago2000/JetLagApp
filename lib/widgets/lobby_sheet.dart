@@ -19,9 +19,17 @@ Future<void> showLobbySheet(BuildContext context, GameController controller) {
           return ListenableBuilder(
             listenable: controller,
             builder: (context, _) {
+              final mq = MediaQuery.of(context);
+              final systemBottom =
+                  mq.viewInsets.bottom > 0 ? 0.0 : mq.viewPadding.bottom;
               return ListView(
                 controller: scrollController,
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  12,
+                  16,
+                  mq.viewInsets.bottom + systemBottom + 24,
+                ),
                 children: [
                   Row(
                     children: [
@@ -79,8 +87,6 @@ class LobbyPanel extends StatefulWidget {
 class _LobbyPanelState extends State<LobbyPanel> {
   late final TextEditingController _roomController;
   late final TextEditingController _nameController;
-  late final TextEditingController _relayController;
-  bool _showRelayAdvanced = false;
 
   @override
   void initState() {
@@ -88,7 +94,6 @@ class _LobbyPanelState extends State<LobbyPanel> {
     final lobby = widget.controller.lobby;
     _roomController = TextEditingController(text: lobby.roomCode);
     _nameController = TextEditingController(text: lobby.playerName);
-    _relayController = TextEditingController(text: lobby.relayBaseUrl);
   }
 
   @override
@@ -103,17 +108,12 @@ class _LobbyPanelState extends State<LobbyPanel> {
         !FocusScope.of(context).hasPrimaryFocus) {
       _nameController.text = lobby.playerName;
     }
-    if (_relayController.text != lobby.relayBaseUrl &&
-        !FocusScope.of(context).hasPrimaryFocus) {
-      _relayController.text = lobby.relayBaseUrl;
-    }
   }
 
   @override
   void dispose() {
     _roomController.dispose();
     _nameController.dispose();
-    _relayController.dispose();
     super.dispose();
   }
 
@@ -371,7 +371,7 @@ class _LobbyPanelState extends State<LobbyPanel> {
                 dense: true,
                 title: const Text('Live HTTP Room Sync (every 20s)'),
                 subtitle: const Text(
-                  'Share GPS & game setup over room code using ntfy.sh relay.',
+                  'Share GPS, questions & game setup live over your room code.',
                 ),
                 value: lobby.liveSyncEnabled,
                 onChanged: (val) async {
@@ -500,34 +500,6 @@ class _LobbyPanelState extends State<LobbyPanel> {
                   ],
                 ),
               ),
-              const SizedBox(height: 6),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: () =>
-                      setState(() => _showRelayAdvanced = !_showRelayAdvanced),
-                  icon: Icon(
-                    _showRelayAdvanced
-                        ? Icons.expand_less
-                        : Icons.expand_more,
-                    size: 16,
-                  ),
-                  label: const Text('Relay Server (Advanced)'),
-                ),
-              ),
-              if (_showRelayAdvanced) ...[
-                TextField(
-                  controller: _relayController,
-                  decoration: const InputDecoration(
-                    labelText: 'HTTP Pub/Sub Relay URL',
-                    hintText: GameLobbyState.defaultRelayBaseUrl,
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  onSubmitted: (val) =>
-                      controller.updateLobbyConfig(relayBaseUrl: val.trim()),
-                ),
-              ],
           ],
         ),
       ),

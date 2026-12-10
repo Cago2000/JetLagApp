@@ -4,9 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/game_models.dart';
 import '../state/game_controller.dart';
 import 'debug_menu_sheet.dart';
-import 'game_manager_sheet.dart';
 import 'game_setup_screen.dart';
-import 'game_transfer_dialogs.dart';
 import 'lobby_sheet.dart';
 import 'map_tracker_tab.dart';
 
@@ -72,33 +70,64 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
   }
 
   Future<void> _chooseHost() async {
-    if (widget.controller.isSetupLocked) {
-      await widget.controller.createGame(
-        name: 'New Hide & Seek Game',
-        size: widget.controller.activeGame.size,
-      );
-    }
-    await widget.controller.updateLobbyConfig(enabled: true, isHost: true);
-    widget.onExitHome?.call();
+    await widget.controller.beginHostSetupDraft();
     if (!mounted) return;
     setState(() => _step = StartFlowStep.gameSetup);
   }
 
-  Future<void> _chooseJoin() async {
-    if (widget.controller.isSetupLocked) {
-      await widget.controller.createGame(
-        name: 'Joined Hide & Seek Game',
-        size: widget.controller.activeGame.size,
-      );
-    }
-    await widget.controller.updateLobbyConfig(enabled: true, isHost: false);
-    widget.onExitHome?.call();
+  Future<void> _cancelHostSetup() async {
+    await widget.controller.cancelHostSetupDraft();
     if (!mounted) return;
-    _joinCodeController.text = widget.controller.lobby.roomCode;
+    setState(() => _step = StartFlowStep.lobbyRoleChoice);
+  }
+
+  void _chooseJoin() {
+    _joinCodeController.text = widget.controller.isSetupLocked
+        ? ''
+        : widget.controller.lobby.roomCode;
     setState(() => _step = StartFlowStep.lobbyJoin);
   }
 
+  Future<bool> _confirmAbortRunningGame({
+    required String runningName,
+    required String actionLabel,
+    required String description,
+  }) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Abort current game?'),
+        content: Text('$description "$runningName". Are you sure?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(actionLabel),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
   Future<void> _finishHostSetup() async {
+    if (widget.controller.hasStashedRunningGame &&
+        widget.controller.activeGame.activeStations.isNotEmpty) {
+      final runningName =
+          widget.controller.stashedRunningGameName ?? 'your current game';
+      final confirmed = await _confirmAbortRunningGame(
+        runningName: runningName,
+        actionLabel: 'Open Lobby',
+        description: 'Opening a new lobby will abort your currently running game',
+      );
+      if (!confirmed || !mounted) return;
+    }
     final res = await widget.controller.finishHostSetupAndOpenLobby();
     if (!mounted) return;
     if (!res.isSuccess) {
@@ -118,8 +147,34 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
   }
 
   Future<void> _joinAndEnterLobby() async {
+    final hadRunningGame = widget.controller.isSetupLocked ||
+        widget.controller.phase != GamePhase.setup;
+    if (hadRunningGame && _joinCodeController.text.trim().isNotEmpty) {
+      final confirmed = await _confirmAbortRunningGame(
+        runningName: widget.controller.activeGame.name,
+        actionLabel: 'Join Lobby',
+        description: 'Joining a new lobby will abort your currently running game',
+      );
+      if (!confirmed || !mounted) return;
+    }
+    final previousGameId = hadRunningGame ? widget.controller.activeGame.id : null;
+    String? tempGameId;
+    if (hadRunningGame) {
+      await widget.controller.createGame(
+        name: 'Joined Hide & Seek Game',
+        size: widget.controller.activeGame.size,
+      );
+      tempGameId = widget.controller.activeGame.id;
+    }
+    await widget.controller.updateLobbyConfig(enabled: true, isHost: false);
     final res = await widget.controller
         .joinLobbyAndPullSetup(_joinCodeController.text);
+    if (!res.isSuccess && previousGameId != null) {
+      await widget.controller.switchGame(previousGameId);
+      if (tempGameId != null) {
+        await widget.controller.deleteGame(tempGameId);
+      }
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -152,46 +207,23 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
     widget.onExitHome?.call();
   }
 
-  Future<void> _importSetupFromHome() async {
-    final ok = await showImportGameDialog(
-      context,
-      widget.controller,
-      preferSetupTemplate: true,
-      preserveHostLobbyMode: true,
-    );
-    if (!ok || !mounted) return;
-    if (widget.controller.phase == GamePhase.setup) {
-      widget.onExitHome?.call();
-      setState(() => _step = StartFlowStep.gameSetup);
-    } else {
-      widget.onExitHome?.call();
-    }
-  }
-
-  List<Widget> _utilityActions(BuildContext context) => [
-        if (widget.controller.isDebugModeEnabled)
+  List<Widget> _utilityActions(
+    BuildContext context, {
+    bool includeDebugMenu = false,
+  }) =>
+      [
+        if (includeDebugMenu && widget.controller.isDebugModeEnabled)
           IconButton(
             tooltip: 'Debug Menu',
             onPressed: () => showDebugMenuSheet(context, widget.controller),
             icon: Badge(
               isLabelVisible: widget.controller.debugRevealHiderToSeeker ||
                   widget.controller.debugDisableQuestionWait ||
-                  widget.controller.debugSkipHidingTimer ||
                   widget.controller.useMockGps,
               backgroundColor: Colors.amber.shade800,
               child: const Icon(Icons.bug_report),
             ),
           ),
-        IconButton(
-          tooltip: 'Import Game (.json)',
-          onPressed: _importSetupFromHome,
-          icon: const Icon(Icons.file_upload),
-        ),
-        IconButton(
-          tooltip: 'Saved Games',
-          onPressed: () => showGameManagerSheet(context, widget.controller),
-          icon: const Icon(Icons.folder_open),
-        ),
       ];
 
   @override
@@ -200,14 +232,28 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
       case StartFlowStep.lobbyRoleChoice:
         return _buildLobbyRoleChoice(context);
       case StartFlowStep.gameSetup:
-        return GameSetupScreen(
-          controller: widget.controller,
-          mapBuilder: widget.mapBuilder,
-          onBack: () => setState(() => _step = StartFlowStep.lobbyRoleChoice),
-          onSetupFinished: _finishHostSetup,
+        return PopScope(
+          canPop: false,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop) _cancelHostSetup();
+          },
+          child: GameSetupScreen(
+            controller: widget.controller,
+            mapBuilder: widget.mapBuilder,
+            onBack: _cancelHostSetup,
+            onSetupFinished: _finishHostSetup,
+          ),
         );
       case StartFlowStep.lobbyJoin:
-        return _buildJoinLobbyPage(context);
+        return PopScope(
+          canPop: false,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop) {
+              setState(() => _step = StartFlowStep.lobbyRoleChoice);
+            }
+          },
+          child: _buildJoinLobbyPage(context),
+        );
       case StartFlowStep.lobbyRoom:
         return _buildLobbyRoomPage(context);
     }
@@ -277,12 +323,6 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                     'Enter a host room code to pull their region, stations, and landmarks.',
                 color: theme.colorScheme.secondary,
                 onTap: _chooseJoin,
-              ),
-              const SizedBox(height: 16),
-              OutlinedButton.icon(
-                onPressed: _importSetupFromHome,
-                icon: const Icon(Icons.file_upload_outlined),
-                label: const Text('Import Saved Setup (.json)'),
               ),
             ],
           ),
@@ -419,7 +459,7 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                 ),
               ],
             ),
-            actions: _utilityActions(context),
+            actions: _utilityActions(context, includeDebugMenu: true),
           ),
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),

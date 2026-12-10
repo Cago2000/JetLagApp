@@ -342,7 +342,7 @@ void main() {
       expect(sw.elapsedMilliseconds, lessThan(3000));
     });
 
-    test('applyRegionPlace fetches and persists Stadtteil districts via Overpass',
+    test('fetchDistrictsInRegion fetches and persists Stadtteil districts via Overpass on demand',
         () async {
       final client = MockClient((request) async {
         if (request.url.host.contains('nominatim')) {
@@ -425,8 +425,11 @@ void main() {
       expect(searchRes.isSuccess, isTrue);
 
       await controller.applyRegionPlace(searchRes.places.first);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(controller.isFetchingDistricts, isFalse);
+      expect(controller.activeGame.districts, isEmpty);
 
+      final fetched = await controller.fetchDistrictsInRegion();
+      expect(fetched.length, 1);
       expect(controller.activeGame.districts.length, 1);
       expect(controller.activeGame.districts.single.name, 'Südviertel');
       expect(controller.activeGame.districts.single.points.length, greaterThanOrEqualTo(3));

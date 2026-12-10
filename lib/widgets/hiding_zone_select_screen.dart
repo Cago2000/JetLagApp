@@ -158,7 +158,6 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
                   icon: Badge(
                     isLabelVisible: controller.debugRevealHiderToSeeker ||
                         controller.debugDisableQuestionWait ||
-                        controller.debugSkipHidingTimer ||
                         controller.useMockGps,
                     backgroundColor: Colors.amber.shade800,
                     child: const Icon(Icons.bug_report),

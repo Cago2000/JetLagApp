@@ -7,9 +7,8 @@ import '../models/question_models.dart';
 import '../models/station_models.dart';
 import '../services/landmark_search_service.dart';
 import '../state/game_controller.dart';
+import 'custom_questions_screen.dart';
 import 'debug_menu_sheet.dart';
-import 'game_manager_sheet.dart';
-import 'game_transfer_dialogs.dart';
 import 'map_tracker_tab.dart';
 import 'region_picker_widgets.dart';
 import 'station_sheet.dart';
@@ -57,6 +56,8 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
   _RegionSetupMode _regionMode = _RegionSetupMode.city;
   double _circleRadiusMeters = 15000;
   bool _previewMapReady = false;
+  late bool _loadTrainStations;
+  bool _loadDistricts = true;
   final Set<MeasuringCategory> _selectedLandmarkCategories = {
     MeasuringCategory.hospital,
     MeasuringCategory.museum,
@@ -66,6 +67,8 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
   @override
   void initState() {
     super.initState();
+    _loadTrainStations =
+        widget.controller.activeGame.stationSourceMode != StationSourceMode.custom;
     _nameController = TextEditingController(
       text: widget.controller.activeGame.name,
     );
@@ -107,6 +110,8 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
       _customHidingMinController.text = '${game.customHidingPeriodMinutes}';
       _customZoneRadiusMetersController.text =
           game.customHidingZoneRadiusMeters.toStringAsFixed(0);
+      _loadTrainStations =
+          game.stationSourceMode != StationSourceMode.custom;
     }
     _fitPreviewIfReady();
   }
@@ -284,101 +289,16 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                   icon: Badge(
                     isLabelVisible: widget.controller.debugRevealHiderToSeeker ||
                         widget.controller.debugDisableQuestionWait ||
-                        widget.controller.debugSkipHidingTimer ||
                         widget.controller.useMockGps,
                     backgroundColor: Colors.amber.shade800,
                     child: const Icon(Icons.bug_report),
                   ),
                 ),
-              IconButton(
-                tooltip: 'Import Game (.json)',
-                onPressed: () => showImportGameDialog(
-                  context,
-                  widget.controller,
-                  preferSetupTemplate: true,
-                  preserveHostLobbyMode: true,
-                ),
-                icon: const Icon(Icons.file_upload),
-              ),
-              IconButton(
-                tooltip: 'Export / Share Settings (.json)',
-                onPressed: () async {
-                  await _saveGameNameIfNeeded();
-                  if (!context.mounted) return;
-                  await showExportGameDialog(
-                    context,
-                    widget.controller,
-                    defaultToSetupTemplate: true,
-                  );
-                },
-                icon: const Icon(Icons.ios_share),
-              ),
-              IconButton(
-                tooltip: 'Saved Games',
-                onPressed: () =>
-                    showGameManagerSheet(context, widget.controller),
-                icon: const Icon(Icons.folder_open),
-              ),
             ],
           ),
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             children: [
-              // Quick Setup Template Import / Export bar
-              Card(
-                color: Theme.of(context)
-                    .colorScheme
-                    .surfaceContainerHighest
-                    .withValues(alpha: 0.45),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.swap_horiz,
-                        size: 20,
-                        color: Color(0xFF0F766E),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Reuse a saved setup (region, stations, districts & landmarks)',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        onPressed: () => showImportGameDialog(
-                          context,
-                          widget.controller,
-                          preferSetupTemplate: true,
-                          preserveHostLobbyMode: true,
-                        ),
-                        icon: const Icon(Icons.file_upload, size: 16),
-                        label: const Text('Import'),
-                      ),
-                      const SizedBox(width: 6),
-                      OutlinedButton.icon(
-                        onPressed: () async {
-                          await _saveGameNameIfNeeded();
-                          if (!context.mounted) return;
-                          await showExportGameDialog(
-                            context,
-                            widget.controller,
-                            defaultToSetupTemplate: true,
-                          );
-                        },
-                        icon: const Icon(Icons.ios_share, size: 16),
-                        label: const Text('Export'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
               // 1. Game Details & Scale
               _SetupSectionCard(
                 stepNumber: '1',
@@ -465,6 +385,22 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                             ),
                           ),
                         ],
+                      ),
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.of(context).push<void>(
+                            MaterialPageRoute(
+                              builder: (_) => CustomQuestionsScreen(
+                                controller: widget.controller,
+                              ),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.checklist, size: 18),
+                        label: Text(
+                          'Configure Questions (${game.enabledQuestionCount}/${QuestionCatalog.items.length} enabled)',
+                        ),
                       ),
                     ],
                     const SizedBox(height: 6),
@@ -680,22 +616,383 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
               ),
               const SizedBox(height: 12),
 
-              // 3. Train Stations
+              // 3. Unified Region API Data Loader (Stations, Districts, Landmarks, Water, Sea Level)
               _SetupSectionCard(
                 stepNumber: '3',
-                title: 'Choose Train Stations',
+                title: 'Load Region Data',
                 trailing: stations.isNotEmpty
                     ? Chip(
                         label: Text('${stations.length} stations'),
                         backgroundColor: Colors.teal.withValues(alpha: 0.14),
                       )
                     : Chip(
-                        label: const Text('Required (min 1)'),
+                        label: const Text('Min 1 station'),
                         backgroundColor: Colors.orange.withValues(alpha: 0.18),
                       ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Toggle which aspects to fetch inside your region, then load them all at once.',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: widget.controller.isLoadingRegionData
+                              ? null
+                              : () => setState(() {
+                                    if (mode != StationSourceMode.custom) {
+                                      _loadTrainStations = true;
+                                    }
+                                    _loadDistricts = true;
+                                    _selectedLandmarkCategories
+                                      ..clear()
+                                      ..addAll(
+                                        LandmarkSearchService
+                                            .preloadableCategories,
+                                      );
+                                  }),
+                          child: const Text('All'),
+                        ),
+                        TextButton(
+                          onPressed: widget.controller.isLoadingRegionData
+                              ? null
+                              : () => setState(() {
+                                    _loadTrainStations = false;
+                                    _loadDistricts = false;
+                                    _selectedLandmarkCategories.clear();
+                                  }),
+                          child: const Text('None'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Transit & Boundaries',
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        if (mode != StationSourceMode.custom)
+                          FilterChip(
+                            avatar: widget.controller.regionDataCurrentAspect ==
+                                    'Train Stations'
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : null,
+                            label: Text(
+                              game.apiStations.isEmpty
+                                  ? 'Train Stations'
+                                  : 'Train Stations (${game.apiStations.length})',
+                            ),
+                            selected: _loadTrainStations,
+                            onSelected: widget.controller.isLoadingRegionData
+                                ? null
+                                : (val) =>
+                                    setState(() => _loadTrainStations = val),
+                          ),
+                        FilterChip(
+                          avatar: widget.controller.regionDataCurrentAspect ==
+                                  'Districts'
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : null,
+                          label: Text(
+                            game.districts.isEmpty
+                                ? 'Districts'
+                                : 'Districts (${game.districts.length})',
+                          ),
+                          selected: _loadDistricts,
+                          onSelected: widget.controller.isLoadingRegionData
+                              ? null
+                              : (val) => setState(() => _loadDistricts = val),
+                        ),
+                      ],
+                    ),
+                    if (mode != StationSourceMode.custom &&
+                        _loadTrainStations) ...[
+                      const SizedBox(height: 4),
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        title: const Text('Include subway & light rail stations'),
+                        value: widget.controller.includeSubwayAndLightRail,
+                        onChanged: widget.controller.isLoadingRegionData
+                            ? null
+                            : (val) => widget.controller
+                                .setIncludeSubwayAndLightRail(val ?? false),
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    Text(
+                      'Landmarks & Terrain',
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final cat
+                            in LandmarkSearchService.preloadableCategories)
+                          Builder(
+                            builder: (context) {
+                              final isSeaLevel =
+                                  cat == MeasuringCategory.seaLevel;
+                              final count =
+                                  cat == MeasuringCategory.coastlineOrWater
+                                      ? game.waterFeatures.length
+                                      : (isSeaLevel
+                                          ? (game.hasElevationGrid ? 1 : 0)
+                                          : game
+                                              .landmarksForCategory(cat)
+                                              .length);
+                              final selected =
+                                  _selectedLandmarkCategories.contains(cat);
+                              final isActiveNow =
+                                  widget.controller.regionDataCurrentAspect ==
+                                      cat.label;
+                              final chipText = isSeaLevel
+                                  ? (game.hasElevationGrid
+                                      ? '${cat.label} (Loaded)'
+                                      : cat.label)
+                                  : (count == 0
+                                      ? cat.label
+                                      : '${cat.label} ($count)');
+                              return FilterChip(
+                                avatar: isActiveNow
+                                    ? const SizedBox(
+                                        width: 14,
+                                        height: 14,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : null,
+                                label: Text(chipText),
+                                selected: selected,
+                                onSelected:
+                                    widget.controller.isLoadingRegionData
+                                        ? null
+                                        : (val) => setState(() {
+                                              if (val) {
+                                                _selectedLandmarkCategories
+                                                    .add(cat);
+                                              } else {
+                                                _selectedLandmarkCategories
+                                                    .remove(cat);
+                                              }
+                                            }),
+                              );
+                            },
+                          ),
+                      ],
+                    ),
+                    if (widget.controller.isLoadingRegionData) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.teal.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
+                                const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    widget.controller.regionDataLoadStatus ??
+                                        'Loading region data...',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelLarge,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            LinearProgressIndicator(
+                              value: widget.controller.regionDataLoadTotal > 0
+                                  ? (widget.controller.regionDataLoadCompleted /
+                                          widget.controller.regionDataLoadTotal)
+                                      .clamp(0.0, 1.0)
+                                  : null,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    Builder(
+                      builder: (context) {
+                        final includeStations =
+                            mode != StationSourceMode.custom &&
+                                _loadTrainStations;
+                        final selectedCount = (includeStations ? 1 : 0) +
+                            (_loadDistricts ? 1 : 0) +
+                            _selectedLandmarkCategories.length;
+                        final missingCount = (includeStations &&
+                                    !widget.controller
+                                        .isTrainStationsLoadedForRegion
+                                ? 1
+                                : 0) +
+                            (_loadDistricts &&
+                                    !widget.controller
+                                        .isDistrictsLoadedForRegion
+                                ? 1
+                                : 0) +
+                            _selectedLandmarkCategories
+                                .where(
+                                  (c) => !widget.controller
+                                      .isLandmarkCategoryLoadedForRegion(c),
+                                )
+                                .length;
+                        final hasAnyLoaded = game.apiStations.isNotEmpty ||
+                            game.districts.isNotEmpty ||
+                            game.totalCachedLandmarkCount > 0;
+                        final buttonLabel = widget.controller.isLoadingRegionData
+                            ? (widget.controller.regionDataLoadStatus ??
+                                'Loading...')
+                            : (selectedCount == 0
+                                ? 'Select Data to Load'
+                                : (missingCount == 0
+                                    ? 'All Selected Data Loaded'
+                                    : (missingCount < selectedCount
+                                        ? 'Load Missing Data ($missingCount)'
+                                        : 'Load Selected Data ($selectedCount)')));
+                        return Row(
+                          children: [
+                            Expanded(
+                              child: FilledButton.icon(
+                                onPressed: (!hasArea ||
+                                        missingCount == 0 ||
+                                        widget.controller.isLoadingRegionData)
+                                    ? null
+                                    : () async {
+                                        final res = await widget.controller
+                                            .loadSelectedRegionData(
+                                          includeStations: includeStations,
+                                          includeDistricts: _loadDistricts,
+                                          landmarkCategories:
+                                              _selectedLandmarkCategories
+                                                  .toList(),
+                                          onlyMissing: true,
+                                        );
+                                        if (!context.mounted) return;
+                                        final parts = <String>[];
+                                        if (res.stationsFetched != null) {
+                                          parts.add(
+                                            '${res.stationsFetched} stations',
+                                          );
+                                        }
+                                        if (res.districtsFetched != null) {
+                                          parts.add(
+                                            '${res.districtsFetched} districts',
+                                          );
+                                        }
+                                        if (res.landmarkResults.isNotEmpty) {
+                                          parts.add(
+                                            '${res.totalLandmarksLoaded} landmarks',
+                                          );
+                                        }
+                                        final summary = parts.isEmpty
+                                            ? 'Region data load finished.'
+                                            : 'Loaded ${parts.join(', ')}.';
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(content: Text(summary)),
+                                        );
+                                      },
+                                icon: widget.controller.isLoadingRegionData
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : Icon(
+                                        missingCount == 0 && selectedCount > 0
+                                            ? Icons.check_circle_outline
+                                            : Icons.cloud_download,
+                                        size: 18,
+                                      ),
+                                label: Text(buttonLabel),
+                              ),
+                            ),
+                            if (hasAnyLoaded &&
+                                !widget.controller.isLoadingRegionData) ...[
+                              const SizedBox(width: 8),
+                              IconButton(
+                                tooltip: 'Clear loaded region data',
+                                onPressed:
+                                    widget.controller.clearAllLoadedRegionData,
+                                icon: const Icon(Icons.delete_outline),
+                              ),
+                            ],
+                          ],
+                        );
+                      },
+                    ),
+                    if (!hasArea)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(
+                          'Select a play region in Step 2 first so all API data is filtered to your region.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                    if (widget.controller.regionDataLoadErrors.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            for (final err
+                                in widget.controller.regionDataLoadErrors)
+                              Text(
+                                err,
+                                style: TextStyle(
+                                  color: Theme.of(context).colorScheme.error,
+                                  fontSize: 12,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    const Divider(height: 22),
+                    Text(
+                      'Station Source',
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                    const SizedBox(height: 6),
                     SegmentedButton<StationSourceMode>(
                       segments: [
                         for (final m in StationSourceMode.values)
@@ -708,77 +1005,20 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                           ),
                       ],
                       selected: {mode},
-                      onSelectionChanged: (sel) =>
-                          widget.controller.setStationSourceMode(sel.first),
+                      onSelectionChanged: (sel) {
+                        final next = sel.first;
+                        widget.controller.setStationSourceMode(next);
+                        setState(() {
+                          _loadTrainStations =
+                              next != StationSourceMode.custom;
+                        });
+                      },
                     ),
                     const SizedBox(height: 4),
                     Text(
                       mode.description,
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
-                    if (mode != StationSourceMode.custom) ...[
-                      const SizedBox(height: 8),
-                      CheckboxListTile(
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        controlAffinity: ListTileControlAffinity.leading,
-                        title: const Text('Include subway & light rail stations'),
-                        value: widget.controller.includeSubwayAndLightRail,
-                        onChanged: (val) => widget.controller
-                            .setIncludeSubwayAndLightRail(val ?? false),
-                      ),
-                      FilledButton.tonalIcon(
-                        onPressed:
-                            (!hasArea || widget.controller.isFetchingStations)
-                                ? null
-                                : () async {
-                                    final res = await widget.controller
-                                        .fetchStationsInRegion();
-                                    if (!context.mounted) return;
-                                    if (res.isSuccess) {
-                                      ScaffoldMessenger.of(context)
-                                          .showSnackBar(
-                                        SnackBar(
-                                          content: Text(
-                                            'Fetched ${res.stations.length} train stations in region.',
-                                          ),
-                                        ),
-                                      );
-                                    }
-                                  },
-                        icon: widget.controller.isFetchingStations
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.cloud_download),
-                        label: Text(
-                          game.apiStations.isEmpty
-                              ? 'Fetch Train Stations in Region'
-                              : 'Refresh API Stations (${game.apiStations.length})',
-                        ),
-                      ),
-                      if (!hasArea)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: Text(
-                            'Select a play region in Step 2 first to fetch stations inside it.',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ),
-                      if (widget.controller.stationFetchError != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: Text(
-                            widget.controller.stationFetchError!,
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.error,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                    ],
                     if (mode != StationSourceMode.api) ...[
                       const SizedBox(height: 10),
                       Wrap(
@@ -830,7 +1070,18 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                         ),
                       ],
                     ],
-                    const Divider(height: 20),
+                  ],
+                ),
+              ),
+
+              // 4. Map Display Options
+              const SizedBox(height: 12),
+              _SetupSectionCard(
+                stepNumber: '4',
+                title: 'Map Display',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       dense: true,
@@ -847,210 +1098,6 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                           ? widget.controller.setShowStationHidingZones
                           : null,
                     ),
-                  ],
-                ),
-              ),
-
-              // 4. Preload Measuring Landmarks (Region-Filtered)
-              const SizedBox(height: 12),
-              _SetupSectionCard(
-                stepNumber: '4',
-                title: 'Measuring Landmarks (Optional)',
-                trailing: game.totalCachedLandmarkCount > 0
-                    ? Chip(
-                        label: Text('${game.totalCachedLandmarkCount} cached'),
-                        backgroundColor: Colors.teal.withValues(alpha: 0.14),
-                      )
-                    : null,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      'Preload landmarks inside your selected region so Measuring questions (e.g. Hospitals, Museums) work instantly.',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final cat
-                            in LandmarkSearchService.preloadableCategories)
-                          Builder(
-                            builder: (context) {
-                              final cached = game.landmarksForCategory(cat);
-                              final selected =
-                                  _selectedLandmarkCategories.contains(cat);
-                              return FilterChip(
-                                label: Text(
-                                  cached.isEmpty
-                                      ? cat.label
-                                      : '${cat.label} (${cached.length})',
-                                ),
-                                selected: selected,
-                                onSelected: (val) => setState(() {
-                                  if (val) {
-                                    _selectedLandmarkCategories.add(cat);
-                                  } else {
-                                    _selectedLandmarkCategories.remove(cat);
-                                  }
-                                }),
-                              );
-                            },
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: FilledButton.tonalIcon(
-                            onPressed: (!hasArea ||
-                                    _selectedLandmarkCategories.isEmpty ||
-                                    widget.controller.isFetchingLandmarks)
-                                ? null
-                                : () async {
-                                    final results = await widget.controller
-                                        .preloadLandmarkCategories(
-                                      _selectedLandmarkCategories.toList(),
-                                    );
-                                    if (!context.mounted) return;
-                                    final totalFound = results.values.fold<int>(
-                                      0,
-                                      (s, r) => s + r.landmarks.length,
-                                    );
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(
-                                          'Loaded $totalFound landmarks inside the game region.',
-                                        ),
-                                      ),
-                                    );
-                                  },
-                            icon: widget.controller.isFetchingLandmarks
-                                ? const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : const Icon(Icons.cloud_download, size: 18),
-                            label: Text(
-                              widget.controller.isFetchingLandmarks
-                                  ? (widget.controller.landmarkFetchStatus ??
-                                      'Loading landmarks...')
-                                  : 'Load Selected Landmarks in Region',
-                            ),
-                          ),
-                        ),
-                        if (game.totalCachedLandmarkCount > 0) ...[
-                          const SizedBox(width: 8),
-                          IconButton(
-                            tooltip: 'Clear cached landmarks',
-                            onPressed: widget.controller.clearCachedLandmarks,
-                            icon: const Icon(Icons.delete_outline),
-                          ),
-                        ],
-                      ],
-                    ),
-                    if (!hasArea)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: Text(
-                          'Select a play region in Step 2 first so landmarks are filtered to your region.',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
-                    if (widget.controller.landmarkFetchError != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: Text(
-                          widget.controller.landmarkFetchError!,
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.error,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-
-              // 5. Districts (for District Matching)
-              const SizedBox(height: 12),
-              _SetupSectionCard(
-                stepNumber: '5',
-                title: 'Load Districts',
-                trailing: game.districts.isNotEmpty
-                    ? Chip(
-                        label: Text('${game.districts.length} districts'),
-                        backgroundColor: Colors.teal.withValues(alpha: 0.14),
-                      )
-                    : null,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      'Load city district boundaries inside your region for District Matching questions.',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: FilledButton.tonalIcon(
-                            onPressed: (!hasArea ||
-                                    widget.controller.isFetchingDistricts)
-                                ? null
-                                : () async {
-                                    final fetched = await widget.controller
-                                        .fetchDistrictsInRegion();
-                                    if (!context.mounted) return;
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(
-                                          fetched.isEmpty
-                                              ? 'No districts found in this region.'
-                                              : 'Loaded ${fetched.length} districts inside the game region.',
-                                        ),
-                                      ),
-                                    );
-                                  },
-                            icon: widget.controller.isFetchingDistricts
-                                ? const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : const Icon(Icons.cloud_download, size: 18),
-                            label: Text(
-                              widget.controller.isFetchingDistricts
-                                  ? 'Loading districts...'
-                                  : 'Load Districts in Region',
-                            ),
-                          ),
-                        ),
-                        if (game.districts.isNotEmpty) ...[
-                          const SizedBox(width: 8),
-                          IconButton(
-                            tooltip: 'Clear loaded districts',
-                            onPressed: widget.controller.clearDistricts,
-                            icon: const Icon(Icons.delete_outline),
-                          ),
-                        ],
-                      ],
-                    ),
-                    if (!hasArea)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: Text(
-                          'Select a play region in Step 2 first so districts are filtered to your region.',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
                   ],
                 ),
               ),
@@ -1091,7 +1138,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                     onPressed:
                         stations.isEmpty ? null : _finishSetupAndOpenLobby,
                     icon: const Icon(Icons.groups),
-                    label: const Text('Lock Setup & Open Lobby'),
+                    label: const Text('Open Lobby'),
                   ),
                 ],
               ),

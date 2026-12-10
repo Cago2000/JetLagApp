@@ -32,6 +32,7 @@ Future<void> showStationDetailSheet(
 ) {
   final hasArea = controller.activeGame.hasGameArea;
   final isValid = controller.isStationInValidRegion(station);
+  final centerInValid = controller.isStationPointInValidRegion(station);
   final radiusLabel = GeoMath.formatMeters(
     controller.activeGame.effectiveHidingZoneRadiusMeters,
   );
@@ -39,9 +40,18 @@ Future<void> showStationDetailSheet(
   return showModalBottomSheet<void>(
     context: context,
     useSafeArea: true,
-    builder: (ctx) => Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
+    builder: (ctx) {
+      final mq = MediaQuery.of(ctx);
+      final systemBottom =
+          mq.viewInsets.bottom > 0 ? 0.0 : mq.viewPadding.bottom;
+      return Padding(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          16,
+          16,
+          mq.viewInsets.bottom + systemBottom + 16,
+        ),
+        child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -75,27 +85,56 @@ Future<void> showStationDetailSheet(
                 ),
             ],
           ),
+          if (hasArea && isValid && !centerInValid) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Station marker is outside the remaining area, but its $radiusLabel hiding zone still overlaps — still possible.',
+              style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                    color: Colors.teal.shade800,
+                    fontWeight: FontWeight.w500,
+                  ),
+            ),
+          ],
           const SizedBox(height: 14),
           if (controller.activeGame.role == PlayerRole.hider) ...[
-            if (controller.activeGame.hidingStation == station.location)
-              OutlinedButton.icon(
-                onPressed: () async {
-                  await controller.setHidingStation(null);
-                  if (ctx.mounted) Navigator.of(ctx).pop();
-                },
-                icon: const Icon(Icons.clear),
-                label: Text('Remove Hiding Zone ($radiusLabel)'),
-              )
-            else
-              FilledButton.icon(
-                onPressed: () async {
-                  await controller.setHidingStation(station.location);
-                  if (ctx.mounted) Navigator.of(ctx).pop();
-                },
-                icon: const Icon(Icons.adjust),
-                label: Text('Choose as Hiding Zone ($radiusLabel)'),
-              ),
-            const SizedBox(height: 8),
+            if (controller.phase == GamePhase.playing) ...[
+              if (controller.activeGame.hidingStation == station.location)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.adjust, size: 18, color: Colors.blue),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Current Hiding Zone ($radiusLabel)',
+                        style: Theme.of(ctx).textTheme.labelLarge?.copyWith(
+                              color: Colors.blue.shade800,
+                            ),
+                      ),
+                    ],
+                  ),
+                ),
+            ] else ...[
+              if (controller.activeGame.hidingStation == station.location)
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    await controller.setHidingStation(null);
+                    if (ctx.mounted) Navigator.of(ctx).pop();
+                  },
+                  icon: const Icon(Icons.clear),
+                  label: Text('Remove Hiding Zone ($radiusLabel)'),
+                )
+              else
+                FilledButton.icon(
+                  onPressed: () async {
+                    await controller.setHidingStation(station.location);
+                    if (ctx.mounted) Navigator.of(ctx).pop();
+                  },
+                  icon: const Icon(Icons.adjust),
+                  label: Text('Choose as Hiding Zone ($radiusLabel)'),
+                ),
+              const SizedBox(height: 8),
+            ],
           ],
           if (station.source == StationSource.custom &&
               !controller.isSetupLocked) ...[
@@ -119,7 +158,8 @@ Future<void> showStationDetailSheet(
           ],
         ],
       ),
-    ),
+    );
+    },
   );
 }
 

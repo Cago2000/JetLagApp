@@ -22,6 +22,18 @@ class LandmarkFetchResult {
   bool get isSuccess => errorMessage == null;
 }
 
+/// Result returned when fetching coastlines, lakes, and major rivers via Overpass.
+class WaterFetchResult {
+  const WaterFetchResult.success(this.features) : errorMessage = null;
+
+  const WaterFetchResult.failure(this.errorMessage) : features = const [];
+
+  final List<WaterFeature> features;
+  final String? errorMessage;
+
+  bool get isSuccess => errorMessage == null;
+}
+
 /// Fetches Measuring question landmarks (hospitals, museums, libraries, airports,
 /// peaks, parks, stations, custom queries) from OpenStreetMap APIs, strictly
 /// filtered to the selected game region when a region is defined.
@@ -45,28 +57,37 @@ class LandmarkSearchService {
     MeasuringCategory.hospital,
     MeasuringCategory.museum,
     MeasuringCategory.library,
+    MeasuringCategory.movieTheater,
     MeasuringCategory.park,
     MeasuringCategory.mountainOrPeak,
-    MeasuringCategory.zooOrThemePark,
+    MeasuringCategory.zoo,
+    MeasuringCategory.aquarium,
+    MeasuringCategory.amusementPark,
     MeasuringCategory.commercialAirport,
+    MeasuringCategory.coastlineOrWater,
+    MeasuringCategory.seaLevel,
   ];
 
-  /// Whether [category] maps to discrete point/venue POIs that can be queried via API.
+  /// Whether [category] can be loaded via OpenStreetMap APIs.
   static bool supportsApiLookup(MeasuringCategory category) =>
       switch (category) {
         MeasuringCategory.commercialAirport ||
         MeasuringCategory.railStation ||
+        MeasuringCategory.coastlineOrWater ||
+        MeasuringCategory.seaLevel ||
         MeasuringCategory.mountainOrPeak ||
         MeasuringCategory.park ||
         MeasuringCategory.hospital ||
         MeasuringCategory.museum ||
         MeasuringCategory.library ||
-        MeasuringCategory.zooOrThemePark ||
+        MeasuringCategory.movieTheater ||
+        MeasuringCategory.zoo ||
+        MeasuringCategory.aquarium ||
+        MeasuringCategory.amusementPark ||
         MeasuringCategory.custom =>
           true,
         MeasuringCategory.highSpeedTrainLine ||
-        MeasuringCategory.border ||
-        MeasuringCategory.coastlineOrWater =>
+        MeasuringCategory.border =>
           false,
       };
 
@@ -74,7 +95,10 @@ class LandmarkSearchService {
   static double defaultSearchRadiusMeters(MeasuringCategory category) =>
       switch (category) {
         MeasuringCategory.commercialAirport => 60000,
-        MeasuringCategory.zooOrThemePark => 35000,
+        MeasuringCategory.zoo ||
+        MeasuringCategory.aquarium ||
+        MeasuringCategory.amusementPark =>
+          35000,
         MeasuringCategory.mountainOrPeak => 25000,
         _ => 18000,
       };
@@ -350,14 +374,15 @@ class LandmarkSearchService {
         MeasuringCategory.hospital => const ['[amenity=hospital]'],
         MeasuringCategory.museum => const ['[tourism=museum]'],
         MeasuringCategory.library => const ['[amenity=library]'],
-        MeasuringCategory.zooOrThemePark => const [
-            '[tourism=zoo]',
-            '[tourism=theme_park]',
-          ],
+        MeasuringCategory.movieTheater => const ['[amenity=cinema]'],
+        MeasuringCategory.zoo => const ['[tourism=zoo]'],
+        MeasuringCategory.aquarium => const ['[tourism=aquarium]'],
+        MeasuringCategory.amusementPark => const ['[tourism=theme_park]'],
         MeasuringCategory.custom => [customQuery.trim()],
         MeasuringCategory.highSpeedTrainLine ||
         MeasuringCategory.border ||
-        MeasuringCategory.coastlineOrWater =>
+        MeasuringCategory.coastlineOrWater ||
+        MeasuringCategory.seaLevel =>
           const [],
       };
 
@@ -376,8 +401,10 @@ class LandmarkSearchService {
       MeasuringCategory.hospital => 'node["amenity"="hospital"]($b);',
       MeasuringCategory.museum => 'node["tourism"="museum"]($b);',
       MeasuringCategory.library => 'node["amenity"="library"]($b);',
-      MeasuringCategory.zooOrThemePark =>
-        'node["tourism"="zoo"]($b);node["tourism"="theme_park"]($b);',
+      MeasuringCategory.movieTheater => 'node["amenity"="cinema"]($b);',
+      MeasuringCategory.zoo => 'node["tourism"="zoo"]($b);',
+      MeasuringCategory.aquarium => 'node["tourism"="aquarium"]($b);',
+      MeasuringCategory.amusementPark => 'node["tourism"="theme_park"]($b);',
       _ => null,
     };
   }
@@ -491,5 +518,207 @@ class LandmarkSearchService {
           .compareTo(GeoMath.haversineMeters(sortOrigin, b.location)),
     );
     return deduped;
+  }
+
+  /// Fetches coastlines, lakes, reservoirs, canals, and major rivers inside or
+  /// intersecting [regionPolygons] via OpenStreetMap Overpass API.
+  Future<WaterFetchResult> fetchWaterFeatures({
+    required List<List<GeoPoint>> regionPolygons,
+  }) async {
+    final validPolygons =
+        regionPolygons.where((poly) => poly.length >= 3).toList();
+    if (validPolygons.isEmpty) {
+      return const WaterFetchResult.failure(
+        'Select a play region before loading bodies of water.',
+      );
+    }
+
+    final boxes = _boxesForPolygons(validPolygons);
+    var minLat = boxes.first.minLat;
+    var minLng = boxes.first.minLng;
+    var maxLat = boxes.first.maxLat;
+    var maxLng = boxes.first.maxLng;
+    for (final b in boxes.skip(1)) {
+      if (b.minLat < minLat) minLat = b.minLat;
+      if (b.minLng < minLng) minLng = b.minLng;
+      if (b.maxLat > maxLat) maxLat = b.maxLat;
+      if (b.maxLng > maxLng) maxLng = b.maxLng;
+    }
+    final bbox =
+        '${minLat.toStringAsFixed(5)},${minLng.toStringAsFixed(5)},${maxLat.toStringAsFixed(5)},${maxLng.toStringAsFixed(5)}';
+    final query = '[out:json][timeout:25];\n'
+        '(\n'
+        '  way["natural"="coastline"]($bbox);\n'
+        '  way["waterway"="river"]["name"]($bbox);\n'
+        '  way["natural"="water"]["water"~"^(lake|reservoir|lagoon|river|canal|bay|sea)\$"]($bbox);\n'
+        '  relation["natural"="water"]["water"~"^(lake|reservoir|lagoon|river|canal|bay|sea)\$"]($bbox);\n'
+        '  way["natural"="water"]["name"]["water"!~"^(pond|basin|fountain|pool|reflecting_pool|wastewater|ditch|drain)\$"]($bbox);\n'
+        '  relation["natural"="water"]["name"]["water"!~"^(pond|basin|fountain|pool|reflecting_pool|wastewater|ditch|drain)\$"]($bbox);\n'
+        ');\n'
+        'out geom;\n';
+
+    final endpoints = <Uri>[
+      Uri.parse('https://overpass-api.de/api/interpreter'),
+      _overpassFallbackUri,
+    ];
+
+    String? lastError;
+    for (final uri in endpoints) {
+      try {
+        final response = await _client
+            .post(
+              uri,
+              headers: const {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'Accept': 'application/json',
+                'User-Agent': 'JetLagHideAndSeekTracker/1.0',
+              },
+              body: 'data=${Uri.encodeQueryComponent(query)}',
+            )
+            .timeout(const Duration(seconds: 25));
+        if (response.statusCode != 200) {
+          lastError = 'Water Overpass HTTP ${response.statusCode}';
+          continue;
+        }
+        final decoded = jsonDecode(
+          utf8.decode(response.bodyBytes, allowMalformed: true),
+        );
+        if (decoded is! Map<String, dynamic>) {
+          lastError = 'Unexpected Overpass response for water bodies.';
+          continue;
+        }
+        final features = parseOverpassWaterResponse(
+          decoded,
+          regionPolygons: validPolygons,
+        );
+        return WaterFetchResult.success(features);
+      } catch (e) {
+        lastError = 'Could not load bodies of water: $e';
+      }
+    }
+
+    return WaterFetchResult.failure(
+      lastError ?? 'Could not load bodies of water from OpenStreetMap.',
+    );
+  }
+
+  /// Parses an Overpass `out geom;` JSON response into simplified, grouped
+  /// [WaterFeature]s (excluding tiny ponds/basins and deduplicating by name).
+  static List<WaterFeature> parseOverpassWaterResponse(
+    Map<String, dynamic> decoded, {
+    List<List<GeoPoint>> regionPolygons = const [],
+  }) {
+    final elements = decoded['elements'];
+    if (elements is! List<dynamic>) return const [];
+
+    final groupedByName = <String, ({String name, List<List<GeoPoint>> lines})>{};
+
+    void addLine(String name, List<GeoPoint> rawLine, {required bool isWaterPolygon}) {
+      if (rawLine.length < 2) return;
+      final spanMeters = _polylineSpanMeters(rawLine);
+      // Exclude tiny decorative ponds/fountains (< 80 m across) while keeping
+      // real lakes, reservoirs, rivers, canals, and coastlines.
+      if (isWaterPolygon && spanMeters < 80.0) return;
+      if (!isWaterPolygon && spanMeters < 40.0) return;
+
+      final simplified = GeoMath.simplifyPolyline(
+        rawLine,
+        toleranceMeters: 35.0,
+        maxPoints: 48,
+      );
+      if (simplified.length < 2) return;
+
+      final key = name.toLowerCase().trim();
+      final bucket = groupedByName.putIfAbsent(
+        key,
+        () => (name: name.trim(), lines: <List<GeoPoint>>[]),
+      );
+      if (bucket.lines.length < 12) {
+        bucket.lines.add(simplified);
+      }
+    }
+
+    List<GeoPoint> parseGeomList(dynamic rawGeom) {
+      if (rawGeom is! List<dynamic>) return const [];
+      final pts = <GeoPoint>[];
+      for (final node in rawGeom) {
+        if (node is! Map<String, dynamic>) continue;
+        final lat = (node['lat'] as num?)?.toDouble();
+        final lon = (node['lon'] as num?)?.toDouble();
+        if (lat == null || lon == null) continue;
+        pts.add(GeoPoint(lat, lon));
+      }
+      return pts;
+    }
+
+    for (final raw in elements) {
+      if (raw is! Map<String, dynamic>) continue;
+      final type = raw['type'] as String? ?? '';
+      final tags = raw['tags'] is Map<String, dynamic>
+          ? raw['tags'] as Map<String, dynamic>
+          : const <String, dynamic>{};
+      final isCoastline = tags['natural'] == 'coastline';
+      final isRiver = tags['waterway'] == 'river';
+      final isWater = tags['natural'] == 'water';
+      final rawName = (tags['name'] as String?)?.trim() ?? '';
+      final name = rawName.isNotEmpty
+          ? rawName
+          : (isCoastline
+              ? 'Coastline'
+              : (isRiver ? 'River' : 'Body of Water'));
+
+      if (type == 'way') {
+        final pts = parseGeomList(raw['geometry']);
+        addLine(name, pts, isWaterPolygon: isWater && !isRiver && !isCoastline);
+      } else if (type == 'relation') {
+        final members = raw['members'];
+        if (members is List<dynamic>) {
+          for (final member in members) {
+            if (member is! Map<String, dynamic>) continue;
+            final role = member['role'] as String? ?? '';
+            if (role == 'inner') continue;
+            final pts = parseGeomList(member['geometry']);
+            addLine(
+              name,
+              pts,
+              isWaterPolygon: isWater && !isRiver && !isCoastline,
+            );
+          }
+        }
+      }
+    }
+
+    final features = <WaterFeature>[];
+    var idx = 0;
+    for (final entry in groupedByName.entries) {
+      if (entry.value.lines.isEmpty) continue;
+      features.add(
+        WaterFeature(
+          id: 'water_${idx++}_${entry.key.replaceAll(RegExp(r'[^a-z0-9]+'), '_')}',
+          name: entry.value.name,
+          polylines: entry.value.lines,
+        ),
+      );
+      if (features.length >= 30) break;
+    }
+    return features;
+  }
+
+  static double _polylineSpanMeters(List<GeoPoint> pts) {
+    if (pts.length < 2) return 0;
+    var minLat = pts.first.latitude;
+    var maxLat = pts.first.latitude;
+    var minLng = pts.first.longitude;
+    var maxLng = pts.first.longitude;
+    for (final p in pts.skip(1)) {
+      if (p.latitude < minLat) minLat = p.latitude;
+      if (p.latitude > maxLat) maxLat = p.latitude;
+      if (p.longitude < minLng) minLng = p.longitude;
+      if (p.longitude > maxLng) maxLng = p.longitude;
+    }
+    return GeoMath.haversineMeters(
+      GeoPoint(minLat, minLng),
+      GeoPoint(maxLat, maxLng),
+    );
   }
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -181,11 +182,17 @@ class LobbySyncService {
     http.Client? client,
     GameTransferService? transferService,
   })  : _client = client ?? http.Client(),
+        _hasCustomClient = client != null,
         _transferService = transferService ?? GameTransferService();
 
   final http.Client _client;
+  final bool _hasCustomClient;
   final GameTransferService _transferService;
   final Map<String, Map<String, dynamic>> _attachmentCache = {};
+
+  /// Whether opening a dedicated live SSE socket is supported (disabled when
+  /// tests inject a custom mock `http.Client`).
+  bool get supportsRealtimeStream => !_hasCustomClient;
 
   static String generateRoomCode() {
     final rng = math.Random.secure();
@@ -208,6 +215,109 @@ class LobbySyncService {
         .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
         .replaceAll(RegExp(r'^-+|-+$'), '');
     return 'jetlag-hs-${clean.isEmpty ? 'default' : clean}';
+  }
+
+  /// Returns `true` when [relayBaseUrl] points to a Firebase Realtime Database
+  /// (`*.firebasedatabase.app` or `*.firebaseio.com`).
+  static bool isFirebaseUrl(String relayBaseUrl) {
+    final trimmed = relayBaseUrl.trim();
+    if (trimmed.isEmpty) return false;
+    final uri = Uri.tryParse(trimmed);
+    final host = (uri?.host ?? trimmed).toLowerCase();
+    return host.endsWith('.firebasedatabase.app') ||
+        host.endsWith('.firebaseio.com');
+  }
+
+  static String _safeFirebaseKey(String raw) {
+    final clean = raw.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    return clean.isEmpty ? 'item' : clean;
+  }
+
+  Uri _firebaseRoomUri(
+    String relayBaseUrl,
+    String roomCode, {
+    String subpath = '',
+  }) {
+    var base = relayBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (base.endsWith('.json')) {
+      base = base.substring(0, base.length - 5).replaceAll(RegExp(r'/+$'), '');
+    }
+    final topic = topicForRoom(roomCode);
+    final cleanSub = subpath.replaceAll(RegExp(r'^/+|/+$'), '');
+    return Uri.parse(
+      cleanSub.isEmpty
+          ? '$base/rooms/$topic.json'
+          : '$base/rooms/$topic/$cleanSub.json',
+    );
+  }
+
+  /// Opens a Firebase Realtime Database Server-Sent Events (SSE) stream on
+  /// `/rooms/<topic>.json`, emitting a notification whenever any player writes
+  /// GPS, presence, setup, questions, or control updates.
+  Stream<void> openFirebaseRoomStream({
+    required String roomCode,
+    required String relayBaseUrl,
+  }) {
+    final controller = StreamController<void>();
+    http.Client? streamClient;
+    StreamSubscription<String>? lineSub;
+    var closed = false;
+
+    void closeAll() {
+      if (closed) return;
+      closed = true;
+      lineSub?.cancel();
+      streamClient?.close();
+      if (!controller.isClosed) {
+        controller.close();
+      }
+    }
+
+    Future<void>(() async {
+      try {
+        streamClient = http.Client();
+        final uri = _firebaseRoomUri(relayBaseUrl, roomCode);
+        final req = http.Request('GET', uri)
+          ..headers['Accept'] = 'text/event-stream'
+          ..headers['Cache-Control'] = 'no-cache';
+        final response =
+            await streamClient!.send(req).timeout(const Duration(seconds: 15));
+        if (closed) return;
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          closeAll();
+          return;
+        }
+        String currentEvent = '';
+        lineSub = response.stream
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .listen(
+          (line) {
+            if (closed) return;
+            if (line.startsWith('event:')) {
+              currentEvent = line.substring(6).trim();
+            } else if (line.startsWith('data:')) {
+              if (currentEvent == 'put' || currentEvent == 'patch') {
+                if (!controller.isClosed) {
+                  controller.add(null);
+                }
+              } else if (currentEvent == 'cancel' ||
+                  currentEvent == 'auth_revoked') {
+                closeAll();
+              }
+            }
+          },
+          onError: (_) => closeAll(),
+          onDone: closeAll,
+          cancelOnError: true,
+        );
+      } catch (_) {
+        closeAll();
+      }
+    });
+
+    controller.onCancel = closeAll;
+    return controller.stream;
   }
 
   Uri _topicUri(String relayBaseUrl, String roomCode, {String suffix = ''}) {
@@ -236,22 +346,37 @@ class LobbySyncService {
     }
     try {
       final nowMs = DateTime.now().millisecondsSinceEpoch;
-      final payload = jsonEncode({
+      final bodyMap = {
         'kind': 'group_gps',
         'team': team.name,
         'lat': location.latitude,
         'lng': location.longitude,
         'sender': playerName.trim().isEmpty ? team.label : playerName.trim(),
         'ts': nowMs,
-      });
+      };
+      final payload = jsonEncode(bodyMap);
 
-      final res = await _client
-          .post(
-            _topicUri(relayBaseUrl, roomCode),
-            headers: const {'Content-Type': 'text/plain; charset=UTF-8'},
-            body: payload,
-          )
-          .timeout(const Duration(seconds: 10));
+      final res = isFirebaseUrl(relayBaseUrl)
+          ? await _client
+              .put(
+                _firebaseRoomUri(
+                  relayBaseUrl,
+                  roomCode,
+                  subpath: 'gps/${team.name}',
+                ),
+                headers: const {
+                  'Content-Type': 'application/json; charset=UTF-8',
+                },
+                body: payload,
+              )
+              .timeout(const Duration(seconds: 10))
+          : await _client
+              .post(
+                _topicUri(relayBaseUrl, roomCode),
+                headers: const {'Content-Type': 'text/plain; charset=UTF-8'},
+                body: payload,
+              )
+              .timeout(const Duration(seconds: 10));
 
       if (res.statusCode == 429) {
         final retry = _parseRetryAfterSeconds(res);
@@ -291,13 +416,23 @@ class LobbySyncService {
         'data': setupJson,
       });
 
-      final res = await _client
-          .post(
-            _topicUri(relayBaseUrl, roomCode),
-            headers: const {'Content-Type': 'text/plain; charset=UTF-8'},
-            body: payload,
-          )
-          .timeout(const Duration(seconds: 15));
+      final res = isFirebaseUrl(relayBaseUrl)
+          ? await _client
+              .put(
+                _firebaseRoomUri(relayBaseUrl, roomCode, subpath: 'setup'),
+                headers: const {
+                  'Content-Type': 'application/json; charset=UTF-8',
+                },
+                body: payload,
+              )
+              .timeout(const Duration(seconds: 15))
+          : await _client
+              .post(
+                _topicUri(relayBaseUrl, roomCode),
+                headers: const {'Content-Type': 'text/plain; charset=UTF-8'},
+                body: payload,
+              )
+              .timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 429) {
         final retry = _parseRetryAfterSeconds(res);
@@ -339,13 +474,23 @@ class LobbySyncService {
         'cards': cards.map((c) => c.toJson()).toList(),
       });
 
-      final res = await _client
-          .post(
-            _topicUri(relayBaseUrl, roomCode),
-            headers: const {'Content-Type': 'text/plain; charset=UTF-8'},
-            body: payload,
-          )
-          .timeout(const Duration(seconds: 12));
+      final res = isFirebaseUrl(relayBaseUrl)
+          ? await _client
+              .put(
+                _firebaseRoomUri(relayBaseUrl, roomCode, subpath: 'questions'),
+                headers: const {
+                  'Content-Type': 'application/json; charset=UTF-8',
+                },
+                body: payload,
+              )
+              .timeout(const Duration(seconds: 12))
+          : await _client
+              .post(
+                _topicUri(relayBaseUrl, roomCode),
+                headers: const {'Content-Type': 'text/plain; charset=UTF-8'},
+                body: payload,
+              )
+              .timeout(const Duration(seconds: 12));
 
       if (res.statusCode == 429) {
         final retry = _parseRetryAfterSeconds(res);
@@ -376,19 +521,34 @@ class LobbySyncService {
     }
     try {
       final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final updatedPlayer = player.copyWith(updatedAtEpochMs: nowMs);
       final payload = jsonEncode({
         'kind': 'player_presence',
         'ts': nowMs,
-        'player': player.copyWith(updatedAtEpochMs: nowMs).toJson(),
+        'player': updatedPlayer.toJson(),
       });
 
-      final res = await _client
-          .post(
-            _topicUri(relayBaseUrl, roomCode),
-            headers: const {'Content-Type': 'text/plain; charset=UTF-8'},
-            body: payload,
-          )
-          .timeout(const Duration(seconds: 10));
+      final res = isFirebaseUrl(relayBaseUrl)
+          ? await _client
+              .put(
+                _firebaseRoomUri(
+                  relayBaseUrl,
+                  roomCode,
+                  subpath: 'players/${_safeFirebaseKey(player.id)}',
+                ),
+                headers: const {
+                  'Content-Type': 'application/json; charset=UTF-8',
+                },
+                body: jsonEncode(updatedPlayer.toJson()),
+              )
+              .timeout(const Duration(seconds: 10))
+          : await _client
+              .post(
+                _topicUri(relayBaseUrl, roomCode),
+                headers: const {'Content-Type': 'text/plain; charset=UTF-8'},
+                body: payload,
+              )
+              .timeout(const Duration(seconds: 10));
 
       if (res.statusCode == 429) {
         final retry = _parseRetryAfterSeconds(res);
@@ -419,13 +579,51 @@ class LobbySyncService {
     }
     try {
       final payload = jsonEncode(event.toJson());
-      final res = await _client
-          .post(
-            _topicUri(relayBaseUrl, roomCode),
-            headers: const {'Content-Type': 'text/plain; charset=UTF-8'},
-            body: payload,
-          )
-          .timeout(const Duration(seconds: 12));
+      final isFirebase = isFirebaseUrl(relayBaseUrl);
+      final res = isFirebase
+          ? await _client
+              .post(
+                _firebaseRoomUri(relayBaseUrl, roomCode, subpath: 'controls'),
+                headers: const {
+                  'Content-Type': 'application/json; charset=UTF-8',
+                },
+                body: payload,
+              )
+              .timeout(const Duration(seconds: 12))
+          : await _client
+              .post(
+                _topicUri(relayBaseUrl, roomCode),
+                headers: const {'Content-Type': 'text/plain; charset=UTF-8'},
+                body: payload,
+              )
+              .timeout(const Duration(seconds: 12));
+
+      if (isFirebase &&
+          event.action == 'round_over' &&
+          res.statusCode >= 200 &&
+          res.statusCode < 300) {
+        // Clear previous round's questions & roster cleanly on Firebase RTDB.
+        try {
+          await Future.wait([
+            _client
+                .delete(
+                  _firebaseRoomUri(
+                    relayBaseUrl,
+                    roomCode,
+                    subpath: 'questions',
+                  ),
+                )
+                .timeout(const Duration(seconds: 6)),
+            _client
+                .delete(
+                  _firebaseRoomUri(relayBaseUrl, roomCode, subpath: 'players'),
+                )
+                .timeout(const Duration(seconds: 6)),
+          ]);
+        } catch (_) {
+          // Non-fatal cleanup
+        }
+      }
 
       if (res.statusCode == 429) {
         final retry = _parseRetryAfterSeconds(res);
@@ -453,6 +651,12 @@ class LobbySyncService {
   }) async {
     if (roomCode.trim().isEmpty) {
       return const LobbyPollResult.failure('Enter a lobby room code first.');
+    }
+    if (isFirebaseUrl(relayBaseUrl)) {
+      return _pollFirebaseRoom(
+        roomCode: roomCode,
+        relayBaseUrl: relayBaseUrl,
+      );
     }
     try {
       final uri = _topicUri(
@@ -641,5 +845,139 @@ class LobbySyncService {
       }
     }
     return null;
+  }
+
+  Future<LobbyPollResult> _pollFirebaseRoom({
+    required String roomCode,
+    required String relayBaseUrl,
+  }) async {
+    try {
+      final uri = _firebaseRoomUri(relayBaseUrl, roomCode);
+      final res = await _client.get(uri).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 401 || res.statusCode == 403) {
+        return const LobbyPollResult.failure(
+          'Firebase Database denied access (HTTP 401/403). Check your Realtime Database rules.',
+        );
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        return LobbyPollResult.failure(
+          'Firebase sync returned HTTP ${res.statusCode}.',
+        );
+      }
+
+      final body = utf8.decode(res.bodyBytes, allowMalformed: true).trim();
+      if (body.isEmpty || body == 'null') {
+        return const LobbyPollResult.success();
+      }
+      final root = jsonDecode(body);
+      if (root is! Map<String, dynamic>) {
+        return const LobbyPollResult.success();
+      }
+
+      GroupGpsReading? parseGps(dynamic raw) {
+        if (raw is! Map<String, dynamic>) return null;
+        final lat = (raw['lat'] as num?)?.toDouble();
+        final lng = (raw['lng'] as num?)?.toDouble();
+        if (lat == null || lng == null) return null;
+        final ts = (raw['ts'] as num?)?.toInt() ?? 0;
+        return GroupGpsReading(
+          location: GeoPoint(lat, lng),
+          updatedAt: DateTime.fromMillisecondsSinceEpoch(ts),
+          updatedBy: raw['sender'] as String? ?? '',
+        );
+      }
+
+      final gpsMap = root['gps'] as Map<String, dynamic>?;
+      final seekerGps = parseGps(gpsMap?[PlayerRole.seeker.name]);
+      final hiderGps = parseGps(gpsMap?[PlayerRole.hider.name]);
+
+      String? sharedSetupJson;
+      final setupNode = root['setup'];
+      if (setupNode is Map<String, dynamic>) {
+        final data = setupNode['data'] as String?;
+        if (data != null && data.isNotEmpty) {
+          sharedSetupJson = data;
+        }
+      }
+
+      final controlEvents = <LobbyControlEvent>[];
+      var latestRoundOverTs = -1;
+      final controlsNode = root['controls'];
+      if (controlsNode is Map<String, dynamic>) {
+        for (final val in controlsNode.values) {
+          if (val is Map<String, dynamic>) {
+            final parsed = LobbyControlEvent.fromJson(val, fallbackTs: 0);
+            if (parsed != null) {
+              controlEvents.add(parsed);
+              if (parsed.action == 'round_over' &&
+                  parsed.ts > latestRoundOverTs) {
+                latestRoundOverTs = parsed.ts;
+              }
+            }
+          }
+        }
+        controlEvents.sort((a, b) => a.ts.compareTo(b.ts));
+      }
+
+      List<TrackedQuestion>? sharedQuestions;
+      List<HiderCard>? sharedCards;
+      int? sharedQuestionsUpdatedAtMs;
+      String? sharedQuestionsClientId;
+      String? sharedQuestionsBatchId;
+      final qNode = root['questions'];
+      if (qNode is Map<String, dynamic>) {
+        final qTs = (qNode['ts'] as num?)?.toInt() ?? 0;
+        if (qTs >= latestRoundOverTs) {
+          final rawList = qNode['questions'];
+          if (rawList is List<dynamic>) {
+            sharedQuestions = [
+              for (final item in rawList)
+                if (item is Map<String, dynamic>)
+                  TrackedQuestion.fromJson(item),
+            ];
+            sharedQuestionsUpdatedAtMs = qTs;
+            final rawCards = qNode['cards'];
+            if (rawCards is List<dynamic>) {
+              sharedCards = [
+                for (final c in rawCards)
+                  if (c is Map<String, dynamic>) HiderCard.fromJson(c),
+              ];
+            }
+            sharedQuestionsClientId = qNode['clientId'] as String?;
+            sharedQuestionsBatchId = qNode['batchId'] as String?;
+          }
+        }
+      }
+
+      final players = <LobbyPlayer>[];
+      final playersNode = root['players'];
+      if (playersNode is Map<String, dynamic>) {
+        for (final val in playersNode.values) {
+          if (val is Map<String, dynamic>) {
+            final parsed = LobbyPlayer.fromJson(val);
+            if (parsed.id.isNotEmpty &&
+                parsed.updatedAtEpochMs >= latestRoundOverTs) {
+              players.add(parsed);
+            }
+          }
+        }
+      }
+
+      return LobbyPollResult.success(
+        seekerGps: seekerGps,
+        hiderGps: hiderGps,
+        sharedGameJson: sharedSetupJson,
+        sharedQuestions: sharedQuestions,
+        sharedCards: sharedCards,
+        sharedQuestionsUpdatedAtMs: sharedQuestionsUpdatedAtMs,
+        sharedQuestionsClientId: sharedQuestionsClientId,
+        sharedQuestionsBatchId: sharedQuestionsBatchId,
+        playerUpdates: players.isEmpty ? null : players,
+        controlEvent: controlEvents.isEmpty ? null : controlEvents.last,
+        controlEvents: controlEvents.isEmpty ? null : controlEvents,
+      );
+    } catch (e) {
+      return LobbyPollResult.failure('Firebase sync failed: $e');
+    }
   }
 }

@@ -77,12 +77,16 @@ Future<void> showDebugMenuSheet(
         final hiderGps = controller.effectiveHiderGroupLocation;
         final seekerGps = controller.effectiveSeekerGroupLocation;
 
+        final mq = MediaQuery.of(ctx);
+        final systemBottom =
+            mq.viewInsets.bottom > 0 ? 0.0 : mq.viewPadding.bottom;
+
         return Padding(
           padding: EdgeInsets.only(
             left: 16,
             right: 16,
             top: 16,
-            bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
+            bottom: mq.viewInsets.bottom + systemBottom + 16,
           ),
           child: SingleChildScrollView(
             child: Column(
@@ -107,6 +111,32 @@ Future<void> showDebugMenuSheet(
                       icon: const Icon(Icons.close),
                     ),
                   ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Role (Debug Switch)',
+                  style: Theme.of(ctx).textTheme.labelLarge,
+                ),
+                const SizedBox(height: 6),
+                SegmentedButton<PlayerRole>(
+                  segments: const [
+                    ButtonSegment<PlayerRole>(
+                      value: PlayerRole.seeker,
+                      icon: Icon(Icons.search),
+                      label: Text('Seeker'),
+                    ),
+                    ButtonSegment<PlayerRole>(
+                      value: PlayerRole.hider,
+                      icon: Icon(Icons.visibility_off),
+                      label: Text('Hider'),
+                    ),
+                  ],
+                  selected: {role},
+                  onSelectionChanged: (selection) {
+                    if (selection.isNotEmpty) {
+                      controller.setRole(selection.first, forceDebug: true);
+                    }
+                  },
                 ),
                 const SizedBox(height: 8),
                 SwitchListTile.adaptive(
@@ -134,17 +164,6 @@ Future<void> showDebugMenuSheet(
                   ),
                   value: controller.debugDisableQuestionWait,
                   onChanged: controller.setDebugDisableQuestionWait,
-                ),
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Skip Hiding Timer'),
-                  subtitle: Text(
-                    controller.debugSkipHidingTimer
-                        ? 'Skipped: Start Game goes straight to Hiding Zone selection'
-                        : 'Starts the full hiding period countdown after Start Game',
-                  ),
-                  value: controller.debugSkipHidingTimer,
-                  onChanged: controller.setDebugSkipHidingTimer,
                 ),
                 const Divider(height: 24),
                 SwitchListTile.adaptive(

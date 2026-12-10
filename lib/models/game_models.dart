@@ -174,10 +174,13 @@ class JetLagGame {
     this.roundNumber = 1,
     this.selectedRegions = const [],
     this.districts = const [],
+    this.waterFeatures = const [],
+    this.elevationGrid,
     this.cachedLandmarks = const {},
     this.lobby = const GameLobbyState(),
     this.customHidingPeriodMinutes = 60,
     this.customHidingZoneRadiusMeters = 500,
+    this.disabledQuestionKeys = const {},
   });
 
   final String id;
@@ -186,6 +189,7 @@ class JetLagGame {
   final GameSize size;
   final int customHidingPeriodMinutes;
   final double customHidingZoneRadiusMeters;
+  final Set<String> disabledQuestionKeys;
   final PlayerRole role;
   final List<GeoPoint> gameAreaPoints;
   final List<TrackedQuestion> questions;
@@ -207,6 +211,8 @@ class JetLagGame {
   final int roundNumber;
   final List<SelectedRegion> selectedRegions;
   final List<DistrictBoundary> districts;
+  final List<WaterFeature> waterFeatures;
+  final ElevationGrid? elevationGrid;
   final Map<String, List<LandmarkPin>> cachedLandmarks;
   final GameLobbyState lobby;
 
@@ -218,11 +224,82 @@ class JetLagGame {
       ? (customHidingZoneRadiusMeters < 50 ? 50 : customHidingZoneRadiusMeters)
       : size.hidingZoneRadiusMeters;
 
-  List<LandmarkPin> landmarksForCategory(MeasuringCategory category) =>
-      cachedLandmarks[category.name] ?? const [];
+  bool isQuestionKeyEnabled(String key) => QuestionCatalog.isKeyEnabledForSize(
+        key,
+        size,
+        disabledKeys: disabledQuestionKeys,
+      );
 
-  int get totalCachedLandmarkCount => cachedLandmarks.values
-      .fold(0, (sum, list) => sum + list.length);
+  List<double> get enabledRadarPresetsMeters => [
+        for (final d in QuestionCatalog.allRadarDistancesMeters)
+          if (isQuestionKeyEnabled(TrackedQuestion.radarCostKey(d))) d,
+      ];
+
+  bool get isCustomRadarEnabled =>
+      isQuestionKeyEnabled(TrackedQuestion.customRadarCostKey);
+
+  List<double> get enabledThermometerPresetsMeters => [
+        for (final d in QuestionCatalog.allThermometerDistancesMeters)
+          if (isQuestionKeyEnabled(TrackedQuestion.thermometerCostKey(d))) d,
+      ];
+
+  List<MeasuringCategory> get enabledMeasuringCategories => [
+        for (final c in MeasuringCategory.values)
+          if (c != MeasuringCategory.custom &&
+              isQuestionKeyEnabled(TrackedQuestion.measuringCostKey(c)))
+            c,
+      ];
+
+  List<MeasuringCategory> get enabledMatchingLandmarkCategories => [
+        for (final c in QuestionCatalog.matchingLandmarkCategories)
+          if (isQuestionKeyEnabled(TrackedQuestion.landmarkMatchingCostKey(c)))
+            c,
+      ];
+
+  bool get isDistrictMatchingEnabled =>
+      isQuestionKeyEnabled(TrackedQuestion.districtMatchingCostKey());
+
+  bool get isCommercialAirportMatchingEnabled => isQuestionKeyEnabled(
+        TrackedQuestion.landmarkMatchingCostKey(
+          MeasuringCategory.commercialAirport,
+        ),
+      );
+
+  bool get isStationNameLengthMatchingEnabled =>
+      isQuestionKeyEnabled(TrackedQuestion.stationNameLengthMatchingCostKey());
+
+  List<TentacleCategory> get enabledTentacleCategories => [
+        for (final c in TentacleCategory.values)
+          if (isQuestionKeyEnabled(TrackedQuestion.tentacleCostKey(c))) c,
+      ];
+
+  bool hasAnyEnabledQuestion(QuestionType type) =>
+      QuestionCatalog.itemsForType(type)
+          .any((item) => isQuestionKeyEnabled(item.key));
+
+  int get enabledQuestionCount => QuestionCatalog.items
+      .where((item) => isQuestionKeyEnabled(item.key))
+      .length;
+
+  List<LandmarkPin> landmarksForCategory(MeasuringCategory category) {
+    final direct = cachedLandmarks[category.name];
+    if (direct != null && direct.isNotEmpty) return direct;
+    if (category == MeasuringCategory.zoo) {
+      return cachedLandmarks['zooOrThemePark'] ?? const [];
+    }
+    return const [];
+  }
+
+  List<List<GeoPoint>> get allWaterPolylines => [
+        for (final wf in waterFeatures) ...wf.polylines,
+      ];
+
+  bool get hasElevationGrid => elevationGrid != null && elevationGrid!.isValid;
+
+  int get totalCachedLandmarkCount =>
+      cachedLandmarks.values.fold(0, (sum, list) => sum + list.length) +
+      waterFeatures.length +
+      (hasElevationGrid ? 1 : 0);
 
   factory JetLagGame.createDefault({
     required String id,
@@ -314,6 +391,7 @@ class JetLagGame {
     GameSize? size,
     int? customHidingPeriodMinutes,
     double? customHidingZoneRadiusMeters,
+    Set<String>? disabledQuestionKeys,
     PlayerRole? role,
     List<GeoPoint>? gameAreaPoints,
     List<TrackedQuestion>? questions,
@@ -338,6 +416,9 @@ class JetLagGame {
     int? roundNumber,
     List<SelectedRegion>? selectedRegions,
     List<DistrictBoundary>? districts,
+    List<WaterFeature>? waterFeatures,
+    ElevationGrid? elevationGrid,
+    bool clearElevationGrid = false,
     Map<String, List<LandmarkPin>>? cachedLandmarks,
     GameLobbyState? lobby,
   }) =>
@@ -350,6 +431,7 @@ class JetLagGame {
             customHidingPeriodMinutes ?? this.customHidingPeriodMinutes,
         customHidingZoneRadiusMeters:
             customHidingZoneRadiusMeters ?? this.customHidingZoneRadiusMeters,
+        disabledQuestionKeys: disabledQuestionKeys ?? this.disabledQuestionKeys,
         role: role ?? this.role,
         gameAreaPoints: gameAreaPoints ?? this.gameAreaPoints,
         questions: questions ?? this.questions,
@@ -378,6 +460,10 @@ class JetLagGame {
         roundNumber: roundNumber ?? this.roundNumber,
         selectedRegions: selectedRegions ?? this.selectedRegions,
         districts: districts ?? this.districts,
+        waterFeatures: waterFeatures ?? this.waterFeatures,
+        elevationGrid: clearElevationGrid
+            ? null
+            : (elevationGrid ?? this.elevationGrid),
         cachedLandmarks: cachedLandmarks ?? this.cachedLandmarks,
         lobby: lobby ?? this.lobby,
       );
@@ -389,6 +475,8 @@ class JetLagGame {
         'size': size.name,
         'customHidingPeriodMinutes': customHidingPeriodMinutes,
         'customHidingZoneRadiusMeters': customHidingZoneRadiusMeters,
+        if (disabledQuestionKeys.isNotEmpty)
+          'disabledQuestionKeys': disabledQuestionKeys.toList(),
         'role': role.name,
         'gameAreaPoints': gameAreaPoints.map((p) => p.toJson()).toList(),
         'questions': questions.map((q) => q.toJson()).toList(),
@@ -410,6 +498,10 @@ class JetLagGame {
         'roundNumber': roundNumber,
         'selectedRegions': selectedRegions.map((r) => r.toJson()).toList(),
         'districts': districts.map((d) => d.toJson()).toList(),
+        if (waterFeatures.isNotEmpty)
+          'waterFeatures': waterFeatures.map((w) => w.toJson()).toList(),
+        if (elevationGrid != null && elevationGrid!.isValid)
+          'elevationGrid': elevationGrid!.toJson(),
         'cachedLandmarks': cachedLandmarks.map(
           (k, list) => MapEntry(k, list.map((p) => p.toJson()).toList()),
         ),
@@ -456,6 +548,10 @@ class JetLagGame {
       customHidingZoneRadiusMeters:
           ((json['customHidingZoneRadiusMeters'] as num?)?.toDouble() ?? 500.0)
               .clamp(50.0, 50000.0),
+      disabledQuestionKeys:
+          (json['disabledQuestionKeys'] as List<dynamic>? ?? const [])
+              .map((e) => e.toString())
+              .toSet(),
       role: PlayerRole.values.firstWhere(
         (r) => r.name == json['role'],
         orElse: () => PlayerRole.seeker,
@@ -513,6 +609,14 @@ class JetLagGame {
       districts: (json['districts'] as List<dynamic>? ?? const [])
           .map((e) => DistrictBoundary.fromJson(e as Map<String, dynamic>))
           .toList(),
+      waterFeatures: (json['waterFeatures'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(WaterFeature.fromJson)
+          .where((w) => w.polylines.isNotEmpty)
+          .toList(),
+      elevationGrid: ElevationGrid.fromJson(
+        json['elevationGrid'] as Map<String, dynamic>?,
+      ),
       cachedLandmarks: parsedLandmarks,
       lobby: json['lobby'] != null
           ? GameLobbyState.fromJson(json['lobby'] as Map<String, dynamic>)

@@ -9,7 +9,14 @@
 	<key>CFBundleDisplayName</key>
 	<string>Jet Lag: Hide &amp; Seek</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Used to show your position on the map and place Radar, Thermometer, and Measuring questions at your current location.</string>
+	<string>Used to show your position on the map, auto-answer questions, and keep live game tracking active while playing.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Used to keep your GPS location and live game question notifications updated even while your phone is locked in your pocket.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+		<string>fetch</string>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

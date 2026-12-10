@@ -3,7 +3,6 @@ import 'package:material_ui/material_ui.dart';
 import '../models/game_models.dart';
 import '../models/question_models.dart';
 import '../state/game_controller.dart';
-import 'game_transfer_dialogs.dart';
 
 /// User-facing visual settings tab.
 class SettingsTab extends StatelessWidget {
@@ -147,16 +146,6 @@ class SettingsTab extends StatelessWidget {
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                     const SizedBox(height: 10),
-                    OutlinedButton.icon(
-                      onPressed: () => showExportGameDialog(
-                        context,
-                        controller,
-                        defaultToSetupTemplate: true,
-                      ),
-                      icon: const Icon(Icons.ios_share),
-                      label: const Text('Export Game Setup / Backup (.json)'),
-                    ),
-                    const SizedBox(height: 8),
                     OutlinedButton.icon(
                       onPressed: () async {
                         final confirmed = await showDialog<bool>(
