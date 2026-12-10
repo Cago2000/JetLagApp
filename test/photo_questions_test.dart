@@ -1,0 +1,300 @@
+import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:jetlag_app/main.dart';
+import 'package:jetlag_app/models/geo_models.dart';
+import 'package:jetlag_app/models/lobby_models.dart';
+import 'package:jetlag_app/models/question_models.dart';
+import 'package:jetlag_app/services/local_notification_service.dart';
+import 'package:jetlag_app/services/location_service.dart';
+import 'package:jetlag_app/state/game_controller.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeLocationService extends LocationService {
+  @override
+  Future<LocationResult> getCurrentLocation() async =>
+      const LocationResult.success(GeoPoint(47.3769, 8.5417));
+}
+
+class _RecordingNotificationService extends LocalNotificationService {
+  final List<
+      ({
+        int id,
+        String title,
+        String body,
+        bool ongoing,
+        bool includeAnswerAction,
+        int? countdownToEpochMs,
+        String? payload,
+      })> sent = [];
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<void> showPush({
+    required int id,
+    required String title,
+    required String body,
+    bool ongoing = false,
+    bool? autoCancel,
+    bool onlyAlertOnce = false,
+    bool includeAnswerAction = false,
+    int? countdownToEpochMs,
+    String? payload,
+  }) async {
+    sent.add((
+      id: id,
+      title: title,
+      body: body,
+      ongoing: ongoing,
+      includeAnswerAction: includeAnswerAction,
+      countdownToEpochMs: countdownToEpochMs,
+      payload: payload,
+    ));
+  }
+
+  @override
+  Future<void> cancel(int id) async {}
+}
+
+Widget _mockMapBuilder(
+  BuildContext context, {
+  required MapController mapController,
+  required LatLng initialCenter,
+  required List<Polygon> polygons,
+  required List<Polyline> polylines,
+  required List<CircleMarker> circles,
+  required List<Marker> markers,
+  required void Function(LatLng position) onCameraCenterChanged,
+  required void Function(LatLng position) onTap,
+}) {
+  return Container(
+    key: const Key('mock_osm_map'),
+    color: Colors.grey.shade200,
+  );
+}
+
+void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  test('Photo catalog follows lifack.ch tiers, time limits, cost, and JSON roundtrip',
+      () async {
+    final controller = GameController(locationService: _FakeLocationService());
+    await controller.initialize();
+
+    await controller.setGameSize(GameSize.small);
+    expect(controller.activeGame.enabledPhotoCategories.length, 6);
+    expect(controller.activeGame.effectivePhotoTimeLimitMinutes, 10);
+
+    await controller.setGameSize(GameSize.medium);
+    expect(controller.activeGame.enabledPhotoCategories.length, 14);
+    expect(controller.activeGame.effectivePhotoTimeLimitMinutes, 10);
+
+    await controller.setGameSize(GameSize.large);
+    expect(controller.activeGame.enabledPhotoCategories.length, 18);
+    expect(controller.activeGame.effectivePhotoTimeLimitMinutes, 20);
+
+    expect(QuestionType.photo.cardDrawRule, 'Draw 1, Keep 1');
+
+    final q = await controller.addPhotoQuestion(
+      category: PhotoCategory.theSky,
+      notes: 'Include clouds if visible',
+    );
+    expect(q.timeLimitMinutes, 20);
+    expect(q.isWaitingForAnswer, isTrue);
+    expect(q.isAwaitingHiderGps, isFalse);
+
+    final decoded = TrackedQuestion.fromJson(q.toJson());
+    expect(decoded, isA<PhotoQuestion>());
+    final decodedPhoto = decoded as PhotoQuestion;
+    expect(decodedPhoto.category, PhotoCategory.theSky);
+    expect(decodedPhoto.timeLimitMinutes, 20);
+    expect(decodedPhoto.notes, 'Include clouds if visible');
+
+    // Duplicate cost scales 2x
+    expect(
+      controller.nextQuestionCostMultiplier(
+        TrackedQuestion.photoCostKey(PhotoCategory.theSky),
+      ),
+      2,
+    );
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Seeker sends Photo question, tracks it in Questions tab without map elimination, and gets time-ran-out push + popup',
+      (WidgetTester tester) async {
+    final notif = _RecordingNotificationService();
+    final controller = GameController(
+      locationService: _FakeLocationService(),
+      notificationService: notif,
+    );
+    await controller.initialize();
+    await controller.setGameSize(GameSize.small);
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      15000,
+    );
+    await controller.completeSetup();
+    final areaBefore = controller.analysis.remainingAreaSqKm;
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        mapBuilder: _mockMapBuilder,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open Photo sheet from bottom bar and send a Photo question
+    await tester.tap(find.text('Photo'));
+    await tester.pumpAndSettle();
+    expect(find.text('Photo Question'), findsOneWidget);
+    expect(find.textContaining('10 min'), findsWidgets);
+
+    await tester.tap(find.text('Send Photo Question'));
+    await tester.pumpAndSettle();
+
+    expect(controller.activeGame.questions.length, 1);
+    final photoQ = controller.activeGame.questions.single as PhotoQuestion;
+    expect(photoQ.category, PhotoCategory.aTree);
+    expect(photoQ.isWaitingForAnswer, isTrue);
+    // Remaining map area is completely unaffected
+    expect(controller.analysis.remainingAreaSqKm, closeTo(areaBefore, 0.01));
+    // Map banner shows Photo timer
+    expect(find.textContaining('Photo timer:'), findsOneWidget);
+
+    // Check Questions tab: shows Photo question with NO Switch and NO Send Answer button
+    await tester.tap(find.text('Questions'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Photo: A Tree'), findsOneWidget);
+    expect(find.textContaining('Send via chat'), findsOneWidget);
+    expect(find.byType(Switch), findsNothing);
+    expect(find.textContaining('Send Answer'), findsNothing);
+
+    // Simulate timer running out -> Seeker gets push notification AND in-app popup
+    await controller.revealPendingQuestionAnswersNow();
+    await tester.pumpAndSettle();
+
+    expect(
+      notif.sent.any(
+        (n) =>
+            n.title == 'Photo Time Ran Out' &&
+            n.body.contains('Photo: A Tree'),
+      ),
+      isTrue,
+    );
+    expect(find.text('Photo Time Ran Out'), findsOneWidget);
+    expect(find.textContaining('Time ran out (10 min limit)'), findsOneWidget);
+
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.text('Photo Time Ran Out'), findsNothing);
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Hider gets incoming Photo push + popup, can wait until timer expires, or mark answered early',
+      (WidgetTester tester) async {
+    final notif = _RecordingNotificationService();
+    final controller = GameController(
+      locationService: _FakeLocationService(),
+      notificationService: notif,
+    );
+    await controller.initialize();
+    await controller.setGameSize(GameSize.medium);
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      15000,
+    );
+    await controller.setRole(PlayerRole.hider);
+    await controller.completeSetup();
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        mapBuilder: _mockMapBuilder,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1) Hider receives incoming Photo question and waits until timer runs out
+    await controller.addPhotoQuestion(
+      category: PhotoCategory.theSky,
+      notes: 'No zoom',
+    );
+    await tester.pumpAndSettle();
+
+    final incomingPush = notif.sent.where((n) => n.title == 'New Photo Question');
+    expect(incomingPush.length, 1);
+    expect(incomingPush.first.includeAnswerAction, isTrue);
+    expect(incomingPush.first.countdownToEpochMs, isNotNull);
+
+    expect(find.text('Incoming Photo Question'), findsOneWidget);
+    expect(find.text('Photo: The Sky'), findsOneWidget);
+    expect(
+      find.text(PhotoCategory.theSky.specification),
+      findsOneWidget,
+    );
+    expect(find.text('Wait'), findsOneWidget);
+    expect(find.text('Mark Answered'), findsOneWidget);
+
+    // Tap Wait -> timer keeps running
+    await tester.tap(find.text('Wait'));
+    await tester.pumpAndSettle();
+    expect(find.text('Incoming Photo Question'), findsNothing);
+    expect(controller.isQuestionWaitActive, isTrue);
+
+    // Timer expires -> Hider gets BOTH push notification AND in-app popup
+    await controller.revealPendingQuestionAnswersNow();
+    await tester.pumpAndSettle();
+
+    expect(
+      (controller.activeGame.questions.last as PhotoQuestion).isAnswered,
+      isFalse,
+    );
+    expect(
+      notif.sent.any(
+        (n) =>
+            n.title == 'Photo Time Ran Out' &&
+            n.body.contains('Photo: The Sky'),
+      ),
+      isTrue,
+    );
+    expect(find.text('Photo Time Ran Out'), findsOneWidget);
+    expect(find.textContaining('Time ran out (10 min limit)'), findsOneWidget);
+
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+
+    // 2) Second Photo question: Hider marks it answered early from popup
+    await controller.addPhotoQuestion(
+      category: PhotoCategory.aTree,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Incoming Photo Question'), findsOneWidget);
+
+    await tester.tap(find.text('Mark Answered'));
+    await tester.pumpAndSettle();
+
+    final cleared = controller.activeGame.questions.last as PhotoQuestion;
+    expect(cleared.isAnswered, isTrue);
+    expect(cleared.isWaitingForAnswer, isFalse);
+    expect(cleared.answerLabel, 'Photo sent');
+    expect(controller.isQuestionWaitActive, isFalse);
+
+    // Verify Questions tab shows "Photo sent" for cleared early and "Time ran out" for expired
+    await tester.tap(find.text('Questions'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Photo sent'), findsOneWidget);
+    expect(find.textContaining('Time ran out'), findsOneWidget);
+
+    controller.dispose();
+  });
+}

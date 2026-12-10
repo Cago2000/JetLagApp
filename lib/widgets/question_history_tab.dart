@@ -43,6 +43,8 @@ class QuestionHistoryTab extends StatelessWidget {
                           children: [
                             Text(
                               '$activeCount / ${questions.length} Active Questions',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
                             const SizedBox(height: 2),
@@ -50,6 +52,8 @@ class QuestionHistoryTab extends StatelessWidget {
                               analysis.totalAreaSqKm > 0
                                   ? 'Remaining: ${analysis.remainingAreaSqKm.toStringAsFixed(1)} km² (${analysis.remainingPercent.toStringAsFixed(1)}%)'
                                   : 'Set a Game Area on the Map tab to compute areas',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ],
@@ -58,6 +62,12 @@ class QuestionHistoryTab extends StatelessWidget {
                       if (!isHider) ...[
                         IconButton(
                           tooltip: 'Undo last question',
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 36,
+                            height: 36,
+                          ),
+                          padding: EdgeInsets.zero,
                           onPressed: questions.isNotEmpty
                               ? controller.undoLastQuestion
                               : null,
@@ -65,6 +75,12 @@ class QuestionHistoryTab extends StatelessWidget {
                         ),
                         IconButton(
                           tooltip: 'Redo question',
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 36,
+                            height: 36,
+                          ),
+                          padding: EdgeInsets.zero,
                           onPressed: controller.canRedoQuestion
                               ? controller.redoLastQuestion
                               : null,
@@ -73,6 +89,12 @@ class QuestionHistoryTab extends StatelessWidget {
                         if (questions.isNotEmpty)
                           IconButton(
                             tooltip: 'Clear all questions',
+                            visualDensity: VisualDensity.compact,
+                            constraints: const BoxConstraints.tightFor(
+                              width: 36,
+                              height: 36,
+                            ),
+                            padding: EdgeInsets.zero,
                             onPressed: () => _confirmClearAll(context),
                             icon: const Icon(Icons.delete_sweep_outlined),
                           ),
@@ -162,6 +184,7 @@ class QuestionHistoryTab extends StatelessWidget {
                           costMultiplier,
                         );
                         final isPreviewOn = q.isWaitingForAnswer &&
+                            q is! PhotoQuestion &&
                             controller.isPendingQuestionPreviewEnabled(q.id);
                         return _QuestionCard(
                           number: index + 1,
@@ -172,7 +195,8 @@ class QuestionHistoryTab extends StatelessWidget {
                           hasHiderGps:
                               controller.effectiveHiderGroupLocation != null,
                           hidePendingAnswer: hidePendingAnswer,
-                          canHiderAnswerEarly: isHider && q.isWaitingForAnswer,
+                          canHiderAnswerEarly:
+                              isHider && q.isWaitingForAnswer,
                           liveHiderAnswerLabel: isHider
                               ? controller.livePendingAnswerLabel(q)
                               : null,
@@ -276,10 +300,12 @@ class _QuestionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isPhoto = question is PhotoQuestion;
     final isMissingGps =
-        question.isAwaitingHiderGps && liveHiderAnswerLabel == null;
+        !isPhoto && question.isAwaitingHiderGps && liveHiderAnswerLabel == null;
     final isHiddenWait =
-        (hidePendingAnswer && question.isWaitingForAnswer) || isMissingGps;
+        !isPhoto &&
+        ((hidePendingAnswer && question.isWaitingForAnswer) || isMissingGps);
     final (icon, color) = question.isHeldForMissingGps
         ? (Icons.gps_off, Colors.amber.shade800)
         : isHiddenWait
@@ -305,6 +331,12 @@ class _QuestionCard extends StatelessWidget {
                     Icons.hub,
                     t.isInRange ? Colors.teal : Colors.redAccent,
                   ),
+                PhotoQuestion p => (
+                    Icons.photo_camera,
+                    p.isAnswered
+                        ? Colors.teal
+                        : Colors.amber.shade800,
+                  ),
               };
 
     final timeStr =
@@ -313,15 +345,19 @@ class _QuestionCard extends StatelessWidget {
     final waitLabel =
         '${(waitSecs ~/ 60).toString().padLeft(2, '0')}:${(waitSecs % 60).toString().padLeft(2, '0')}';
     final hiderPreview = liveHiderAnswerLabel;
-    final subtitleText = question.isHeldForMissingGps
-        ? 'Held — waiting for Hider GPS  •  $costLabel  •  $timeStr'
-        : isMissingGps
-            ? 'Waiting ($waitLabel)  •  Awaiting Hider GPS  •  $costLabel'
-            : question.isWaitingForAnswer
-                ? (hidePendingAnswer
-                    ? 'Waiting ($waitLabel)  •  $costLabel  •  $timeStr'
-                    : '${hiderPreview ?? question.answerLabel}  •  Sends in $waitLabel  •  $costLabel${isPreviewingPending ? '  •  Previewing on map' : ''}')
-                : '${question.answerLabel}  •  $timeStr  •  $costLabel';
+    final subtitleText = isPhoto
+        ? (question.isWaitingForAnswer
+            ? 'Time left: $waitLabel  •  Send via chat  •  $costLabel  •  $timeStr'
+            : '${question.answerLabel}  •  $timeStr  •  $costLabel')
+        : question.isHeldForMissingGps
+            ? 'Held — waiting for Hider GPS  •  $costLabel  •  $timeStr'
+            : isMissingGps
+                ? 'Waiting ($waitLabel)  •  Awaiting Hider GPS  •  $costLabel'
+                : question.isWaitingForAnswer
+                    ? (hidePendingAnswer
+                        ? 'Waiting ($waitLabel)  •  $costLabel  •  $timeStr'
+                        : '${hiderPreview ?? question.answerLabel}  •  Sends in $waitLabel  •  $costLabel${isPreviewingPending ? '  •  Previewing on map' : ''}')
+                    : '${question.answerLabel}  •  $timeStr  •  $costLabel';
 
     final switchValue =
         question.isWaitingForAnswer ? isPreviewingPending : question.isActive;
@@ -332,60 +368,112 @@ class _QuestionCard extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 8),
       child: Opacity(
         opacity: (question.isWaitingForAnswer || question.isActive) ? 1.0 : 0.52,
-        child: ListTile(
-          leading: CircleAvatar(
-            backgroundColor: color.withValues(alpha: 0.16),
-            foregroundColor: color,
-            child: Icon(icon),
-          ),
-          title: Text('#$number • ${question.title}'),
-          subtitle: Column(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const SizedBox(height: 2),
-              Text(subtitleText),
-              if (question.notes.trim().isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text(
-                    question.notes.trim(),
-                    style: Theme.of(context).textTheme.bodySmall,
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 18,
+                    backgroundColor: color.withValues(alpha: 0.16),
+                    foregroundColor: color,
+                    child: Icon(icon, size: 20),
                   ),
-                ),
-              if (canHiderAnswerEarly) ...[
-                const SizedBox(height: 6),
-                FilledButton.tonalIcon(
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    minimumSize: const Size(0, 32),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '#$number • ${question.title}',
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
                   ),
-                  onPressed: onSendAutoAnswerEarly,
-                  icon: Icon(
-                    isMissingGps ? Icons.my_location : Icons.send,
-                    size: 15,
-                  ),
-                  label: Text(
-                    isMissingGps
-                        ? 'Enable GPS & Send Answer'
-                        : 'Send Answer (${hiderPreview ?? question.answerLabel})',
-                  ),
-                ),
-              ],
-            ],
-          ),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Switch(
-                value: switchValue,
-                onChanged: canToggleSwitch ? (_) => onToggle() : null,
+                  if (!isPhoto)
+                    Switch(
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      value: switchValue,
+                      onChanged: canToggleSwitch ? (_) => onToggle() : null,
+                    ),
+                  if (onDelete != null)
+                    IconButton(
+                      tooltip: 'Delete question',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 36,
+                        height: 36,
+                      ),
+                      padding: EdgeInsets.zero,
+                      onPressed: onDelete,
+                      icon: const Icon(Icons.delete_outline, size: 20),
+                    ),
+                ],
               ),
-              if (onDelete != null)
-                IconButton(
-                  tooltip: 'Delete question',
-                  onPressed: onDelete,
-                  icon: const Icon(Icons.delete_outline),
+              Padding(
+                padding: const EdgeInsets.only(left: 46, right: 4, top: 2),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      subtitleText,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSurfaceVariant,
+                          ),
+                    ),
+                    if (question is PhotoQuestion)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          (question as PhotoQuestion).category.specification,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                    if (question.notes.trim().isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          question.notes.trim(),
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                    if (canHiderAnswerEarly) ...[
+                      const SizedBox(height: 8),
+                      FilledButton.tonalIcon(
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                          minimumSize: const Size(0, 34),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: onSendAutoAnswerEarly,
+                        icon: Icon(
+                          isPhoto
+                              ? Icons.check_circle_outline
+                              : (isMissingGps ? Icons.my_location : Icons.send),
+                          size: 15,
+                        ),
+                        label: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            isPhoto
+                                ? 'Mark Photo Answered'
+                                : (isMissingGps
+                                    ? 'Enable GPS & Send Answer'
+                                    : 'Send Answer (${hiderPreview ?? question.answerLabel})'),
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
+              ),
             ],
           ),
         ),

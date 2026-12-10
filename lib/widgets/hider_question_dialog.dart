@@ -40,8 +40,10 @@ Future<void> showHiderQuestionPopup(
         final secs = current.answerWaitRemainingSeconds;
         final mins = (secs ~/ 60).toString().padLeft(2, '0');
         final rem = (secs % 60).toString().padLeft(2, '0');
+        final isPhoto = current is PhotoQuestion;
         final liveLabel = controller.livePendingAnswerLabel(current);
-        final isMissingGps = current.isAwaitingHiderGps && liveLabel == null;
+        final isMissingGps =
+            !isPhoto && current.isAwaitingHiderGps && liveLabel == null;
         final costMultiplier =
             controller.questionCostMultiplierById(current.id);
         final costLabel = controller.formatQuestionCost(
@@ -61,22 +63,31 @@ Future<void> showHiderQuestionPopup(
             : null;
 
         return AlertDialog(
-          title: const Row(
+          title: Row(
             children: [
-              Icon(Icons.quiz, color: Color(0xFF0F766E)),
-              SizedBox(width: 8),
+              Icon(
+                isPhoto ? Icons.photo_camera : Icons.quiz,
+                color: const Color(0xFF0F766E),
+              ),
+              const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Incoming Question',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                  isPhoto ? 'Incoming Photo Question' : 'Incoming Question',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
             ],
           ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
               Text(
                 current.title,
                 style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
@@ -92,6 +103,13 @@ Future<void> showHiderQuestionPopup(
                     ),
               ),
               const SizedBox(height: 6),
+              if (current is PhotoQuestion) ...[
+                Text(
+                  current.category.specification,
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 8),
+              ],
               if (current.notes.trim().isNotEmpty) ...[
                 Text(
                   current.notes.trim(),
@@ -109,19 +127,24 @@ Future<void> showHiderQuestionPopup(
                 const SizedBox(height: 8),
               ],
               Container(
+                width: double.infinity,
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
                   color: Colors.amber.shade100,
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
-                  current.isHeldForMissingGps
-                      ? 'Held — waiting for Hider GPS'
-                      : isMissingGps
-                          ? 'Awaiting Hider GPS  •  Sends in $mins:$rem'
-                          : current.isWaitingForAnswer
-                              ? 'Answer: ${liveLabel ?? current.answerLabel}  •  Sends in $mins:$rem'
-                              : 'Answer: ${current.answerLabel}',
+                  isPhoto
+                      ? (current.isWaitingForAnswer
+                          ? 'Time left: $mins:$rem  •  Send photo via chat'
+                          : 'Time ran out')
+                      : current.isHeldForMissingGps
+                          ? 'Held — waiting for Hider GPS'
+                          : isMissingGps
+                              ? 'Awaiting Hider GPS  •  Sends in $mins:$rem'
+                              : current.isWaitingForAnswer
+                                  ? 'Answer: ${liveLabel ?? current.answerLabel}  •  Sends in $mins:$rem'
+                                  : 'Answer: ${current.answerLabel}',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -131,43 +154,75 @@ Future<void> showHiderQuestionPopup(
               ),
               const SizedBox(height: 10),
               Text(
-                isMissingGps
-                    ? 'Enable GPS to evaluate & send this answer, or hold until GPS is available.'
-                    : 'Send the answer now or move during the 5:00 timer — it evaluates from your GPS when sent.',
+                isPhoto
+                    ? 'Send the photo via your chat messenger, then mark it answered early or let the timer run out.'
+                    : (isMissingGps
+                        ? 'Enable GPS to evaluate & send this answer, or hold until GPS is available.'
+                        : 'Send the answer now or move during the 5:00 timer — it evaluates from your GPS when sent.'),
                 style: Theme.of(ctx).textTheme.bodySmall,
               ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: closeOnce,
-              child: Text(current.isHeldForMissingGps ? 'Later' : 'Wait'),
-            ),
-            FilledButton.icon(
-              onPressed: () async {
-                final ok = await controller.answerQuestionEarly(current.id);
-                if (!ctx.mounted) return;
-                if (ok) {
-                  closeOnce();
-                } else {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                        'Hider GPS is still unavailable — enable GPS to send the answer.',
-                      ),
+          ),
+          actions: isPhoto
+              ? [
+                  TextButton(
+                    onPressed: closeOnce,
+                    child: const Text('Wait', maxLines: 1, softWrap: false),
+                  ),
+                  FilledButton.icon(
+                    onPressed: () async {
+                      final ok = await controller.answerQuestionEarly(
+                        current.id,
+                      );
+                      if (ok && ctx.mounted) {
+                        closeOnce();
+                      }
+                    },
+                    icon: const Icon(Icons.check_circle_outline, size: 16),
+                    label: const Text(
+                      'Mark Answered',
+                      maxLines: 1,
+                      softWrap: false,
                     ),
-                  );
-                }
-              },
-              icon: Icon(
-                isMissingGps ? Icons.my_location : Icons.send,
-                size: 16,
-              ),
-              label: Text(
-                isMissingGps ? 'Enable GPS & Send' : 'Send Answer',
-              ),
-            ),
-          ],
+                  ),
+                ]
+              : [
+                  TextButton(
+                    onPressed: closeOnce,
+                    child: Text(
+                      current.isHeldForMissingGps ? 'Later' : 'Wait',
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
+                  FilledButton.icon(
+                    onPressed: () async {
+                      final ok = await controller.answerQuestionEarly(current.id);
+                      if (!ctx.mounted) return;
+                      if (ok) {
+                        closeOnce();
+                      } else {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Hider GPS is still unavailable — enable GPS to send the answer.',
+                            ),
+                          ),
+                        );
+                      }
+                    },
+                    icon: Icon(
+                      isMissingGps ? Icons.my_location : Icons.send,
+                      size: 16,
+                    ),
+                    label: Text(
+                      isMissingGps ? 'Enable GPS & Send' : 'Send Answer',
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
+                ],
         );
         },
       );
@@ -188,25 +243,38 @@ Future<void> showAnsweredQuestionPopup(
     question.type,
     costMultiplier,
   );
+  final photo = question is PhotoQuestion ? question : null;
+  final isPhotoExpired = photo != null && !photo.isAnswered;
   return showDialog<void>(
     context: context,
     builder: (ctx) => AlertDialog(
       title: Row(
         children: [
           Icon(
-            isHider ? Icons.check_circle : Icons.mark_chat_read,
-            color: const Color(0xFF0F766E),
+            isPhotoExpired
+                ? Icons.timer_off
+                : (isHider || photo != null
+                    ? Icons.check_circle
+                    : Icons.mark_chat_read),
+            color: isPhotoExpired
+                ? Colors.amber.shade800
+                : const Color(0xFF0F766E),
           ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              isHider ? 'Question Answered' : 'Answer Arrived',
+              photo != null
+                  ? (photo.isAnswered ? 'Photo Answered' : 'Photo Time Ran Out')
+                  : (isHider ? 'Question Answered' : 'Answer Arrived'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
             ),
           ),
         ],
       ),
-      content: Column(
+      content: SingleChildScrollView(
+        child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -225,6 +293,13 @@ Future<void> showAnsweredQuestionPopup(
                 ),
           ),
           const SizedBox(height: 6),
+          if (photo != null) ...[
+            Text(
+              photo.category.specification,
+              style: Theme.of(ctx).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+          ],
           if (question.notes.trim().isNotEmpty) ...[
             Text(
               question.notes.trim(),
@@ -236,26 +311,41 @@ Future<void> showAnsweredQuestionPopup(
             width: double.infinity,
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: const Color(0xFF0F766E).withValues(alpha: 0.12),
+              color: isPhotoExpired
+                  ? Colors.amber.shade100
+                  : const Color(0xFF0F766E).withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(8),
             ),
             child: Text(
-              'Answer: ${question.answerLabel}',
-              style: const TextStyle(
+              photo != null
+                  ? (photo.isAnswered
+                      ? 'Photo sent (cleared early)'
+                      : 'Time ran out (${photo.timeLimitMinutes} min limit)')
+                  : 'Answer: ${question.answerLabel}',
+              style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w700,
-                color: Color(0xFF0F766E),
+                color: isPhotoExpired
+                    ? Colors.amber.shade900
+                    : const Color(0xFF0F766E),
               ),
             ),
           ),
           const SizedBox(height: 10),
           Text(
-            isHider
-                ? 'This answer has been sent to the Seekers.'
-                : 'The map has been updated with this answer.',
+            photo != null
+                ? (photo.isAnswered
+                    ? (isHider
+                        ? 'Marked as answered and synced to Seekers.'
+                        : 'The Hider marked this photo question as answered in chat.')
+                    : 'Time ran out before this photo question was marked answered.')
+                : (isHider
+                    ? 'This answer has been sent to the Seekers.'
+                    : 'The map has been updated with this answer.'),
             style: Theme.of(ctx).textTheme.bodySmall,
           ),
         ],
+      ),
       ),
       actions: [
         FilledButton(
@@ -282,12 +372,15 @@ Future<void> showCurseReceivedPopup(
           Expanded(
             child: Text(
               'Curse Played',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
             ),
           ),
         ],
       ),
-      content: Column(
+      content: SingleChildScrollView(
+        child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -313,6 +406,7 @@ Future<void> showCurseReceivedPopup(
             ),
           ],
         ],
+      ),
       ),
       actions: [
         FilledButton(

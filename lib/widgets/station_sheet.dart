@@ -78,7 +78,13 @@ Future<void> showStationDetailSheet(
               ),
               if (hasArea)
                 Chip(
-                  label: Text(isValid ? 'Valid' : 'Eliminated'),
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  label: Text(
+                    isValid ? 'Valid' : 'Eliminated',
+                    maxLines: 1,
+                    softWrap: false,
+                  ),
                   backgroundColor: isValid
                       ? Colors.teal.withValues(alpha: 0.14)
                       : Colors.red.withValues(alpha: 0.14),
@@ -105,11 +111,15 @@ Future<void> showStationDetailSheet(
                     children: [
                       const Icon(Icons.adjust, size: 18, color: Colors.blue),
                       const SizedBox(width: 8),
-                      Text(
-                        'Current Hiding Zone ($radiusLabel)',
-                        style: Theme.of(ctx).textTheme.labelLarge?.copyWith(
-                              color: Colors.blue.shade800,
-                            ),
+                      Expanded(
+                        child: Text(
+                          'Current Hiding Zone ($radiusLabel)',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(ctx).textTheme.labelLarge?.copyWith(
+                                color: Colors.blue.shade800,
+                              ),
+                        ),
                       ),
                     ],
                   ),
@@ -122,7 +132,14 @@ Future<void> showStationDetailSheet(
                     if (ctx.mounted) Navigator.of(ctx).pop();
                   },
                   icon: const Icon(Icons.clear),
-                  label: Text('Remove Hiding Zone ($radiusLabel)'),
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      'Remove Hiding Zone ($radiusLabel)',
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
                 )
               else
                 FilledButton.icon(
@@ -131,7 +148,14 @@ Future<void> showStationDetailSheet(
                     if (ctx.mounted) Navigator.of(ctx).pop();
                   },
                   icon: const Icon(Icons.adjust),
-                  label: Text('Choose as Hiding Zone ($radiusLabel)'),
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      'Choose as Hiding Zone ($radiusLabel)',
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
                 ),
               const SizedBox(height: 8),
             ],
@@ -269,13 +293,22 @@ class _StationsSheetState extends State<_StationsSheet> {
                       ),
                       const SizedBox(height: 6),
                       SegmentedButton<StationSourceMode>(
+                        showSelectedIcon: false,
+                        style: SegmentedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          visualDensity: VisualDensity.compact,
+                        ),
                         segments: [
                           for (final m in StationSourceMode.values)
                             ButtonSegment(
                               value: m,
-                              label: Text(
-                                m.label,
-                                overflow: TextOverflow.ellipsis,
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  m.label,
+                                  maxLines: 1,
+                                  softWrap: false,
+                                ),
                               ),
                             ),
                         ],
@@ -367,10 +400,17 @@ class _StationsSheetState extends State<_StationsSheet> {
                                       ),
                                     )
                                   : const Icon(Icons.cloud_download),
-                              label: Text(
-                                game.apiStations.isEmpty
-                                    ? 'Fetch Train Stations in Region'
-                                    : 'Refresh API (${game.apiStations.length})',
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  widget.controller.isFetchingStations
+                                      ? 'Loading Train Stations...'
+                                      : (game.apiStations.isEmpty
+                                          ? 'Fetch Train Stations in Region'
+                                          : 'Refresh API (${game.apiStations.length})'),
+                                  maxLines: 1,
+                                  softWrap: false,
+                                ),
                               ),
                             ),
                           ),
@@ -866,6 +906,8 @@ class _StationListTile extends StatelessWidget {
         ),
         title: Text(
           station.name,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
           style: TextStyle(
             fontWeight: FontWeight.w600,
             decoration:
@@ -879,6 +921,8 @@ class _StationListTile extends StatelessWidget {
           '${station.location.latitude.toStringAsFixed(4)}, ${station.location.longitude.toStringAsFixed(4)}'
           '${distText != null ? ' • $distText' : ''}'
           '${isCustom ? ' • Custom' : ''}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
         ),
         trailing: onDelete != null
             ? IconButton(

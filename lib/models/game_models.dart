@@ -273,6 +273,14 @@ class JetLagGame {
           if (isQuestionKeyEnabled(TrackedQuestion.tentacleCostKey(c))) c,
       ];
 
+  List<PhotoCategory> get enabledPhotoCategories => [
+        for (final c in PhotoCategory.values)
+          if (isQuestionKeyEnabled(TrackedQuestion.photoCostKey(c))) c,
+      ];
+
+  /// Photo response time limit per lifack.ch rules: 10 min (Small/Medium/Custom), 20 min (Large).
+  int get effectivePhotoTimeLimitMinutes => size == GameSize.large ? 20 : 10;
+
   bool hasAnyEnabledQuestion(QuestionType type) =>
       QuestionCatalog.itemsForType(type)
           .any((item) => isQuestionKeyEnabled(item.key));

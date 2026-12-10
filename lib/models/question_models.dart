@@ -195,7 +195,8 @@ enum QuestionType {
   thermometer('Thermometer', baseDrawCount: 2, baseKeepCount: 1),
   measuring('Measuring', baseDrawCount: 3, baseKeepCount: 1),
   matching('Matching', baseDrawCount: 3, baseKeepCount: 1),
-  tentacles('Tentacles', baseDrawCount: 4, baseKeepCount: 2);
+  tentacles('Tentacles', baseDrawCount: 4, baseKeepCount: 2),
+  photo('Photo', baseDrawCount: 1, baseKeepCount: 1);
 
   const QuestionType(
     this.label, {
@@ -213,6 +214,134 @@ enum QuestionType {
     final m = multiplier < 1 ? 1 : multiplier;
     return 'Draw ${baseDrawCount * m}, Keep ${baseKeepCount * m}';
   }
+}
+
+/// Photo question categories from the Jet Lag: Hide + Seek Investigation Book (lifack.ch).
+///
+/// Small games include 6 core photo prompts (10 min limit). Medium adds 8 zone
+/// prompts (10 min limit). Large adds 4 regional prompts (20 min limit).
+enum PhotoCategory {
+  // Small / All Games
+  aTree(
+    label: 'A Tree',
+    specification: 'Must include the entire tree.',
+    minGameSize: GameSize.small,
+  ),
+  theSky(
+    label: 'The Sky',
+    specification:
+        'Place phone flat on the ground and shoot straight up. Default lens, no zoom.',
+    minGameSize: GameSize.small,
+  ),
+  you(
+    label: 'You',
+    specification:
+        'Selfie mode. Phone perpendicular to ground, arm fully extended. Default lens, no zoom.',
+    minGameSize: GameSize.small,
+  ),
+  widestStreet(
+    label: 'Widest Street',
+    specification:
+        'Must include both sides of the street; background is not required.',
+    minGameSize: GameSize.small,
+  ),
+  tallestStructureInSightline(
+    label: 'Tallest Structure in Sightline',
+    specification:
+        'Tallest structure from your current perspective. Must include top and both sides, with top in the top ⅓ of the frame.',
+    minGameSize: GameSize.small,
+  ),
+  anyBuildingFromStation(
+    label: 'Any Building from Station',
+    specification:
+        'Stand directly outside a station entrance. Must include roof and both sides, with top in the top ⅓ of the frame.',
+    minGameSize: GameSize.small,
+  ),
+
+  // Medium & Large
+  tallestBuildingFromStation(
+    label: 'Tallest Building from Station',
+    specification:
+        'Tallest building visible from your station. Must include top and both sides, with top in the top ⅓ of the frame.',
+    minGameSize: GameSize.medium,
+  ),
+  traceNearestStreet(
+    label: 'Trace Nearest Street / Path',
+    specification:
+        'Must be visible on a mapping app; trace the street or path from intersection to intersection.',
+    minGameSize: GameSize.medium,
+  ),
+  twoBuildings(
+    label: 'Two Buildings',
+    specification: 'Include two buildings from the bottom up to four stories.',
+    minGameSize: GameSize.medium,
+  ),
+  restaurantInterior(
+    label: 'Restaurant Interior',
+    specification:
+        'No zoom; must be taken through a window from outside the restaurant.',
+    minGameSize: GameSize.medium,
+  ),
+  trainPlatform(
+    label: 'Train Platform',
+    specification:
+        'Must include a 5\' × 5\' section with at least 3 distinct verifiable elements.',
+    minGameSize: GameSize.medium,
+  ),
+  park(
+    label: 'Park',
+    specification:
+        'No zoom, phone perpendicular to ground, standing 5 feet from any obstruction.',
+    minGameSize: GameSize.medium,
+  ),
+  groceryStoreAisle(
+    label: 'Grocery Store Aisle',
+    specification:
+        'Stand at the end of the aisle and shoot directly down the row with no zoom.',
+    minGameSize: GameSize.medium,
+  ),
+  placeOfWorship(
+    label: 'Place of Worship',
+    specification:
+        'Must include a 5\' × 5\' section with at least 3 distinct verifiable elements.',
+    minGameSize: GameSize.medium,
+  ),
+
+  // Large Only
+  halfMileStreetsTraced(
+    label: '½ Mile of Streets Traced',
+    specification:
+        'Continuous path on a mapping app with at least 5 turns, no doubling back, north-south oriented.',
+    minGameSize: GameSize.large,
+  ),
+  tallestMountainFromStation(
+    label: 'Tallest Mountain from Station',
+    specification:
+        'Tallest mountain in your sightline from the station. Max 3× zoom, top in the top ⅓ of the frame.',
+    minGameSize: GameSize.large,
+  ),
+  biggestBodyOfWater(
+    label: 'Biggest Body of Water',
+    specification:
+        'Biggest body of water in your zone. Max 3× zoom; must include both sides or the horizon.',
+    minGameSize: GameSize.large,
+  ),
+  fiveBuildings(
+    label: 'Five Buildings',
+    specification:
+        'Include five buildings from the bottom up to four stories.',
+    minGameSize: GameSize.large,
+  );
+
+  const PhotoCategory({
+    required this.label,
+    required this.specification,
+    required this.minGameSize,
+  });
+
+  final String label;
+  final String specification;
+  final GameSize minGameSize;
 }
 
 /// Metadata for a single configurable question in [QuestionCatalog].
@@ -470,6 +599,21 @@ class QuestionCatalog {
         distanceMeters: t.radiusMeters,
         measuringCategory: t.landmarkCategory,
       ),
+
+    // Photos (Small: 6 | Medium: +8 | Large: +4 per lifack.ch)
+    for (final p in PhotoCategory.values)
+      QuestionCatalogItem(
+        key: TrackedQuestion.photoCostKey(p),
+        type: QuestionType.photo,
+        label: p.label,
+        groupLabel: switch (p.minGameSize) {
+          GameSize.small => 'All Games',
+          GameSize.medium => 'Medium & Large',
+          GameSize.large => 'Large Only',
+          GameSize.custom => 'Custom',
+        },
+        minGameSize: p.minGameSize,
+      ),
   ]);
 
   static final Map<String, QuestionCatalogItem> _byKey = {
@@ -570,6 +714,9 @@ sealed class TrackedQuestion {
   static String tentacleCostKey(TentacleCategory category) =>
       'tentacles:${category.name}';
 
+  static String photoCostKey(PhotoCategory category) =>
+      'photo:${category.name}';
+
   bool get isWaitingForAnswer =>
       isAwaitingHiderGps ||
       (answerAvailableAtEpochMs != null &&
@@ -607,6 +754,7 @@ sealed class TrackedQuestion {
       'measuring' => MeasuringQuestion.fromJson(json),
       'matching' => MatchingQuestion.fromJson(json),
       'tentacles' => TentacleQuestion.fromJson(json),
+      'photo' => PhotoQuestion.fromJson(json),
       _ => throw ArgumentError('Unknown question type: $kind'),
     };
   }
@@ -1445,6 +1593,117 @@ class TentacleQuestion extends TrackedQuestion {
         answerAvailableAtEpochMs:
             (json['answerAvailableAtEpochMs'] as num?)?.toInt(),
         isAwaitingHiderGps: json['isAwaitingHiderGps'] as bool? ?? false,
+        questionKey: json['questionKey'] as String?,
+      );
+}
+
+/// Photo question: "Send me a photo of [category.label]."
+///
+/// Tracked in-app for timer countdowns, notifications, and question history,
+/// while the actual photo is exchanged externally via chat messenger (never
+/// answered automatically or used for map elimination).
+class PhotoQuestion extends TrackedQuestion {
+  const PhotoQuestion({
+    required super.id,
+    required super.createdAt,
+    required super.isActive,
+    required this.category,
+    this.timeLimitMinutes = 10,
+    this.isAnswered = false,
+    super.notes,
+    super.answerAvailableAtEpochMs,
+    super.isAwaitingHiderGps = false,
+    super.questionKey,
+  });
+
+  final PhotoCategory category;
+  final int timeLimitMinutes;
+
+  /// `true` when the Hider marked the photo as answered early; `false` when
+  /// still waiting or when the photo timer ran out without being cleared.
+  final bool isAnswered;
+
+  @override
+  QuestionType get type => QuestionType.photo;
+
+  @override
+  String get title => 'Photo: ${category.label}';
+
+  @override
+  String get answerLabel => isWaitingForAnswer
+      ? 'Waiting for photo in chat'
+      : (isAnswered ? positiveAnswerLabel : negativeAnswerLabel);
+
+  @override
+  String get positiveAnswerLabel => 'Photo sent';
+
+  @override
+  String get negativeAnswerLabel => 'Time ran out';
+
+  @override
+  bool get currentOutcome => isAnswered;
+
+  @override
+  String get summary => '${category.label} ($timeLimitMinutes min)';
+
+  @override
+  String get costKey => (questionKey != null && questionKey!.isNotEmpty)
+      ? questionKey!
+      : TrackedQuestion.photoCostKey(category);
+
+  @override
+  PhotoQuestion copyWith({
+    bool? isActive,
+    String? notes,
+    bool? positiveOutcome,
+    int? answerAvailableAtEpochMs,
+    bool clearAnswerWait = false,
+    bool? isAwaitingHiderGps,
+  }) =>
+      PhotoQuestion(
+        id: id,
+        createdAt: createdAt,
+        isActive: isActive ?? this.isActive,
+        category: category,
+        timeLimitMinutes: timeLimitMinutes,
+        isAnswered: positiveOutcome ?? isAnswered,
+        notes: notes ?? this.notes,
+        answerAvailableAtEpochMs: clearAnswerWait
+            ? null
+            : (answerAvailableAtEpochMs ?? this.answerAvailableAtEpochMs),
+        isAwaitingHiderGps: false,
+        questionKey: questionKey,
+      );
+
+  @override
+  Map<String, dynamic> toJson() => {
+        'type': 'photo',
+        'id': id,
+        'createdAt': createdAt.toIso8601String(),
+        'isActive': isActive,
+        'category': category.name,
+        'timeLimitMinutes': timeLimitMinutes,
+        'isAnswered': isAnswered,
+        'notes': notes,
+        'answerAvailableAtEpochMs': answerAvailableAtEpochMs,
+        'isAwaitingHiderGps': false,
+        if (questionKey != null) 'questionKey': questionKey,
+      };
+
+  factory PhotoQuestion.fromJson(Map<String, dynamic> json) => PhotoQuestion(
+        id: json['id'] as String,
+        createdAt: DateTime.parse(json['createdAt'] as String),
+        isActive: json['isActive'] as bool? ?? true,
+        category: PhotoCategory.values.firstWhere(
+          (c) => c.name == json['category'],
+          orElse: () => PhotoCategory.aTree,
+        ),
+        timeLimitMinutes: (json['timeLimitMinutes'] as num?)?.toInt() ?? 10,
+        isAnswered: json['isAnswered'] as bool? ?? false,
+        notes: json['notes'] as String? ?? '',
+        answerAvailableAtEpochMs:
+            (json['answerAvailableAtEpochMs'] as num?)?.toInt(),
+        isAwaitingHiderGps: false,
         questionKey: json['questionKey'] as String?,
       );
 }

@@ -142,10 +142,13 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
                 Text(
                   isPicker ? 'Select Hiding Zone' : 'Waiting for Hiding Zone',
                   style: const TextStyle(fontSize: 18),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
                 Text(
                   'Round ${game.roundNumber} • ${game.name}',
                   style: Theme.of(context).textTheme.bodySmall,
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
               ],
@@ -330,152 +333,187 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
         ),
     ];
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-      children: [
-        Card(
-          color: Colors.green.withValues(alpha: 0.08),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              children: [
-                Icon(Icons.shield_outlined, color: Colors.green.shade700),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'You are the 1st Hider in the team list. Pick one of the train stations for this round\'s $radiusLabel Hiding Zone — teams are now locked.',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
+    final infoCard = Card(
+      margin: EdgeInsets.zero,
+      color: Colors.green.withValues(alpha: 0.08),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          children: [
+            Icon(Icons.shield_outlined, color: Colors.green.shade700),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'You are the 1st Hider in the team list. Pick one of the train stations for this round\'s $radiusLabel Hiding Zone — teams are now locked.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final mapPreview = ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: widget.mapBuilder != null
+          ? widget.mapBuilder!(
+              context,
+              mapController: _mapController,
+              initialCenter: LatLng(
+                center.latitude,
+                center.longitude,
+              ),
+              polygons: polygons,
+              polylines: const [],
+              circles: circles,
+              markers: markers,
+              onCameraCenterChanged: (_) {},
+              onTap: (_) {},
+            )
+          : FlutterMap(
+              mapController: _mapController,
+              options: MapOptions(
+                initialCenter: LatLng(
+                  center.latitude,
+                  center.longitude,
                 ),
+                initialZoom: 12.0,
+                onMapReady: () {
+                  _mapReady = true;
+                  _fitRegionIfReady();
+                },
+              ),
+              children: [
+                TileLayer(
+                  urlTemplate:
+                      'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                  userAgentPackageName: 'com.example.jetlag_app',
+                ),
+                PolygonLayer(polygons: polygons),
+                CircleLayer(circles: circles),
+                MarkerLayer(markers: markers),
               ],
             ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(12),
-          child: SizedBox(
-            height: 240,
-            child: widget.mapBuilder != null
-                ? widget.mapBuilder!(
-                    context,
-                    mapController: _mapController,
-                    initialCenter: LatLng(
-                      center.latitude,
-                      center.longitude,
-                    ),
-                    polygons: polygons,
-                    polylines: const [],
-                    circles: circles,
-                    markers: markers,
-                    onCameraCenterChanged: (_) {},
-                    onTap: (_) {},
-                  )
-                : FlutterMap(
-                    mapController: _mapController,
-                    options: MapOptions(
-                      initialCenter: LatLng(
-                        center.latitude,
-                        center.longitude,
-                      ),
-                      initialZoom: 12.0,
-                      onMapReady: () {
-                        _mapReady = true;
-                        _fitRegionIfReady();
-                      },
-                    ),
-                    children: [
-                      TileLayer(
-                        urlTemplate:
-                            'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                        userAgentPackageName: 'com.example.jetlag_app',
-                      ),
-                      PolygonLayer(polygons: polygons),
-                      CircleLayer(circles: circles),
-                      MarkerLayer(markers: markers),
-                    ],
+    );
+
+    final stationCard = Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Choose Hiding Station',
+              style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
                   ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'Choose Hiding Station',
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
+            ),
+            const SizedBox(height: 10),
+            if (stations.isNotEmpty) ...[
+              DropdownButtonFormField<String>(
+                key: ValueKey(
+                  'zone_station_${stations.length}_${selectedStation?.id}',
                 ),
-                const SizedBox(height: 10),
-                if (stations.isNotEmpty) ...[
-                  DropdownButtonFormField<String>(
-                    key: ValueKey(
-                      'zone_station_${stations.length}_${selectedStation?.id}',
+                isExpanded: true,
+                initialValue: selectedStation?.id,
+                decoration: const InputDecoration(
+                  labelText: 'Pick a train station',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                items: [
+                  for (final s in stations)
+                    DropdownMenuItem(
+                      value: s.id,
+                      child: Text(
+                        s.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                    initialValue: selectedStation?.id,
-                    decoration: const InputDecoration(
-                      labelText: 'Pick a train station',
-                      border: OutlineInputBorder(),
-                      isDense: true,
+                ],
+                onChanged: (id) {
+                  if (id == null) return;
+                  final chosen =
+                      stations.where((s) => s.id == id).firstOrNull;
+                  if (chosen != null) _selectStation(chosen);
+                },
+              ),
+              if (selectedStation != null) ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Selected: ${selectedStation.name} ($radiusLabel zone)',
+                        style: Theme.of(context)
+                            .textTheme
+                            .bodySmall
+                            ?.copyWith(
+                              color: Colors.blue.shade700,
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
                     ),
-                    items: [
-                      for (final s in stations)
-                        DropdownMenuItem(
-                          value: s.id,
-                          child: Text(
-                            s.name,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                    ],
-                    onChanged: (id) {
-                      if (id == null) return;
-                      final chosen =
-                          stations.where((s) => s.id == id).firstOrNull;
-                      if (chosen != null) _selectStation(chosen);
-                    },
-                  ),
-                  if (selectedStation != null) ...[
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Selected: ${selectedStation.name} ($radiusLabel zone)',
-                            style: Theme.of(context)
-                                .textTheme
-                                .bodySmall
-                                ?.copyWith(
-                                  color: Colors.blue.shade700,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: () => setState(() {
-                            _selectedStationId = null;
-                          }),
-                          child: const Text('Clear'),
-                        ),
-                      ],
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        minimumSize: const Size(0, 32),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () => setState(() {
+                        _selectedStationId = null;
+                      }),
+                      child: const Text('Clear', maxLines: 1, softWrap: false),
                     ),
                   ],
-                ] else
-                  Text(
-                    'No train stations were loaded in Game Setup. Start a new game and load train stations in Step 3 to pick a legal hiding zone.',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
-                  ),
+                ),
               ],
-            ),
-          ),
+            ] else
+              Text(
+                'No train stations were loaded in Game Setup. Start a new game and load train stations in Step 3 to pick a legal hiding zone.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+              ),
+          ],
         ),
-      ],
+      ),
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final availableHeight = constraints.maxHeight;
+        final expandMapToFill = availableHeight >= 420;
+        return SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          child: expandMapToFill
+              ? SizedBox(
+                  height: availableHeight - 24,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      infoCard,
+                      const SizedBox(height: 12),
+                      Expanded(child: mapPreview),
+                      const SizedBox(height: 12),
+                      stationCard,
+                    ],
+                  ),
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    infoCard,
+                    const SizedBox(height: 12),
+                    SizedBox(height: 220, child: mapPreview),
+                    const SizedBox(height: 12),
+                    stationCard,
+                  ],
+                ),
+        );
+      },
     );
   }
 
