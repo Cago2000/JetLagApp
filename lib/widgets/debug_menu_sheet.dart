@@ -1,6 +1,5 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../models/game_models.dart';
 import '../models/geo_models.dart';
 import '../models/lobby_models.dart';
 import '../state/game_controller.dart';
@@ -136,6 +135,17 @@ Future<void> showDebugMenuSheet(
                   value: controller.debugDisableQuestionWait,
                   onChanged: controller.setDebugDisableQuestionWait,
                 ),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Skip Hiding Timer'),
+                  subtitle: Text(
+                    controller.debugSkipHidingTimer
+                        ? 'Skipped: Start Game goes straight to Hiding Zone selection'
+                        : 'Starts the full hiding period countdown after Start Game',
+                  ),
+                  value: controller.debugSkipHidingTimer,
+                  onChanged: controller.setDebugSkipHidingTimer,
+                ),
                 const Divider(height: 24),
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
@@ -174,7 +184,8 @@ Future<void> showDebugMenuSheet(
                   isMyRole: role == PlayerRole.seeker,
                   showUseMock: true,
                   showPickOnMap: true,
-                  onSelectRole: () => controller.setRole(PlayerRole.seeker),
+                  onSelectRole: () =>
+                      controller.setRole(PlayerRole.seeker, forceDebug: true),
                   onUseMyGps: () =>
                       setDebugTeamFromRealGps(ctx, PlayerRole.seeker),
                   onUseMockGps: () =>
@@ -191,7 +202,8 @@ Future<void> showDebugMenuSheet(
                   isMyRole: role == PlayerRole.hider,
                   showUseMock: true,
                   showPickOnMap: true,
-                  onSelectRole: () => controller.setRole(PlayerRole.hider),
+                  onSelectRole: () =>
+                      controller.setRole(PlayerRole.hider, forceDebug: true),
                   onUseMyGps: () =>
                       setDebugTeamFromRealGps(ctx, PlayerRole.hider),
                   onUseMockGps: () =>

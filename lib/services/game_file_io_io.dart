@@ -8,11 +8,13 @@ class ExportedFileInfo {
     required this.path,
     required this.name,
     required this.modifiedAt,
+    this.sizeBytes = 0,
   });
 
   final String path;
   final String name;
   final DateTime modifiedAt;
+  final int sizeBytes;
 }
 
 Future<Directory> _resolveExportDirectory() async {
@@ -88,6 +90,7 @@ Future<List<ExportedFileInfo>> listJsonFilesInExportDirs() async {
             path: entity.path,
             name: name,
             modifiedAt: stat.modified,
+            sizeBytes: stat.size,
           ),
         );
       }

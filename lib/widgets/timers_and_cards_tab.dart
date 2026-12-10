@@ -36,6 +36,11 @@ class TimersAndCardsTab extends StatelessWidget {
                         Text(
                           'Only Hiders can play curses.',
                           style: Theme.of(context).textTheme.bodySmall,
+                        )
+                      else if (activeCurses.isNotEmpty)
+                        Text(
+                          'Only Seekers can clear active curses.',
+                          style: Theme.of(context).textTheme.bodySmall,
                         ),
                     ],
                   ),
@@ -72,11 +77,16 @@ class TimersAndCardsTab extends StatelessWidget {
                     ),
                     title: Text(curse.name),
                     subtitle: Text(curse.description),
-                    trailing: FilledButton.tonalIcon(
-                      onPressed: () => controller.clearCurse(curse.id),
-                      icon: const Icon(Icons.check_circle_outline, size: 18),
-                      label: const Text('Clear'),
-                    ),
+                    trailing: isHider
+                        ? null
+                        : FilledButton.tonalIcon(
+                            onPressed: () => controller.clearCurse(curse.id),
+                            icon: const Icon(
+                              Icons.check_circle_outline,
+                              size: 18,
+                            ),
+                            label: const Text('Clear'),
+                          ),
                   ),
                 ),
           ],

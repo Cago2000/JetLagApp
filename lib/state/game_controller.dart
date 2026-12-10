@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
@@ -106,8 +107,14 @@ class GameController extends ChangeNotifier {
   GeoPoint? _lastPublishedLocation;
   DateTime? _lastPublishedAt;
   int _lastSyncedQuestionsUpdatedAtMs = 0;
-  String? _lastAppliedQuestionsBatchId;
+  final Set<String> _appliedQuestionsBatchIds = <String>{};
   bool _hasPendingQuestionsPublish = false;
+  int _lastAppliedControlTs = 0;
+  final Set<String> _appliedControlEventIds = <String>{};
+  LobbyControlEvent? _pendingControlEvent;
+  bool _hasPendingSetupPublish = false;
+  bool _hasPendingPresencePublish = false;
+  String? _lastPublishedPresenceSignature;
 
   // Interactive map placement / draft state
   MapPlacementTool _activeTool = MapPlacementTool.none;
@@ -126,8 +133,11 @@ class GameController extends ChangeNotifier {
   bool _showQuestionIcons = true;
   bool _showQuestionLines = true;
   bool _debugDisableQuestionWait = false;
+  bool _debugSkipHidingTimer = false;
   bool _isRevealingPendingQuestions = false;
+  bool _isFinishingHidingTimer = false;
   final List<TrackedQuestion> _redoQuestions = <TrackedQuestion>[];
+  final Set<String> _hiderPreviewPendingQuestionIds = <String>{};
   final List<HiderCard> _pendingClearedCurseAlerts = <HiderCard>[];
   final Set<String> _acknowledgedClearedCurseIds = <String>{};
   final List<TrackedQuestion> _pendingSeekerAnswerAlerts = <TrackedQuestion>[];
@@ -140,6 +150,9 @@ class GameController extends ChangeNotifier {
   bool get isInitialized => _isInitialized;
   List<JetLagGame> get games => List.unmodifiable(_games);
   JetLagGame get activeGame => _activeGame;
+  bool get isSetupLocked => _activeGame.isSetupComplete;
+  GamePhase get phase => _activeGame.phase;
+  int get roundNumber => _activeGame.roundNumber;
   RegionAnalysis get analysis => _analysis;
 
   bool get isLocating => _isLocating;
@@ -167,6 +180,8 @@ class GameController extends ChangeNotifier {
   bool get showQuestionIcons => _showQuestionIcons;
   bool get showQuestionLines => _showQuestionLines;
   bool get debugDisableQuestionWait => _debugDisableQuestionWait;
+  bool get debugSkipHidingTimer => _debugSkipHidingTimer;
+  bool get isDebugModeEnabled => _activeGame.lobby.debugModeEnabled;
   bool get canRedoQuestion => _redoQuestions.isNotEmpty;
   List<HiderCard> get pendingClearedCurseAlerts =>
       List.unmodifiable(_pendingClearedCurseAlerts);
@@ -179,6 +194,9 @@ class GameController extends ChangeNotifier {
 
   bool get hasPendingQuestionAnswer =>
       _activeGame.questions.any((q) => q.isWaitingForAnswer);
+
+  bool get hasQuestionHeldForGps =>
+      _activeGame.questions.any((q) => q.isHeldForMissingGps);
 
   int get questionWaitRemainingSeconds {
     if (_debugDisableQuestionWait) return 0;
@@ -260,15 +278,78 @@ class GameController extends ChangeNotifier {
     return fallback.trim().isNotEmpty ? fallback.trim() : category.label;
   }
 
+  bool isPendingQuestionPreviewEnabled(String questionId) =>
+      _activeGame.role == PlayerRole.hider &&
+      _hiderPreviewPendingQuestionIds.contains(questionId);
+
+  /// 1-based repeat cost multiplier for the existing question at [index]
+  /// (1st ask = 1x, 2nd ask of same question = 2x, 3rd ask = 3x, etc.).
+  int questionCostMultiplierAt(int index) {
+    final questions = _activeGame.questions;
+    if (index < 0 || index >= questions.length) return 1;
+    final key = questions[index].costKey;
+    var count = 0;
+    for (var i = 0; i <= index; i++) {
+      if (questions[i].costKey == key) count++;
+    }
+    return count < 1 ? 1 : count;
+  }
+
+  /// 1-based repeat cost multiplier for an existing question with [questionId].
+  int questionCostMultiplierById(String questionId) {
+    final idx = _activeGame.questions.indexWhere((q) => q.id == questionId);
+    if (idx < 0) return 1;
+    return questionCostMultiplierAt(idx);
+  }
+
+  /// 1-based repeat cost multiplier if a new question with [costKey] is asked now.
+  int nextQuestionCostMultiplier(String costKey) {
+    final existingCount =
+        _activeGame.questions.where((q) => q.costKey == costKey).length;
+    return existingCount + 1;
+  }
+
+  String formatQuestionCost(QuestionType type, int multiplier) {
+    final m = multiplier < 1 ? 1 : multiplier;
+    final rule = type.cardDrawRuleForMultiplier(m);
+    return m > 1 ? '$rule (${m}x)' : rule;
+  }
+
+  /// Questions projected onto the map and geometry engine. For Hiders, any
+  /// pending question toggled ON for preview is evaluated live against the
+  /// Hider's current GPS position so they can see the difference immediately.
+  List<TrackedQuestion> get effectiveQuestionsForMap {
+    final isHider = _activeGame.role == PlayerRole.hider;
+    final hiderPos = isHider ? effectiveHiderGroupLocation : null;
+    if (!isHider ||
+        _hiderPreviewPendingQuestionIds.isEmpty ||
+        hiderPos == null) {
+      return _activeGame.questions;
+    }
+    return _activeGame.questions.map((q) {
+      if (q.isWaitingForAnswer &&
+          _hiderPreviewPendingQuestionIds.contains(q.id)) {
+        return _evaluateQuestionAgainstHiderPos(
+          q,
+          hiderPos,
+          clearAnswerWait: true,
+        ).copyWith(isActive: true);
+      }
+      return q;
+    }).toList();
+  }
+
   /// Candidate landmarks restricted strictly to categories that have actually
-  /// been asked in active, revealed [MeasuringQuestion]s or [MatchingQuestion]s.
+  /// been asked in active, revealed [MeasuringQuestion]s or [MatchingQuestion]s
+  /// (plus any pending question the Hider is currently previewing).
   List<({GeoPoint location, String name, MeasuringCategory category})>
       get askedMeasuringCandidateLandmarksForMap {
-    final askedMeasuring = _activeGame.questions
+    final mapQuestions = effectiveQuestionsForMap;
+    final askedMeasuring = mapQuestions
         .whereType<MeasuringQuestion>()
         .where((q) => q.isActive && q.isAnswerRevealed)
         .toList();
-    final askedMatching = _activeGame.questions
+    final askedMatching = mapQuestions
         .whereType<MatchingQuestion>()
         .where((q) => q.isActive && q.isAnswerRevealed)
         .toList();
@@ -330,6 +411,22 @@ class GameController extends ChangeNotifier {
   String? get landmarkFetchStatus => _landmarkFetchStatus;
 
   GameLobbyState get lobby => _activeGame.lobby;
+  String get localPlayerId => _activeGame.lobby.localPlayerId.isNotEmpty
+      ? _activeGame.lobby.localPlayerId
+      : _lobbyClientId;
+  List<LobbyPlayer> get hiderPlayers => _activeGame.lobby.hiderPlayers;
+  List<LobbyPlayer> get seekerPlayers => _activeGame.lobby.seekerPlayers;
+  LobbyPlayer? get leadHider => _activeGame.lobby.leadHider;
+  bool get isLeadHider => _activeGame.lobby.isLeadHider(localPlayerId);
+  bool get isTeamsLocked =>
+      _activeGame.lobby.enabled &&
+      (_activeGame.phase == GamePhase.hiding ||
+          _activeGame.phase == GamePhase.selectingZone ||
+          _activeGame.phase == GamePhase.playing);
+  bool get canHostStartGame =>
+      _activeGame.lobby.isHost &&
+      _activeGame.phase == GamePhase.lobby &&
+      _activeGame.lobby.hiderPlayers.isNotEmpty;
   bool get isSyncingLobby => _isSyncingLobby;
   String? get lobbySyncError => _lobbySyncError;
   DateTime? get lastLobbySyncAt => _lastLobbySyncAt;
@@ -369,6 +466,15 @@ class GameController extends ChangeNotifier {
     _debugDisableQuestionWait = disabled;
     if (disabled) {
       unawaited(revealPendingQuestionAnswersNow());
+    }
+    notifyListeners();
+  }
+
+  void setDebugSkipHidingTimer(bool skip) {
+    if (_debugSkipHidingTimer == skip) return;
+    _debugSkipHidingTimer = skip;
+    if (skip && _activeGame.phase == GamePhase.hiding) {
+      unawaited(completeHidingTimerNow());
     }
     notifyListeners();
   }
@@ -462,6 +568,21 @@ class GameController extends ChangeNotifier {
       _activeGame = fallback;
     }
 
+    if (_activeGame.phase == GamePhase.hiding &&
+        _activeGame.hidingTimer.effectiveRemainingSeconds() <= 0) {
+      _activeGame = _activeGame.copyWith(
+        phase: GamePhase.selectingZone,
+        hidingTimer: _activeGame.hidingTimer.copyWith(
+          remainingSeconds: 0,
+          isRunning: false,
+          clearStart: true,
+        ),
+      );
+      _games = _games
+          .map((g) => g.id == _activeGame.id ? _activeGame : g)
+          .toList();
+    }
+
     _recomputeRegion();
     _syncTicker();
     _syncLobbyTicker();
@@ -547,6 +668,11 @@ class GameController extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   void setActiveTool(MapPlacementTool tool) {
+    if (isSetupLocked &&
+        (tool == MapPlacementTool.drawGameArea ||
+            tool == MapPlacementTool.customStation)) {
+      return;
+    }
     if (tool == MapPlacementTool.drawGameArea &&
         _activeTool != MapPlacementTool.drawGameArea) {
       _draftAreaPoints = List<GeoPoint>.from(_activeGame.gameAreaPoints);
@@ -636,7 +762,7 @@ class GameController extends ChangeNotifier {
   }
 
   Future<void> saveDraftGameArea() async {
-    if (_draftAreaPoints.length < 3) return;
+    if (isSetupLocked || _draftAreaPoints.length < 3) return;
     await _updateActiveGame(
       _activeGame.copyWith(
         gameAreaPoints: _draftAreaPoints,
@@ -651,6 +777,7 @@ class GameController extends ChangeNotifier {
   }
 
   Future<void> setPresetCircleGameArea(GeoPoint center, double radiusMeters) async {
+    if (isSetupLocked) return;
     final ring = GeoMath.circleRing(center, radiusMeters, segments: 32);
     await _updateActiveGame(
       _activeGame.copyWith(
@@ -666,7 +793,7 @@ class GameController extends ChangeNotifier {
   }
 
   Future<void> setGameAreaPoints(List<GeoPoint> points) async {
-    if (points.length < 3) return;
+    if (isSetupLocked || points.length < 3) return;
     await _updateActiveGame(
       _activeGame.copyWith(
         gameAreaPoints: List<GeoPoint>.from(points),
@@ -707,6 +834,7 @@ class GameController extends ChangeNotifier {
     double bufferMeters = 0,
     bool replaceExisting = false,
   }) async {
+    if (isSetupLocked) return;
     final points = bufferMeters.abs() >= 1.0
         ? MapGeometryEngine.bufferPolygon(place.boundaryPolygon, bufferMeters)
         : place.boundaryPolygon;
@@ -743,6 +871,7 @@ class GameController extends ChangeNotifier {
   }
 
   Future<List<DistrictBoundary>> fetchDistrictsInRegion() async {
+    if (isSetupLocked) return _activeGame.districts;
     final polys = _activeGame.effectiveRegionPolygons;
     if (polys.isEmpty) return const [];
 
@@ -766,7 +895,7 @@ class GameController extends ChangeNotifier {
   }
 
   Future<void> clearDistricts() async {
-    if (_activeGame.districts.isEmpty) return;
+    if (isSetupLocked || _activeGame.districts.isEmpty) return;
     await _updateActiveGame(_activeGame.copyWith(districts: const []));
     notifyListeners();
   }
@@ -786,6 +915,7 @@ class GameController extends ChangeNotifier {
   }
 
   Future<void> removeSelectedRegion(String regionId) async {
+    if (isSetupLocked) return;
     final updatedRegions =
         _activeGame.selectedRegions.where((r) => r.id != regionId).toList();
     final remainingPolys = updatedRegions.map((r) => r.points).toList();
@@ -839,6 +969,7 @@ class GameController extends ChangeNotifier {
   }
 
   Future<void> bufferActiveGameArea(double bufferMeters) async {
+    if (isSetupLocked) return;
     if (_activeGame.selectedRegions.isNotEmpty) {
       final bufferedRegions = _activeGame.selectedRegions
           .map(
@@ -872,6 +1003,7 @@ class GameController extends ChangeNotifier {
   }
 
   Future<void> clearGameArea() async {
+    if (isSetupLocked) return;
     await _updateActiveGame(
       _activeGame.copyWith(
         gameAreaPoints: const [],
@@ -898,6 +1030,11 @@ class GameController extends ChangeNotifier {
   Future<StationFetchResult> fetchStationsInRegion({
     bool? includeSubwayAndLightRail,
   }) async {
+    if (isSetupLocked) {
+      return const StationFetchResult.failure(
+        'Game Setup is locked for this game. Start a new game to change stations.',
+      );
+    }
     if (includeSubwayAndLightRail != null) {
       _includeSubwayAndLightRail = includeSubwayAndLightRail;
     }
@@ -927,6 +1064,7 @@ class GameController extends ChangeNotifier {
   }
 
   Future<void> setStationSourceMode(StationSourceMode mode) async {
+    if (isSetupLocked) return;
     await _updateActiveGame(
       _activeGame.copyWith(stationSourceMode: mode),
     );
@@ -951,6 +1089,7 @@ class GameController extends ChangeNotifier {
     required String name,
     required GeoPoint location,
   }) async {
+    if (isSetupLocked) return;
     final trimmed = name.trim();
     final station = TrainStation(
       id: _uuid.v4(),
@@ -973,6 +1112,7 @@ class GameController extends ChangeNotifier {
     List<TrainStation> stations, {
     bool replaceExisting = false,
   }) async {
+    if (isSetupLocked) return;
     final updated = replaceExisting
         ? List<TrainStation>.from(stations)
         : [..._activeGame.customStations, ...stations];
@@ -989,6 +1129,12 @@ class GameController extends ChangeNotifier {
     String rawText, {
     bool replaceExisting = false,
   }) async {
+    if (isSetupLocked) {
+      return const StationParseResult(
+        stations: [],
+        errors: ['Game Setup is locked for this game.'],
+      );
+    }
     final startIdx = replaceExisting ? 1 : _activeGame.customStations.length + 1;
     final parsed = StationListParser.parse(
       rawText,
@@ -1005,6 +1151,7 @@ class GameController extends ChangeNotifier {
   }
 
   Future<void> removeCustomStation(String stationId) async {
+    if (isSetupLocked) return;
     final updated =
         _activeGame.customStations.where((s) => s.id != stationId).toList();
     await _updateActiveGame(
@@ -1014,7 +1161,7 @@ class GameController extends ChangeNotifier {
   }
 
   Future<void> clearCustomStations() async {
-    if (_activeGame.customStations.isEmpty) return;
+    if (isSetupLocked || _activeGame.customStations.isEmpty) return;
     await _updateActiveGame(
       _activeGame.copyWith(customStations: const []),
     );
@@ -1022,7 +1169,7 @@ class GameController extends ChangeNotifier {
   }
 
   Future<void> clearApiStations() async {
-    if (_activeGame.apiStations.isEmpty) return;
+    if (isSetupLocked || _activeGame.apiStations.isEmpty) return;
     await _updateActiveGame(
       _activeGame.copyWith(
         apiStations: const [],
@@ -1171,7 +1318,9 @@ class GameController extends ChangeNotifier {
   Future<Map<MeasuringCategory, LandmarkFetchResult>>
       preloadLandmarkCategories(List<MeasuringCategory> categories) async {
     final results = <MeasuringCategory, LandmarkFetchResult>{};
-    if (!_activeGame.hasGameArea || categories.isEmpty) return results;
+    if (isSetupLocked || !_activeGame.hasGameArea || categories.isEmpty) {
+      return results;
+    }
 
     _isFetchingLandmarks = true;
     _landmarkFetchError = null;
@@ -1209,7 +1358,7 @@ class GameController extends ChangeNotifier {
   }
 
   Future<void> clearCachedLandmarks() async {
-    if (_activeGame.cachedLandmarks.isEmpty) return;
+    if (isSetupLocked || _activeGame.cachedLandmarks.isEmpty) return;
     await _updateActiveGame(
       _activeGame.copyWith(cachedLandmarks: const {}),
     );
@@ -1241,6 +1390,8 @@ class GameController extends ChangeNotifier {
     required bool isHit,
     String notes = '',
     int? answerAvailableAtEpochMs,
+    bool isAwaitingHiderGps = false,
+    bool isCustomRadius = false,
   }) async {
     final question = RadarQuestion(
       id: _uuid.v4(),
@@ -1251,6 +1402,11 @@ class GameController extends ChangeNotifier {
       isHit: isHit,
       notes: notes,
       answerAvailableAtEpochMs: answerAvailableAtEpochMs,
+      isAwaitingHiderGps: isAwaitingHiderGps,
+      questionKey: TrackedQuestion.radarCostKey(
+        radiusMeters,
+        isCustom: isCustomRadius,
+      ),
     );
     await _appendQuestion(question);
     _draftRadarCenter = null;
@@ -1264,6 +1420,7 @@ class GameController extends ChangeNotifier {
     double? targetDistanceMeters,
     String notes = '',
     int? answerAvailableAtEpochMs,
+    bool isAwaitingHiderGps = false,
   }) async {
     final question = ThermometerQuestion(
       id: _uuid.v4(),
@@ -1275,6 +1432,8 @@ class GameController extends ChangeNotifier {
       targetDistanceMeters: targetDistanceMeters,
       notes: notes,
       answerAvailableAtEpochMs: answerAvailableAtEpochMs,
+      isAwaitingHiderGps: isAwaitingHiderGps,
+      questionKey: TrackedQuestion.thermometerCostKey(targetDistanceMeters),
     );
     await _appendQuestion(question);
     _draftThermoStart = null;
@@ -1290,6 +1449,7 @@ class GameController extends ChangeNotifier {
     String customLabel = '',
     String notes = '',
     int? answerAvailableAtEpochMs,
+    bool isAwaitingHiderGps = false,
   }) async {
     final question = MeasuringQuestion(
       id: _uuid.v4(),
@@ -1302,6 +1462,7 @@ class GameController extends ChangeNotifier {
       customLabel: customLabel,
       notes: notes,
       answerAvailableAtEpochMs: answerAvailableAtEpochMs,
+      isAwaitingHiderGps: isAwaitingHiderGps,
     );
     await _appendQuestion(question);
     _draftMeasuringSeeker = null;
@@ -1318,6 +1479,7 @@ class GameController extends ChangeNotifier {
     String customLabel = '',
     String notes = '',
     int? answerAvailableAtEpochMs,
+    bool isAwaitingHiderGps = false,
   }) async {
     final question = MatchingQuestion(
       id: _uuid.v4(),
@@ -1330,6 +1492,7 @@ class GameController extends ChangeNotifier {
       customLabel: customLabel,
       notes: notes,
       answerAvailableAtEpochMs: answerAvailableAtEpochMs,
+      isAwaitingHiderGps: isAwaitingHiderGps,
     );
     await _appendQuestion(question);
     _draftMeasuringSeeker = null;
@@ -1354,6 +1517,7 @@ class GameController extends ChangeNotifier {
     required bool isSame,
     String notes = '',
     int? answerAvailableAtEpochMs,
+    bool isAwaitingHiderGps = false,
   }) async {
     final question = MatchingQuestion(
       id: _uuid.v4(),
@@ -1367,6 +1531,7 @@ class GameController extends ChangeNotifier {
       districtPolygon: List<GeoPoint>.from(district.points),
       notes: notes,
       answerAvailableAtEpochMs: answerAvailableAtEpochMs,
+      isAwaitingHiderGps: isAwaitingHiderGps,
     );
     await _appendQuestion(question);
     _draftMeasuringSeeker = null;
@@ -1377,14 +1542,271 @@ class GameController extends ChangeNotifier {
   // Lobby (2-Group GPS Tracking & Auto-Answer)
   // ---------------------------------------------------------------------------
 
+  GameLobbyState _withLocalPlayerUpserted(
+    GameLobbyState lobby, {
+    PlayerRole? roleOverride,
+  }) {
+    if (!lobby.enabled) return lobby;
+    final id = lobby.localPlayerId.isNotEmpty
+        ? lobby.localPlayerId
+        : _lobbyClientId;
+    final role = roleOverride ?? _activeGame.role;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final existingIdx = lobby.players.indexWhere((p) => p.id == id);
+    final existing = existingIdx >= 0 ? lobby.players[existingIdx] : null;
+    final hasGps = currentLocation != null ||
+        (role == PlayerRole.hider
+            ? lobby.hiderGroupGps != null
+            : lobby.seekerGroupGps != null);
+    final updatedPlayer = LobbyPlayer(
+      id: id,
+      name: lobby.playerName.trim().isEmpty
+          ? (lobby.isHost ? 'Host' : 'Player')
+          : lobby.playerName.trim(),
+      role: role,
+      isHost: lobby.isHost,
+      joinedAtEpochMs: existing?.joinedAtEpochMs ?? nowMs,
+      updatedAtEpochMs: nowMs,
+      hasGps: hasGps,
+    );
+    final nextPlayers = List<LobbyPlayer>.from(lobby.players);
+    if (existingIdx >= 0) {
+      nextPlayers[existingIdx] = updatedPlayer;
+    } else {
+      nextPlayers.add(updatedPlayer);
+    }
+    return lobby.copyWith(
+      localPlayerId: id,
+      players: nextPlayers,
+    );
+  }
+
+  List<LobbyPlayer> _mergePlayerUpdates(
+    List<LobbyPlayer> current,
+    List<LobbyPlayer> incoming, {
+    required bool sortDeterministically,
+  }) {
+    final result = List<LobbyPlayer>.from(current);
+    final newcomers = <LobbyPlayer>[];
+    for (final p in incoming) {
+      if (p.id.isEmpty || p.id == localPlayerId) continue;
+      final idx = result.indexWhere((existing) => existing.id == p.id);
+      if (idx >= 0) {
+        if (p.updatedAtEpochMs >= result[idx].updatedAtEpochMs) {
+          result[idx] = p.copyWith(
+            joinedAtEpochMs: result[idx].joinedAtEpochMs > 0
+                ? result[idx].joinedAtEpochMs
+                : p.joinedAtEpochMs,
+          );
+        }
+      } else {
+        newcomers.add(p);
+      }
+    }
+    int comparePlayers(LobbyPlayer a, LobbyPlayer b) {
+      final joinedCmp = a.joinedAtEpochMs.compareTo(b.joinedAtEpochMs);
+      if (joinedCmp != 0) return joinedCmp;
+      final hostCmp = (a.isHost ? 0 : 1).compareTo(b.isHost ? 0 : 1);
+      if (hostCmp != 0) return hostCmp;
+      return a.id.compareTo(b.id);
+    }
+
+    if (sortDeterministically) {
+      result.addAll(newcomers);
+      result.sort(comparePlayers);
+    } else {
+      newcomers.sort(comparePlayers);
+      result.addAll(newcomers);
+    }
+    return result;
+  }
+
+  bool get _isLobbyBackedOff =>
+      _lobbyBackoffUntil != null && DateTime.now().isBefore(_lobbyBackoffUntil!);
+
+  int _nextMonotonicControlTs() {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final next =
+        nowMs > _lastAppliedControlTs ? nowMs : _lastAppliedControlTs + 1;
+    _lastAppliedControlTs = next;
+    return next;
+  }
+
+  void _queuePendingControlEvent(LobbyControlEvent event) {
+    // Don't let a settings-only toggle overwrite a pending phase transition.
+    if (_pendingControlEvent != null &&
+        event.action == 'lobby_settings' &&
+        _pendingControlEvent!.action != 'lobby_settings') {
+      return;
+    }
+    _pendingControlEvent = event;
+  }
+
+  Future<LobbyPublishResult> _publishOrQueueControlEvent(
+    LobbyControlEvent event,
+  ) async {
+    _appliedControlEventIds.add(event.effectiveEventId);
+    if (event.ts > _lastAppliedControlTs) {
+      _lastAppliedControlTs = event.ts;
+    }
+    final l = _activeGame.lobby;
+    if (!l.enabled || !l.liveSyncEnabled || l.roomCode.trim().isEmpty) {
+      return const LobbyPublishResult.success();
+    }
+    if (_isLobbyBackedOff) {
+      _queuePendingControlEvent(event);
+      final secsLeft =
+          _lobbyBackoffUntil!.difference(DateTime.now()).inSeconds + 1;
+      return LobbyPublishResult.failure(
+        'Lobby rate-limited (HTTP 429). Update queued — retrying in ${secsLeft}s.',
+        isRateLimited: true,
+        retryAfterSeconds: secsLeft,
+      );
+    }
+    final res = await _lobbySyncService.publishGameControl(
+      roomCode: l.roomCode,
+      relayBaseUrl: l.relayBaseUrl,
+      event: event,
+    );
+    if (_isDisposed) return res;
+    if (res.isSuccess) {
+      if (_pendingControlEvent?.effectiveEventId == event.effectiveEventId) {
+        _pendingControlEvent = null;
+      }
+    } else {
+      _queuePendingControlEvent(event);
+      if (res.isRateLimited) {
+        _applyLobbyRateLimit(res.retryAfterSeconds);
+      } else {
+        _lobbySyncError = res.errorMessage;
+      }
+      notifyListeners();
+    }
+    return res;
+  }
+
+  Future<LobbyPublishResult> publishLobbyPresence({bool force = false}) async {
+    final l = _activeGame.lobby;
+    if (!l.enabled || l.roomCode.trim().isEmpty) {
+      _hasPendingPresencePublish = false;
+      return const LobbyPublishResult.failure(
+        'Enable Lobby & set a room code first.',
+      );
+    }
+    final syncedLobby = _withLocalPlayerUpserted(l);
+    final self = syncedLobby.players
+        .where((p) => p.id == syncedLobby.localPlayerId)
+        .firstOrNull;
+    if (self == null) {
+      _hasPendingPresencePublish = false;
+      return const LobbyPublishResult.success();
+    }
+
+    final sig =
+        '${syncedLobby.roomCode}|${self.id}|${self.name}|${self.role.name}|${self.isHost}|${self.hasGps}';
+    // Avoid redundant periodic presence POSTs when nothing has changed.
+    if (!force &&
+        !_hasPendingPresencePublish &&
+        _lastPublishedPresenceSignature == sig) {
+      return const LobbyPublishResult.success();
+    }
+
+    if (_isLobbyBackedOff) {
+      _hasPendingPresencePublish = true;
+      final secsLeft =
+          _lobbyBackoffUntil!.difference(DateTime.now()).inSeconds + 1;
+      return LobbyPublishResult.failure(
+        'Lobby rate-limited (HTTP 429). Retrying in ${secsLeft}s.',
+        isRateLimited: true,
+        retryAfterSeconds: secsLeft,
+      );
+    }
+
+    final res = await _lobbySyncService.publishPlayerPresence(
+      roomCode: syncedLobby.roomCode,
+      player: self,
+      relayBaseUrl: syncedLobby.relayBaseUrl,
+    );
+    if (_isDisposed) return res;
+    if (res.isSuccess) {
+      _lastPublishedPresenceSignature = sig;
+      _hasPendingPresencePublish = false;
+    } else {
+      _hasPendingPresencePublish = true;
+      if (res.isRateLimited) {
+        _applyLobbyRateLimit(res.retryAfterSeconds);
+        notifyListeners();
+      }
+    }
+    return res;
+  }
+
+  /// Host changes (or regenerates) the 4-digit room code, notifies any
+  /// connected players on the previous room code so they follow automatically,
+  /// and automatically publishes the locked Game Setup & Host presence to the
+  /// new room code.
+  Future<LobbyPublishResult> changeHostRoomCode(String? newRoomCode) async {
+    if (!_activeGame.lobby.isHost) {
+      return const LobbyPublishResult.failure(
+        'Only the Host can change the room code.',
+      );
+    }
+    final oldCode = LobbySyncService.normalizeRoomCode(_activeGame.lobby.roomCode);
+    final trimmed = LobbySyncService.normalizeRoomCode(newRoomCode ?? '');
+    final nextCode =
+        trimmed.isNotEmpty ? trimmed : LobbySyncService.generateRoomCode();
+
+    if (oldCode.isNotEmpty &&
+        oldCode != nextCode &&
+        _activeGame.lobby.enabled &&
+        _activeGame.lobby.liveSyncEnabled &&
+        !_isLobbyBackedOff) {
+      final nowMs = _nextMonotonicControlTs();
+      final event = LobbyControlEvent(
+        action: 'room_code_changed',
+        phase: _activeGame.phase,
+        roundNumber: _activeGame.roundNumber,
+        ts: nowMs,
+        eventId: _uuid.v4(),
+        senderId: localPlayerId,
+        newRoomCode: nextCode,
+      );
+      _appliedControlEventIds.add(event.effectiveEventId);
+      await _lobbySyncService.publishGameControl(
+        roomCode: oldCode,
+        relayBaseUrl: _activeGame.lobby.relayBaseUrl,
+        event: event,
+      );
+      if (_isDisposed) return const LobbyPublishResult.failure('Disposed');
+    }
+
+    _lastPollUnixSeconds = null;
+    _lastPublishedPresenceSignature = null;
+    _hasPendingSetupPublish = true;
+    _hasPendingPresencePublish = true;
+    await updateLobbyConfig(
+      enabled: true,
+      isHost: true,
+      roomCode: nextCode,
+      liveSyncEnabled: true,
+    );
+    final res = await publishGameSetupToLobby();
+    if (res.isSuccess && !_isDisposed) {
+      await publishLobbyPresence(force: true);
+    }
+    return res;
+  }
+
   Future<LobbyPublishResult> hostLobby({
     String? roomCode,
     bool publishSetup = true,
   }) async {
-    final code = (roomCode != null && roomCode.trim().isNotEmpty)
-        ? roomCode.trim().toUpperCase()
-        : (_activeGame.lobby.roomCode.trim().isNotEmpty
-            ? _activeGame.lobby.roomCode.trim().toUpperCase()
+    final requested = LobbySyncService.normalizeRoomCode(roomCode ?? '');
+    final existing = LobbySyncService.normalizeRoomCode(_activeGame.lobby.roomCode);
+    final code = requested.isNotEmpty
+        ? requested
+        : (existing.isNotEmpty
+            ? existing
             : LobbySyncService.generateRoomCode());
     await updateLobbyConfig(
       enabled: true,
@@ -1395,11 +1817,15 @@ class GameController extends ChangeNotifier {
     if (!publishSetup) {
       return const LobbyPublishResult.success();
     }
-    return publishGameSetupToLobby();
+    final res = await publishGameSetupToLobby();
+    if (res.isSuccess && !_isDisposed) {
+      await publishLobbyPresence(force: true);
+    }
+    return res;
   }
 
   Future<GameImportResult> joinLobbyAndPullSetup(String roomCode) async {
-    final clean = roomCode.trim().toUpperCase();
+    final clean = LobbySyncService.normalizeRoomCode(roomCode);
     if (clean.isEmpty) {
       return const GameImportResult.failure('Enter the host room code first.');
     }
@@ -1409,7 +1835,11 @@ class GameController extends ChangeNotifier {
       roomCode: clean,
       liveSyncEnabled: true,
     );
-    return pullGameSetupFromLobby();
+    final res = await pullGameSetupFromLobby();
+    if (res.isSuccess && !_isDisposed) {
+      await publishLobbyPresence(force: true);
+    }
+    return res;
   }
 
   Future<void> createLobbyRoom({String? roomCode}) async {
@@ -1425,20 +1855,100 @@ class GameController extends ChangeNotifier {
     bool? liveSyncEnabled,
     bool? autoAnswerEnabled,
     bool? hideHiderPinFromSeeker,
+    bool? debugModeEnabled,
   }) async {
-    final nextLobby = _activeGame.lobby.copyWith(
+    final rawNext = _activeGame.lobby.copyWith(
       enabled: enabled,
       isHost: isHost,
-      roomCode: roomCode?.trim().toUpperCase(),
+      roomCode: roomCode == null
+          ? null
+          : LobbySyncService.normalizeRoomCode(roomCode),
       playerName: playerName,
       relayBaseUrl: relayBaseUrl,
       liveSyncEnabled: liveSyncEnabled,
       autoAnswerEnabled: autoAnswerEnabled,
       hideHiderPinFromSeeker: hideHiderPinFromSeeker,
+      debugModeEnabled: debugModeEnabled,
     );
+    if (debugModeEnabled == false) {
+      _clearLocalDebugOverrides();
+    }
+    final nextLobby = _withLocalPlayerUpserted(rawNext);
     await _updateActiveGame(_activeGame.copyWith(lobby: nextLobby));
     _syncLobbyTicker();
     notifyListeners();
+  }
+
+  void _clearLocalDebugOverrides() {
+    _debugRevealHiderToSeeker = false;
+    _debugDisableQuestionWait = false;
+    _debugSkipHidingTimer = false;
+    _useMockGps = false;
+  }
+
+  /// Host-only toggle for lobby Debug Mode. When enabled, all players in the
+  /// lobby gain access to the Debug Menu; synced to joined clients.
+  Future<LobbyPublishResult> setLobbyDebugMode(bool enabled) async {
+    if (!_activeGame.lobby.isHost) {
+      return const LobbyPublishResult.failure(
+        'Only the Host can toggle Debug Mode.',
+      );
+    }
+    if (!enabled) {
+      _clearLocalDebugOverrides();
+    }
+    final nextLobby = _withLocalPlayerUpserted(
+      _activeGame.lobby.copyWith(debugModeEnabled: enabled),
+    );
+    final nowMs = _nextMonotonicControlTs();
+    await _updateActiveGame(_activeGame.copyWith(lobby: nextLobby));
+    notifyListeners();
+
+    return _publishOrQueueControlEvent(
+      LobbyControlEvent(
+        action: 'lobby_settings',
+        phase: _activeGame.phase,
+        roundNumber: _activeGame.roundNumber,
+        ts: nowMs,
+        eventId: _uuid.v4(),
+        senderId: localPlayerId,
+        debugModeEnabled: enabled,
+      ),
+    );
+  }
+
+  Future<LobbyPublishResult> _publishGroupLocationWithBackoff({
+    required GameLobbyState lobby,
+    required PlayerRole team,
+    required GeoPoint location,
+    required String playerName,
+  }) async {
+    if (_isLobbyBackedOff) {
+      final secsLeft =
+          _lobbyBackoffUntil!.difference(DateTime.now()).inSeconds + 1;
+      return LobbyPublishResult.failure(
+        'Lobby rate-limited (HTTP 429). Retrying in ${secsLeft}s.',
+        isRateLimited: true,
+        retryAfterSeconds: secsLeft,
+      );
+    }
+    final res = await _lobbySyncService.publishGroupLocation(
+      roomCode: lobby.roomCode,
+      team: team,
+      location: location,
+      playerName: playerName,
+      relayBaseUrl: lobby.relayBaseUrl,
+    );
+    if (_isDisposed) return res;
+    if (res.isSuccess) {
+      if (team == _activeGame.role) {
+        _recordPublishedLocation(lobby.roomCode, team, location);
+      }
+    } else if (res.isRateLimited) {
+      _applyLobbyRateLimit(res.retryAfterSeconds);
+      notifyListeners();
+    }
+    return res;
   }
 
   Future<void> setGroupGpsManual({
@@ -1452,21 +1962,34 @@ class GameController extends ChangeNotifier {
       updatedAt: DateTime.now(),
       updatedBy: sender ?? '${team.label} Group',
     );
-    final nextLobby = team == PlayerRole.seeker
+    final rawNext = team == PlayerRole.seeker
         ? _activeGame.lobby.copyWith(seekerGroupGps: reading)
         : _activeGame.lobby.copyWith(hiderGroupGps: reading);
-    await _updateActiveGame(_activeGame.copyWith(lobby: nextLobby));
+    final nextLobby = _withLocalPlayerUpserted(rawNext);
+    final shouldRecomputePreview = team == PlayerRole.hider &&
+        _activeGame.role == PlayerRole.hider &&
+        _hiderPreviewPendingQuestionIds.isNotEmpty;
+    await _updateActiveGame(
+      _activeGame.copyWith(lobby: nextLobby),
+      recompute: shouldRecomputePreview,
+    );
+    if (team == PlayerRole.hider) {
+      await _resolveAwaitingGpsQuestionsIfPossible(
+        publishToLobby: publishIfLive,
+      );
+    }
     if (publishIfLive &&
         nextLobby.enabled &&
         nextLobby.liveSyncEnabled &&
-        nextLobby.roomCode.trim().isNotEmpty) {
+        nextLobby.roomCode.trim().isNotEmpty &&
+        (team != _activeGame.role ||
+            _shouldPublishLocation(nextLobby.roomCode, team, location))) {
       unawaited(
-        _lobbySyncService.publishGroupLocation(
-          roomCode: nextLobby.roomCode,
+        _publishGroupLocationWithBackoff(
+          lobby: nextLobby,
           team: team,
           location: location,
           playerName: reading.updatedBy,
-          relayBaseUrl: nextLobby.relayBaseUrl,
         ),
       );
     }
@@ -1504,10 +2027,10 @@ class GameController extends ChangeNotifier {
         _lastPublishedAt == null) {
       return true;
     }
-    if (now.difference(_lastPublishedAt!) >= const Duration(seconds: 60)) {
+    if (now.difference(_lastPublishedAt!) >= const Duration(seconds: 180)) {
       return true;
     }
-    return GeoMath.haversineMeters(_lastPublishedLocation!, point) >= 15.0;
+    return GeoMath.haversineMeters(_lastPublishedLocation!, point) >= 25.0;
   }
 
   void _recordPublishedLocation(
@@ -1556,10 +2079,69 @@ class GameController extends ChangeNotifier {
 
     _isSyncingLobby = true;
     _lobbySyncError = null;
+    if (forcePoll) {
+      _lobbyBackoffUntil = null;
+    }
     notifyListeners();
+
+    if (_hasPendingSetupPublish && _activeGame.lobby.isHost) {
+      final setupRes = await publishGameSetupToLobby();
+      if (_isDisposed) return const LobbyPollResult.failure('Disposed');
+      if (setupRes.isRateLimited) {
+        _isSyncingLobby = false;
+        notifyListeners();
+        return LobbyPollResult.failure(
+          _lobbySyncError ?? setupRes.errorMessage!,
+          isRateLimited: true,
+          retryAfterSeconds: setupRes.retryAfterSeconds,
+        );
+      }
+    }
+
+    if (_pendingControlEvent != null) {
+      final ctrlRes = await _publishOrQueueControlEvent(_pendingControlEvent!);
+      if (_isDisposed) return const LobbyPollResult.failure('Disposed');
+      if (ctrlRes.isRateLimited) {
+        _isSyncingLobby = false;
+        notifyListeners();
+        return LobbyPollResult.failure(
+          _lobbySyncError ?? ctrlRes.errorMessage!,
+          isRateLimited: true,
+          retryAfterSeconds: ctrlRes.retryAfterSeconds,
+        );
+      }
+    }
 
     if (_hasPendingQuestionsPublish) {
       await _publishQuestionsToLobby();
+      if (_isDisposed) return const LobbyPollResult.failure('Disposed');
+      if (_isLobbyBackedOff) {
+        _isSyncingLobby = false;
+        notifyListeners();
+        return LobbyPollResult.failure(
+          _lobbySyncError ?? 'Lobby rate-limited (HTTP 429).',
+          isRateLimited: true,
+          retryAfterSeconds:
+              _lobbyBackoffUntil!.difference(DateTime.now()).inSeconds + 1,
+        );
+      }
+    }
+
+    if (_activeGame.lobby.liveSyncEnabled &&
+        (_hasPendingPresencePublish ||
+            (_activeGame.phase == GamePhase.lobby &&
+                _lastPublishedPresenceSignature == null))) {
+      final pres = await publishLobbyPresence();
+      if (_isDisposed) return const LobbyPollResult.failure('Disposed');
+      if (pres.isRateLimited) {
+        _isSyncingLobby = false;
+        notifyListeners();
+        return LobbyPollResult.failure(
+          _lobbySyncError ?? pres.errorMessage!,
+          isRateLimited: true,
+          retryAfterSeconds: pres.retryAfterSeconds,
+        );
+      }
     }
 
     if (fetchLocationFirst) {
@@ -1608,6 +2190,7 @@ class GameController extends ChangeNotifier {
       relayBaseUrl: _activeGame.lobby.relayBaseUrl,
       since: effectiveSince,
     );
+    if (_isDisposed) return poll;
     _isSyncingLobby = false;
 
     if (poll.isSuccess) {
@@ -1616,7 +2199,7 @@ class GameController extends ChangeNotifier {
       if (poll.latestServerEventTimeSeconds != null) {
         _lastPollUnixSeconds = poll.latestServerEventTimeSeconds;
       }
-      var nextLobby = _activeGame.lobby;
+      var nextLobby = _withLocalPlayerUpserted(_activeGame.lobby);
       if (poll.seekerGps != null &&
           (nextLobby.seekerGroupGps == null ||
               !poll.seekerGps!.updatedAt
@@ -1629,29 +2212,200 @@ class GameController extends ChangeNotifier {
                   .isBefore(nextLobby.hiderGroupGps!.updatedAt))) {
         nextLobby = nextLobby.copyWith(hiderGroupGps: poll.hiderGps);
       }
+      if (poll.playerUpdates != null && poll.playerUpdates!.isNotEmpty) {
+        nextLobby = nextLobby.copyWith(
+          players: _mergePlayerUpdates(
+            nextLobby.players,
+            poll.playerUpdates!,
+            sortDeterministically: _activeGame.roundNumber == 1 &&
+                _activeGame.phase == GamePhase.lobby,
+          ),
+        );
+      }
 
-      var nextQuestions = _activeGame.questions;
-      var nextCards = _activeGame.cards;
-      var questionsChanged = false;
+      var nextPhase = _activeGame.phase;
+      var nextRoundNumber = _activeGame.roundNumber;
+      var nextRole = _activeGame.role;
+      var nextSetupComplete = _activeGame.isSetupComplete;
+      var nextHidingStation = _activeGame.hidingStation;
+      var clearHidingStation = false;
+      var roundWasReset = false;
+      CountdownTimerState? syncedHidingTimer;
+
+      final incomingControls = poll.controlEvents ??
+          (poll.controlEvent != null
+              ? <LobbyControlEvent>[poll.controlEvent!]
+              : const <LobbyControlEvent>[]);
+      for (final control in incomingControls) {
+        final eventId = control.effectiveEventId;
+        if (_appliedControlEventIds.contains(eventId)) continue;
+        _appliedControlEventIds.add(eventId);
+        if (control.ts > _lastAppliedControlTs) {
+          _lastAppliedControlTs = control.ts;
+        }
+        // Events originated by this device were already applied locally.
+        if (control.senderId.isNotEmpty && control.senderId == localPlayerId) {
+          continue;
+        }
+        if (control.debugModeEnabled != null) {
+          nextLobby = nextLobby.copyWith(
+            debugModeEnabled: control.debugModeEnabled!,
+          );
+          if (!control.debugModeEnabled!) {
+            _clearLocalDebugOverrides();
+          }
+        }
+        if (control.action == 'lobby_settings') {
+          continue;
+        }
+        if (control.action == 'room_code_changed') {
+          final migrated = control.newRoomCode?.trim().toUpperCase();
+          if (migrated != null &&
+              migrated.isNotEmpty &&
+              migrated != nextLobby.roomCode) {
+            nextLobby = nextLobby.copyWith(roomCode: migrated);
+            _lastPollUnixSeconds = null;
+            _lastPublishedPresenceSignature = null;
+            _hasPendingPresencePublish = true;
+          }
+          continue;
+        }
+
+        if (control.action == 'round_over') {
+          nextPhase = control.phase;
+          nextRoundNumber = control.roundNumber;
+          if (control.phase != GamePhase.setup) {
+            nextSetupComplete = true;
+          }
+          // Round-over is the ONLY event that authoritatively rotates teams.
+          if (control.players != null && control.players!.isNotEmpty) {
+            final selfEntry = control.players!
+                .where((p) => p.id == localPlayerId)
+                .firstOrNull;
+            if (selfEntry != null) {
+              nextRole = selfEntry.role;
+            }
+            nextLobby = _withLocalPlayerUpserted(
+              nextLobby.copyWith(players: control.players),
+              roleOverride: nextRole,
+            );
+          }
+          nextHidingStation = null;
+          clearHidingStation = true;
+          roundWasReset = true;
+          _lastPublishedPresenceSignature = null;
+          if (control.ts > _lastSyncedQuestionsUpdatedAtMs) {
+            _lastSyncedQuestionsUpdatedAtMs = control.ts;
+          }
+          _redoQuestions.clear();
+          _hiderPreviewPendingQuestionIds.clear();
+          _pendingClearedCurseAlerts.clear();
+          _pendingSeekerAnswerAlerts.clear();
+        } else if (control.action == 'start_game') {
+          nextPhase = control.phase;
+          nextRoundNumber = control.roundNumber;
+          if (control.phase != GamePhase.setup) {
+            nextSetupComplete = true;
+          }
+          // Merge other players without ever overwriting local player's chosen role
+          // or dropping players that joined right before Start Game.
+          if (control.players != null && control.players!.isNotEmpty) {
+            nextLobby = nextLobby.copyWith(
+              players: _mergePlayerUpdates(
+                nextLobby.players,
+                control.players!,
+                sortDeterministically: false,
+              ),
+            );
+          }
+          nextHidingStation = null;
+          clearHidingStation = true;
+          final totalSecs = _activeGame.effectiveHidingPeriodMinutes * 60;
+          if (control.phase == GamePhase.hiding) {
+            final nowMs = DateTime.now().millisecondsSinceEpoch;
+            final endsAt =
+                control.hidingEndsAtEpochMs ?? (control.ts + totalSecs * 1000);
+            final remSecs = ((endsAt - nowMs) / 1000).ceil().clamp(0, totalSecs);
+            if (remSecs <= 0) {
+              nextPhase = GamePhase.selectingZone;
+              syncedHidingTimer = CountdownTimerState(
+                totalSeconds: totalSecs,
+                remainingSeconds: 0,
+                isRunning: false,
+              );
+            } else {
+              syncedHidingTimer = CountdownTimerState(
+                totalSeconds: totalSecs,
+                remainingSeconds: remSecs,
+                isRunning: true,
+                lastStartedAtEpochMs: nowMs,
+              );
+            }
+          }
+        } else if (control.action == 'hiding_timer_aborted') {
+          // Never overwrite teams/roles when skipping the hiding countdown.
+          nextPhase = GamePhase.selectingZone;
+          nextRoundNumber = control.roundNumber;
+          nextSetupComplete = true;
+          final totalSecs = _activeGame.effectiveHidingPeriodMinutes * 60;
+          syncedHidingTimer = CountdownTimerState(
+            totalSeconds: totalSecs,
+            remainingSeconds: 0,
+            isRunning: false,
+          );
+        } else if (control.action == 'zone_selected') {
+          // Never overwrite teams/roles when the Hiding Zone is confirmed.
+          nextPhase = GamePhase.playing;
+          nextRoundNumber = control.roundNumber;
+          nextSetupComplete = true;
+          // Keep the Hiding Zone strictly secret from Seekers.
+          if (nextRole == PlayerRole.hider && control.hidingStation != null) {
+            nextHidingStation = control.hidingStation;
+            clearHidingStation = false;
+          } else if (nextRole == PlayerRole.seeker) {
+            nextHidingStation = null;
+            clearHidingStation = true;
+          }
+        } else {
+          nextPhase = control.phase;
+          nextRoundNumber = control.roundNumber;
+          if (control.phase != GamePhase.setup) {
+            nextSetupComplete = true;
+          }
+        }
+      }
+      nextLobby = _withLocalPlayerUpserted(nextLobby, roleOverride: nextRole);
+
+      var nextQuestions = roundWasReset
+          ? const <TrackedQuestion>[]
+          : _activeGame.questions;
+      var nextCards = roundWasReset
+          ? const <HiderCard>[]
+          : _activeGame.cards;
+      var questionsChanged = roundWasReset;
       final incomingQuestions = poll.sharedQuestions;
       final incomingCards = poll.sharedCards;
       final incomingTs = poll.sharedQuestionsUpdatedAtMs ?? 0;
       final incomingBatchId = poll.sharedQuestionsBatchId;
       final fromSelf = poll.sharedQuestionsClientId != null &&
           poll.sharedQuestionsClientId == _lobbyClientId;
-      final isNewBatch = incomingBatchId != null &&
-          incomingBatchId.isNotEmpty &&
-          incomingBatchId != _lastAppliedQuestionsBatchId;
+      final hasBatchId = incomingBatchId != null && incomingBatchId.isNotEmpty;
+      final isNewQuestionsUpdate = hasBatchId
+          ? !_appliedQuestionsBatchIds.contains(incomingBatchId)
+          : incomingTs > _lastSyncedQuestionsUpdatedAtMs;
       if (incomingQuestions != null &&
           !fromSelf &&
           !_hasPendingQuestionsPublish &&
-          (incomingTs > _lastSyncedQuestionsUpdatedAtMs ||
-              (isNewBatch && incomingTs >= _lastSyncedQuestionsUpdatedAtMs))) {
-        _lastSyncedQuestionsUpdatedAtMs = incomingTs;
-        _lastAppliedQuestionsBatchId = incomingBatchId;
+          isNewQuestionsUpdate) {
+        if (incomingTs > _lastSyncedQuestionsUpdatedAtMs) {
+          _lastSyncedQuestionsUpdatedAtMs = incomingTs;
+        }
+        if (hasBatchId) {
+          _appliedQuestionsBatchIds.add(incomingBatchId);
+        }
         nextQuestions = incomingQuestions;
         if (incomingCards != null) {
-          if (_activeGame.role == PlayerRole.hider) {
+          if (nextRole == PlayerRole.hider) {
             for (final card in incomingCards) {
               if (card.type == DeckCardType.curse &&
                   card.isPlayed &&
@@ -1692,21 +2446,48 @@ class GameController extends ChangeNotifier {
 
       final prevQuestions = _activeGame.questions;
       _lastLobbySyncAt = DateTime.now();
+      final hidingSeconds = _activeGame.effectiveHidingPeriodMinutes * 60;
+      final shouldRecomputeForPreview = _activeGame.role == PlayerRole.hider &&
+          _hiderPreviewPendingQuestionIds.isNotEmpty &&
+          poll.hiderGps != null;
       await _updateActiveGame(
         _activeGame.copyWith(
+          role: nextRole,
+          isSetupComplete: nextSetupComplete,
+          phase: nextPhase,
+          roundNumber: nextRoundNumber,
+          hidingStation: nextHidingStation,
+          clearHidingStation: clearHidingStation,
           lobby: nextLobby,
           questions: nextQuestions,
           cards: nextCards,
-          questionTimer: syncedTimer,
+          hidingTimer: roundWasReset
+              ? CountdownTimerState(
+                  totalSeconds: hidingSeconds,
+                  remainingSeconds: hidingSeconds,
+                  isRunning: false,
+                )
+              : syncedHidingTimer,
+          questionTimer: roundWasReset
+              ? const CountdownTimerState(
+                  totalSeconds: 300,
+                  remainingSeconds: 300,
+                  isRunning: false,
+                )
+              : syncedTimer,
+          runElapsedSeconds: roundWasReset ? 0 : null,
+          runTimerRunning: roundWasReset ? false : null,
+          clearRunStart: roundWasReset,
         ),
-        recompute: questionsChanged,
+        recompute: questionsChanged || shouldRecomputeForPreview,
       );
       if (questionsChanged) {
         _notifyQuestionChanges(previous: prevQuestions, next: nextQuestions);
       }
-      if (questionsChanged) {
+      if (questionsChanged || syncedHidingTimer != null) {
         _syncTicker();
       }
+      await _resolveAwaitingGpsQuestionsIfPossible();
     } else {
       if (poll.isRateLimited) {
         _applyLobbyRateLimit(poll.retryAfterSeconds);
@@ -1722,8 +2503,22 @@ class GameController extends ChangeNotifier {
   Future<LobbyPublishResult> publishGameSetupToLobby() async {
     if (!_activeGame.lobby.enabled ||
         _activeGame.lobby.roomCode.trim().isEmpty) {
-      return const LobbyPublishResult.failure('Enable Lobby & set a room code first.');
+      _hasPendingSetupPublish = false;
+      return const LobbyPublishResult.failure(
+        'Enable Lobby & set a room code first.',
+      );
     }
+    if (_isLobbyBackedOff) {
+      _hasPendingSetupPublish = true;
+      final secsLeft =
+          _lobbyBackoffUntil!.difference(DateTime.now()).inSeconds + 1;
+      return LobbyPublishResult.failure(
+        'Lobby rate-limited (HTTP 429). Retrying in ${secsLeft}s.',
+        isRateLimited: true,
+        retryAfterSeconds: secsLeft,
+      );
+    }
+    final wasSyncing = _isSyncingLobby;
     _isSyncingLobby = true;
     _lobbySyncError = null;
     notifyListeners();
@@ -1733,10 +2528,17 @@ class GameController extends ChangeNotifier {
       game: _activeGame,
       relayBaseUrl: _activeGame.lobby.relayBaseUrl,
     );
-    _isSyncingLobby = false;
+    if (_isDisposed) return res;
+    _isSyncingLobby = wasSyncing;
     if (!res.isSuccess) {
-      _lobbySyncError = res.errorMessage;
+      _hasPendingSetupPublish = true;
+      if (res.isRateLimited) {
+        _applyLobbyRateLimit(res.retryAfterSeconds);
+      } else {
+        _lobbySyncError = res.errorMessage;
+      }
     } else {
+      _hasPendingSetupPublish = false;
       _lastLobbySyncAt = DateTime.now();
     }
     notifyListeners();
@@ -1764,28 +2566,198 @@ class GameController extends ChangeNotifier {
     if (!decoded.isSuccess) return decoded;
 
     final shared = decoded.games.first;
+    final nextPhase = _activeGame.phase == GamePhase.setup
+        ? GamePhase.lobby
+        : _activeGame.phase;
+    final mergedLobby = _withLocalPlayerUpserted(
+      _activeGame.lobby.copyWith(
+        debugModeEnabled: poll.controlEvent?.debugModeEnabled ??
+            shared.lobby.debugModeEnabled,
+        seekerGroupGps: poll.seekerGps ?? _activeGame.lobby.seekerGroupGps,
+        hiderGroupGps: poll.hiderGps ?? _activeGame.lobby.hiderGroupGps,
+        players: poll.playerUpdates != null
+            ? _mergePlayerUpdates(
+                _activeGame.lobby.players,
+                poll.playerUpdates!,
+                sortDeterministically: _activeGame.roundNumber == 1 &&
+                    nextPhase == GamePhase.lobby,
+              )
+            : _activeGame.lobby.players,
+      ),
+    );
     final merged = shared.copyWith(
       role: _activeGame.role,
       questions: poll.sharedQuestions ?? _activeGame.questions,
       cards: poll.sharedCards ?? _activeGame.cards,
-      lobby: _activeGame.lobby.copyWith(
-        seekerGroupGps: poll.seekerGps ?? _activeGame.lobby.seekerGroupGps,
-        hiderGroupGps: poll.hiderGps ?? _activeGame.lobby.hiderGroupGps,
-      ),
-      isSetupComplete: _activeGame.isSetupComplete,
+      lobby: mergedLobby,
+      isSetupComplete: true,
+      phase: nextPhase,
+      roundNumber: _activeGame.roundNumber,
     );
     await _updateActiveGame(merged, recompute: true);
+    _syncLobbyTicker();
     notifyListeners();
     return GameImportResult.success([merged]);
+  }
+
+  int? _newQuestionAnswerAvailableAtMs() => _debugDisableQuestionWait
+      ? null
+      : DateTime.now().add(const Duration(minutes: 5)).millisecondsSinceEpoch;
+
+  /// Evaluates [q] against [hiderPos] without mutating state (works for both
+  /// awaiting-GPS questions and live re-evaluation during the 5-minute window).
+  TrackedQuestion _evaluateQuestionAgainstHiderPos(
+    TrackedQuestion q,
+    GeoPoint hiderPos, {
+    required bool clearAnswerWait,
+  }) {
+    switch (q) {
+      case RadarQuestion r:
+        final eval = AutoAnswerEngine.evaluateRadar(
+          center: r.center,
+          radiusMeters: r.radiusMeters,
+          hiderPosition: hiderPos,
+        );
+        return r.copyWith(
+          positiveOutcome: eval.isHit,
+          isAwaitingHiderGps: false,
+          clearAnswerWait: clearAnswerWait,
+        );
+      case ThermometerQuestion t:
+        final eval = AutoAnswerEngine.evaluateThermometer(
+          start: t.start,
+          end: t.end,
+          hiderPosition: hiderPos,
+        );
+        return t.copyWith(
+          positiveOutcome: eval.isHotter,
+          isAwaitingHiderGps: false,
+          clearAnswerWait: clearAnswerWait,
+        );
+      case MeasuringQuestion m:
+        final eval = AutoAnswerEngine.evaluateMeasuring(
+          seekerPosition: m.seekerPosition,
+          hiderPosition: hiderPos,
+          landmarks: m.landmarks,
+        );
+        if (eval == null) return q;
+        return m.copyWith(
+          positiveOutcome: eval.isCloser,
+          isAwaitingHiderGps: false,
+          clearAnswerWait: clearAnswerWait,
+        );
+      case MatchingQuestion m:
+        if (m.isDistrictMatch) {
+          final same = m.districtPolygon.length >= 3 &&
+              MapGeometryEngine.isPointInRing(hiderPos, m.districtPolygon);
+          return m.copyWith(
+            positiveOutcome: same,
+            isAwaitingHiderGps: false,
+            clearAnswerWait: clearAnswerWait,
+          );
+        }
+        final eval = AutoAnswerEngine.evaluateMatchingLandmark(
+          seekerPosition: m.seekerPosition,
+          hiderPosition: hiderPos,
+          landmarks: m.landmarks,
+        );
+        if (eval == null) return q;
+        return m.copyWith(
+          positiveOutcome: eval.isSame,
+          isAwaitingHiderGps: false,
+          clearAnswerWait: clearAnswerWait,
+        );
+    }
+  }
+
+  /// Returns the live GPS-evaluated answer label for a pending question [q]
+  /// based on the Hider's current GPS position (or `null` if awaiting GPS).
+  String? livePendingAnswerLabel(TrackedQuestion q) {
+    final hiderPos = effectiveHiderGroupLocation;
+    if (hiderPos != null && q.isWaitingForAnswer) {
+      return _evaluateQuestionAgainstHiderPos(
+        q,
+        hiderPos,
+        clearAnswerWait: false,
+      ).answerLabel;
+    }
+    if (q.isAwaitingHiderGps) return null;
+    return q.answerLabel;
+  }
+
+  /// Evaluates questions that were **held** past the 5-minute countdown due to
+  /// missing Hider GPS (`isHeldForMissingGps`, or when Debug Skip Wait is on)
+  /// as soon as Hider GPS arrives. Questions whose 5-minute timer is still
+  /// running are NOT answered early so the Hider can move and choose when to answer.
+  Future<void> _resolveAwaitingGpsQuestionsIfPossible({
+    bool publishToLobby = true,
+  }) async {
+    final hiderPos = effectiveHiderGroupLocation;
+    if (hiderPos == null) return;
+    final hasReadyHeld = _activeGame.questions.any(
+      (q) =>
+          q.isAwaitingHiderGps &&
+          (q.isHeldForMissingGps || _debugDisableQuestionWait),
+    );
+    if (!hasReadyHeld) return;
+
+    final prevQuestions = _activeGame.questions;
+    var anyChanged = false;
+    final resolved = prevQuestions.map((q) {
+      if (!q.isAwaitingHiderGps) return q;
+      if (!q.isHeldForMissingGps && !_debugDisableQuestionWait) {
+        // Keep waiting while the 5-minute timer is still active so Hiders can move.
+        return q;
+      }
+      final next = _evaluateQuestionAgainstHiderPos(
+        q,
+        hiderPos,
+        clearAnswerWait: true,
+      );
+      if (!next.isAwaitingHiderGps) {
+        anyChanged = true;
+      }
+      return next;
+    }).toList();
+    if (!anyChanged) return;
+
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        questions: resolved,
+        questionTimer: _nextTimerForQuestions(resolved),
+      ),
+      recompute: true,
+    );
+    _syncTicker();
+    _notifyQuestionChanges(previous: prevQuestions, next: resolved);
+    if (publishToLobby &&
+        _activeGame.lobby.enabled &&
+        _activeGame.lobby.roomCode.trim().isNotEmpty) {
+      _hasPendingQuestionsPublish = true;
+      await _publishQuestionsToLobby();
+    }
+    notifyListeners();
   }
 
   Future<({bool isHit, double distanceMeters})?> autoAnswerRadar({
     required GeoPoint center,
     required double radiusMeters,
     String notes = '',
+    bool isCustomRadius = false,
   }) async {
     final hiderPos = effectiveHiderGroupLocation;
-    if (hiderPos == null) return null;
+    if (hiderPos == null) {
+      await addRadarQuestion(
+        center: center,
+        radiusMeters: radiusMeters,
+        isHit: false,
+        notes: notes,
+        answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+        isAwaitingHiderGps: true,
+        isCustomRadius: isCustomRadius,
+      );
+      return null;
+    }
     final eval = AutoAnswerEngine.evaluateRadar(
       center: center,
       radiusMeters: radiusMeters,
@@ -1796,11 +2768,8 @@ class GameController extends ChangeNotifier {
       radiusMeters: radiusMeters,
       isHit: eval.isHit,
       notes: notes,
-      answerAvailableAtEpochMs: _debugDisableQuestionWait
-          ? null
-          : DateTime.now()
-              .add(const Duration(minutes: 5))
-              .millisecondsSinceEpoch,
+      answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+      isCustomRadius: isCustomRadius,
     );
     return eval;
   }
@@ -1817,7 +2786,18 @@ class GameController extends ChangeNotifier {
     String notes = '',
   }) async {
     final hiderPos = effectiveHiderGroupLocation;
-    if (hiderPos == null) return null;
+    if (hiderPos == null) {
+      await addThermometerQuestion(
+        start: start,
+        end: end,
+        isHotter: false,
+        targetDistanceMeters: targetDistanceMeters,
+        notes: notes,
+        answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+        isAwaitingHiderGps: true,
+      );
+      return null;
+    }
     final eval = AutoAnswerEngine.evaluateThermometer(
       start: start,
       end: end,
@@ -1829,11 +2809,7 @@ class GameController extends ChangeNotifier {
       isHotter: eval.isHotter,
       targetDistanceMeters: targetDistanceMeters,
       notes: notes,
-      answerAvailableAtEpochMs: _debugDisableQuestionWait
-          ? null
-          : DateTime.now()
-              .add(const Duration(minutes: 5))
-              .millisecondsSinceEpoch,
+      answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
     );
     return eval;
   }
@@ -1850,8 +2826,21 @@ class GameController extends ChangeNotifier {
     String customLabel = '',
     String notes = '',
   }) async {
+    if (landmarks.isEmpty) return null;
     final hiderPos = effectiveHiderGroupLocation;
-    if (hiderPos == null) return null;
+    if (hiderPos == null) {
+      await addMeasuringQuestion(
+        seekerPosition: seekerPosition,
+        landmarks: landmarks,
+        category: category,
+        isCloser: false,
+        customLabel: customLabel,
+        notes: notes,
+        answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+        isAwaitingHiderGps: true,
+      );
+      return null;
+    }
     final eval = AutoAnswerEngine.evaluateMeasuring(
       seekerPosition: seekerPosition,
       hiderPosition: hiderPos,
@@ -1865,11 +2854,7 @@ class GameController extends ChangeNotifier {
       isCloser: eval.isCloser,
       customLabel: customLabel,
       notes: notes,
-      answerAvailableAtEpochMs: _debugDisableQuestionWait
-          ? null
-          : DateTime.now()
-              .add(const Duration(minutes: 5))
-              .millisecondsSinceEpoch,
+      answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
     );
     return eval;
   }
@@ -1888,8 +2873,21 @@ class GameController extends ChangeNotifier {
     String customLabel = '',
     String notes = '',
   }) async {
+    if (landmarks.isEmpty) return null;
     final hiderPos = effectiveHiderGroupLocation;
-    if (hiderPos == null) return null;
+    if (hiderPos == null) {
+      await addMatchingQuestion(
+        seekerPosition: seekerPosition,
+        landmarks: landmarks,
+        category: category,
+        isSame: false,
+        customLabel: customLabel,
+        notes: notes,
+        answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+        isAwaitingHiderGps: true,
+      );
+      return null;
+    }
     final eval = AutoAnswerEngine.evaluateMatchingLandmark(
       seekerPosition: seekerPosition,
       hiderPosition: hiderPos,
@@ -1903,11 +2901,7 @@ class GameController extends ChangeNotifier {
       isSame: eval.isSame,
       customLabel: customLabel,
       notes: notes,
-      answerAvailableAtEpochMs: _debugDisableQuestionWait
-          ? null
-          : DateTime.now()
-              .add(const Duration(minutes: 5))
-              .millisecondsSinceEpoch,
+      answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
     );
     return eval;
   }
@@ -1922,13 +2916,25 @@ class GameController extends ChangeNotifier {
     DistrictBoundary? district,
     String notes = '',
   }) async {
+    final seekerDistrict = district ?? findDistrictForPoint(seekerPosition);
+    if (seekerDistrict == null) return null;
     final hiderPos = effectiveHiderGroupLocation;
-    if (hiderPos == null) return null;
+    if (hiderPos == null) {
+      await addDistrictMatchingQuestion(
+        seekerPosition: seekerPosition,
+        district: seekerDistrict,
+        isSame: false,
+        notes: notes,
+        answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+        isAwaitingHiderGps: true,
+      );
+      return null;
+    }
     final eval = AutoAnswerEngine.evaluateMatchingDistrict(
       seekerPosition: seekerPosition,
       hiderPosition: hiderPos,
       districts: _activeGame.districts,
-      overrideSeekerDistrict: district,
+      overrideSeekerDistrict: seekerDistrict,
     );
     if (eval == null) return null;
     await addDistrictMatchingQuestion(
@@ -1936,11 +2942,7 @@ class GameController extends ChangeNotifier {
       district: eval.seekerDistrict,
       isSame: eval.isSame,
       notes: notes,
-      answerAvailableAtEpochMs: _debugDisableQuestionWait
-          ? null
-          : DateTime.now()
-              .add(const Duration(minutes: 5))
-              .millisecondsSinceEpoch,
+      answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
     );
     return eval;
   }
@@ -1954,19 +2956,30 @@ class GameController extends ChangeNotifier {
       updatedAt: DateTime.now(),
       updatedBy: _activeGame.lobby.playerName,
     );
-    final nextLobby = _activeGame.role == PlayerRole.seeker
+    final rawNext = _activeGame.role == PlayerRole.seeker
         ? _activeGame.lobby.copyWith(seekerGroupGps: reading)
         : _activeGame.lobby.copyWith(hiderGroupGps: reading);
-    await _updateActiveGame(_activeGame.copyWith(lobby: nextLobby));
+    final nextLobby = _withLocalPlayerUpserted(rawNext);
+    final shouldRecomputePreview = _activeGame.role == PlayerRole.hider &&
+        _hiderPreviewPendingQuestionIds.isNotEmpty;
+    await _updateActiveGame(
+      _activeGame.copyWith(lobby: nextLobby),
+      recompute: shouldRecomputePreview,
+    );
+    if (_activeGame.role == PlayerRole.hider) {
+      await _resolveAwaitingGpsQuestionsIfPossible(
+        publishToLobby: publishIfLive,
+      );
+    }
     if (publishIfLive &&
         nextLobby.liveSyncEnabled &&
-        nextLobby.roomCode.trim().isNotEmpty) {
-      await _lobbySyncService.publishGroupLocation(
-        roomCode: nextLobby.roomCode,
+        nextLobby.roomCode.trim().isNotEmpty &&
+        _shouldPublishLocation(nextLobby.roomCode, _activeGame.role, point)) {
+      await _publishGroupLocationWithBackoff(
+        lobby: nextLobby,
         team: _activeGame.role,
         location: point,
         playerName: nextLobby.playerName,
-        relayBaseUrl: nextLobby.relayBaseUrl,
       );
     }
   }
@@ -1975,6 +2988,10 @@ class GameController extends ChangeNotifier {
     final l = _activeGame.lobby;
     if (!l.enabled || l.roomCode.trim().isEmpty) {
       _hasPendingQuestionsPublish = false;
+      return;
+    }
+    if (_isLobbyBackedOff) {
+      _hasPendingQuestionsPublish = true;
       return;
     }
     final batchId = _uuid.v4();
@@ -1989,7 +3006,7 @@ class GameController extends ChangeNotifier {
     );
     if (res.isSuccess) {
       _hasPendingQuestionsPublish = false;
-      _lastAppliedQuestionsBatchId = batchId;
+      _appliedQuestionsBatchIds.add(batchId);
       if (sentAtMs > _lastSyncedQuestionsUpdatedAtMs) {
         _lastSyncedQuestionsUpdatedAtMs = sentAtMs;
       }
@@ -2006,6 +3023,8 @@ class GameController extends ChangeNotifier {
 
   /// Resolves any pending 5-minute waiting questions immediately (e.g. timer
   /// elapsed, Hider sends early answer, or Debug Skip Wait enabled).
+  /// Questions still missing Hider GPS are evaluated if GPS is now available;
+  /// otherwise their timer ends and they remain held until Hider GPS arrives.
   Future<void> revealPendingQuestionAnswersNow({
     bool publishToLobby = true,
   }) async {
@@ -2017,9 +3036,25 @@ class GameController extends ChangeNotifier {
     _isRevealingPendingQuestions = true;
     try {
       final prevQuestions = _activeGame.questions;
-      final revealed = _activeGame.questions
-          .map((q) => q.copyWith(clearAnswerWait: true))
-          .toList();
+      final hiderPos = effectiveHiderGroupLocation;
+      final revealed = prevQuestions.map((q) {
+        if (!q.isWaitingForAnswer && q.answerAvailableAtEpochMs == null) {
+          return q;
+        }
+        if (hiderPos != null) {
+          // Evaluate against the Hider's GPS at the moment the timer expires.
+          return _evaluateQuestionAgainstHiderPos(
+            q,
+            hiderPos,
+            clearAnswerWait: true,
+          );
+        }
+        if (q.isAwaitingHiderGps) {
+          // Timer elapsed, but Hider GPS is still missing: hold question until GPS arrives.
+          return q.copyWith(clearAnswerWait: true, isAwaitingHiderGps: true);
+        }
+        return q.copyWith(clearAnswerWait: true);
+      }).toList();
       final nextTimer = _debugDisableQuestionWait || hasAnyPendingField
           ? const CountdownTimerState(
               totalSeconds: 300,
@@ -2027,6 +3062,9 @@ class GameController extends ChangeNotifier {
               isRunning: false,
             )
           : _activeGame.questionTimer;
+      _hiderPreviewPendingQuestionIds.removeWhere(
+        (id) => !revealed.any((q) => q.id == id && q.isWaitingForAnswer),
+      );
       await _updateActiveGame(
         _activeGame.copyWith(
           questions: revealed,
@@ -2092,8 +3130,9 @@ class GameController extends ChangeNotifier {
   }
 
   CountdownTimerState _nextTimerForQuestions(List<TrackedQuestion> questions) {
-    final stillWaiting = questions.any((q) => q.isWaitingForAnswer);
-    return (stillWaiting && !_debugDisableQuestionWait)
+    final stillCountingDown =
+        questions.any((q) => q.answerWaitRemainingSeconds > 0);
+    return (stillCountingDown && !_debugDisableQuestionWait)
         ? _activeGame.questionTimer
         : const CountdownTimerState(
             totalSeconds: 300,
@@ -2104,18 +3143,41 @@ class GameController extends ChangeNotifier {
 
   /// Lets the Hider choose or confirm the answer to a pending [questionId]
   /// early, ending its waiting timer, recomputing map area, and syncing to Seekers.
-  Future<void> answerQuestionEarly(
+  /// If the question is still awaiting Hider GPS and no explicit [outcome] was
+  /// provided, attempts to fetch Hider GPS first; returns `false` if still unavailable.
+  Future<bool> answerQuestionEarly(
     String questionId, {
     bool? outcome,
   }) async {
-    if (_activeGame.role != PlayerRole.hider) return;
+    if (_activeGame.role != PlayerRole.hider) return false;
+    final target = _activeGame.questions
+        .where((q) => q.id == questionId)
+        .firstOrNull;
+    if (target == null) return false;
+
+    GeoPoint? hiderPos = effectiveHiderGroupLocation;
+    if (target.isAwaitingHiderGps && outcome == null && hiderPos == null) {
+      hiderPos = await fetchCurrentLocation();
+      if (hiderPos == null) return false;
+    }
+
     final updated = _activeGame.questions.map((q) {
       if (q.id != questionId) return q;
+      if (outcome == null && hiderPos != null) {
+        // Always evaluate from the Hider's current GPS at the moment they answer.
+        return _evaluateQuestionAgainstHiderPos(
+          q,
+          hiderPos,
+          clearAnswerWait: true,
+        );
+      }
       return q.copyWith(
         positiveOutcome: outcome ?? q.currentOutcome,
+        isAwaitingHiderGps: false,
         clearAnswerWait: true,
       );
     }).toList();
+    _hiderPreviewPendingQuestionIds.remove(questionId);
     await _updateActiveGame(
       _activeGame.copyWith(
         questions: updated,
@@ -2130,6 +3192,7 @@ class GameController extends ChangeNotifier {
       await _publishQuestionsToLobby();
     }
     notifyListeners();
+    return true;
   }
 
   Future<void> _appendQuestion(TrackedQuestion question) async {
@@ -2160,6 +3223,9 @@ class GameController extends ChangeNotifier {
   }
 
   Future<void> _applyQuestionListChange(List<TrackedQuestion> updated) async {
+    _hiderPreviewPendingQuestionIds.removeWhere(
+      (id) => !updated.any((q) => q.id == id && q.isWaitingForAnswer),
+    );
     await _updateActiveGame(
       _activeGame.copyWith(
         questions: updated,
@@ -2174,6 +3240,24 @@ class GameController extends ChangeNotifier {
   }
 
   Future<void> toggleQuestionActive(String id) async {
+    final target =
+        _activeGame.questions.where((q) => q.id == id).firstOrNull;
+    if (target == null) return;
+
+    if (target.isWaitingForAnswer) {
+      // Only Hiders can locally toggle pending questions to preview how
+      // answering from their current GPS affects the map.
+      if (_activeGame.role != PlayerRole.hider) return;
+      if (_hiderPreviewPendingQuestionIds.contains(id)) {
+        _hiderPreviewPendingQuestionIds.remove(id);
+      } else {
+        _hiderPreviewPendingQuestionIds.add(id);
+      }
+      _recomputeRegion();
+      notifyListeners();
+      return;
+    }
+
     final updated = _activeGame.questions
         .map((q) => q.id == id ? q.copyWith(isActive: !q.isActive) : q)
         .toList();
@@ -2181,17 +3265,23 @@ class GameController extends ChangeNotifier {
       _activeGame.copyWith(questions: updated),
       recompute: true,
     );
-    _hasPendingQuestionsPublish = true;
-    await _publishQuestionsToLobby();
+    // Only Seekers sync question active toggles to the lobby; Hiders toggle locally.
+    if (_activeGame.role != PlayerRole.hider) {
+      _hasPendingQuestionsPublish = true;
+      await _publishQuestionsToLobby();
+    }
     notifyListeners();
   }
 
   Future<void> removeQuestion(String id) async {
+    if (_activeGame.role == PlayerRole.hider) return;
+    _hiderPreviewPendingQuestionIds.remove(id);
     final updated = _activeGame.questions.where((q) => q.id != id).toList();
     await _applyQuestionListChange(updated);
   }
 
   Future<void> undoLastQuestion() async {
+    if (_activeGame.role == PlayerRole.hider) return;
     if (_activeGame.questions.isEmpty) return;
     _redoQuestions.add(_activeGame.questions.last);
     final updated = _activeGame.questions
@@ -2200,14 +3290,17 @@ class GameController extends ChangeNotifier {
   }
 
   Future<void> redoLastQuestion() async {
+    if (_activeGame.role == PlayerRole.hider) return;
     if (_redoQuestions.isEmpty) return;
     final restored = _redoQuestions.removeLast();
     await _applyQuestionListChange([..._activeGame.questions, restored]);
   }
 
   Future<void> clearAllQuestions() async {
+    if (_activeGame.role == PlayerRole.hider) return;
     if (_activeGame.questions.isEmpty) return;
     _redoQuestions.clear();
+    _hiderPreviewPendingQuestionIds.clear();
     await _applyQuestionListChange(const []);
   }
 
@@ -2216,7 +3309,11 @@ class GameController extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   Future<void> setGameSize(GameSize size) async {
-    final hidingSeconds = size.hidingPeriodMinutes * 60;
+    if (isSetupLocked) return;
+    final effectiveMinutes = size == GameSize.custom
+        ? _activeGame.customHidingPeriodMinutes
+        : size.hidingPeriodMinutes;
+    final hidingSeconds = effectiveMinutes * 60;
     await _updateActiveGame(
       _activeGame.copyWith(
         size: size,
@@ -2230,18 +3327,73 @@ class GameController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> setRole(PlayerRole role) async {
-    await _updateActiveGame(_activeGame.copyWith(role: role));
+  /// Updates the Custom Game Size settings (hiding period in minutes and
+  /// station hiding zone radius in meters) while Game Setup is unlocked.
+  Future<void> setCustomGameSizeSettings({
+    int? hidingMinutes,
+    double? hidingZoneRadiusMeters,
+  }) async {
+    if (isSetupLocked) return;
+    final nextMinutes = hidingMinutes != null
+        ? hidingMinutes.clamp(1, 10080)
+        : _activeGame.customHidingPeriodMinutes;
+    final nextRadius = hidingZoneRadiusMeters != null
+        ? hidingZoneRadiusMeters.clamp(50.0, 50000.0)
+        : _activeGame.customHidingZoneRadiusMeters;
+    final updated = _activeGame.copyWith(
+      customHidingPeriodMinutes: nextMinutes,
+      customHidingZoneRadiusMeters: nextRadius,
+    );
+    final hidingSeconds = updated.effectiveHidingPeriodMinutes * 60;
+    await _updateActiveGame(
+      updated.copyWith(
+        hidingTimer: CountdownTimerState(
+          totalSeconds: hidingSeconds,
+          remainingSeconds: hidingSeconds,
+          isRunning: false,
+        ),
+      ),
+    );
+    notifyListeners();
+  }
+
+  Future<void> setRole(PlayerRole role, {bool forceDebug = false}) async {
+    if (isTeamsLocked && !forceDebug) return;
+    final nextLobby = _withLocalPlayerUpserted(
+      _activeGame.lobby,
+      roleOverride: role,
+    );
+    await _updateActiveGame(
+      _activeGame.copyWith(role: role, lobby: nextLobby),
+    );
+    if (nextLobby.enabled &&
+        nextLobby.liveSyncEnabled &&
+        nextLobby.roomCode.trim().isNotEmpty &&
+        _activeGame.phase == GamePhase.lobby) {
+      _hasPendingPresencePublish = true;
+      unawaited(publishLobbyPresence());
+    }
     notifyListeners();
   }
 
   Future<void> completeSetup() => setSetupComplete(true);
 
-  Future<void> reopenSetup() => setSetupComplete(false);
-
   Future<void> setSetupComplete(bool complete) async {
-    await _updateActiveGame(_activeGame.copyWith(isSetupComplete: complete));
+    // Once Game Setup is finalized for a game, it remains locked until a new game is started.
+    if (!complete && _activeGame.isSetupComplete) return;
+    final nextPhase = complete
+        ? (_activeGame.phase == GamePhase.setup
+            ? GamePhase.playing
+            : _activeGame.phase)
+        : GamePhase.setup;
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        isSetupComplete: complete,
+        phase: nextPhase,
+      ),
+    );
     _activeTool = MapPlacementTool.none;
+    _syncLobbyTicker();
     if (complete &&
         _activeGame.lobby.enabled &&
         _activeGame.lobby.isHost &&
@@ -2249,6 +3401,359 @@ class GameController extends ChangeNotifier {
       unawaited(publishGameSetupToLobby());
     }
     notifyListeners();
+  }
+
+  /// Finalizes & locks Host Game Setup, generates/keeps a room code,
+  /// opens the Lobby Waiting Room, and publishes the setup for players to join.
+  /// Requires at least 1 active train station so Hiding Zone selection can run.
+  Future<LobbyPublishResult> finishHostSetupAndOpenLobby({
+    String? roomCode,
+    bool publishSetup = true,
+  }) async {
+    if (_activeGame.activeStations.isEmpty) {
+      return const LobbyPublishResult.failure(
+        'Add or load at least 1 train station before opening the lobby.',
+      );
+    }
+    final existingCode =
+        LobbySyncService.normalizeRoomCode(_activeGame.lobby.roomCode);
+    final requestedCode = LobbySyncService.normalizeRoomCode(roomCode ?? '');
+    final chosenCode = requestedCode.isNotEmpty
+        ? requestedCode
+        : (existingCode.isNotEmpty
+            ? existingCode
+            : LobbySyncService.generateRoomCode());
+    final nextLobby = _withLocalPlayerUpserted(
+      _activeGame.lobby.copyWith(
+        enabled: true,
+        isHost: true,
+        roomCode: chosenCode,
+        liveSyncEnabled: true,
+      ),
+    );
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        isSetupComplete: true,
+        phase: GamePhase.lobby,
+        lobby: nextLobby,
+      ),
+    );
+    _activeTool = MapPlacementTool.none;
+    _syncLobbyTicker();
+    if (publishSetup) {
+      _hasPendingSetupPublish = true;
+      unawaited(() async {
+        final res = await publishGameSetupToLobby();
+        if (res.isSuccess && !_isDisposed) {
+          await publishLobbyPresence(force: true);
+        }
+      }());
+    }
+    notifyListeners();
+    return const LobbyPublishResult.success();
+  }
+
+  /// Host-authoritative transition out of the Lobby Waiting Room.
+  /// Starts the hiding period countdown timer (`GamePhase.hiding`) — or skips
+  /// straight to `GamePhase.selectingZone` if Debug Skip Hiding Timer is active.
+  Future<LobbyPublishResult> startGameFromLobby({
+    int? hidingDurationSecondsOverride,
+  }) async {
+    var nextLobby = _withLocalPlayerUpserted(_activeGame.lobby);
+    // Pull any recent guest role/presence updates before locking teams.
+    if (nextLobby.enabled &&
+        nextLobby.isHost &&
+        nextLobby.liveSyncEnabled &&
+        nextLobby.roomCode.trim().isNotEmpty &&
+        !_isSyncingLobby &&
+        !_isLobbyBackedOff) {
+      final quickPoll = await _lobbySyncService.pollRoom(
+        roomCode: nextLobby.roomCode,
+        relayBaseUrl: nextLobby.relayBaseUrl,
+        since: '5m',
+      );
+      if (_isDisposed) return const LobbyPublishResult.failure('Disposed');
+      if (quickPoll.isSuccess) {
+        if (quickPoll.latestServerEventTimeSeconds != null) {
+          _lastPollUnixSeconds = quickPoll.latestServerEventTimeSeconds;
+        }
+        if (quickPoll.playerUpdates != null &&
+            quickPoll.playerUpdates!.isNotEmpty) {
+          nextLobby = _withLocalPlayerUpserted(
+            nextLobby.copyWith(
+              players: _mergePlayerUpdates(
+                nextLobby.players,
+                quickPoll.playerUpdates!,
+                sortDeterministically: _activeGame.roundNumber == 1,
+              ),
+            ),
+          );
+        }
+      } else if (quickPoll.isRateLimited) {
+        _applyLobbyRateLimit(quickPoll.retryAfterSeconds);
+      }
+    }
+
+    if (_activeGame.activeStations.isEmpty) {
+      return const LobbyPublishResult.failure(
+        'Cannot start game without at least 1 train station.',
+      );
+    }
+    if (nextLobby.enabled &&
+        nextLobby.isHost &&
+        nextLobby.hiderPlayers.isEmpty) {
+      return const LobbyPublishResult.failure(
+        'Assign at least 1 Hider before starting the game.',
+      );
+    }
+    final nowMs = _nextMonotonicControlTs();
+    final hidingSeconds = hidingDurationSecondsOverride ??
+        (_activeGame.effectiveHidingPeriodMinutes * 60);
+    final skipTimer = _debugSkipHidingTimer || hidingSeconds <= 0;
+    final nextPhase = skipTimer ? GamePhase.selectingZone : GamePhase.hiding;
+    final nextHidingTimer = skipTimer
+        ? CountdownTimerState(
+            totalSeconds: hidingSeconds > 0 ? hidingSeconds : 0,
+            remainingSeconds: 0,
+            isRunning: false,
+          )
+        : CountdownTimerState(
+            totalSeconds: hidingSeconds,
+            remainingSeconds: hidingSeconds,
+            isRunning: true,
+            lastStartedAtEpochMs: nowMs,
+          );
+    final hidingEndsAtMs = skipTimer ? null : (nowMs + hidingSeconds * 1000);
+
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        isSetupComplete: true,
+        phase: nextPhase,
+        clearHidingStation: true,
+        hidingTimer: nextHidingTimer,
+        lobby: nextLobby,
+      ),
+    );
+    _activeTool = MapPlacementTool.none;
+    _syncTicker();
+    _syncLobbyTicker();
+    notifyListeners();
+
+    return _publishOrQueueControlEvent(
+      LobbyControlEvent(
+        action: 'start_game',
+        phase: nextPhase,
+        roundNumber: _activeGame.roundNumber,
+        ts: nowMs,
+        eventId: _uuid.v4(),
+        senderId: localPlayerId,
+        players: nextLobby.players,
+        hidingEndsAtEpochMs: hidingEndsAtMs,
+        debugModeEnabled: nextLobby.debugModeEnabled,
+      ),
+    );
+  }
+
+  /// Finishes the hiding countdown and advances to the Hiding Zone selection step.
+  /// Set [broadcastToLobby] to `true` when manually aborted early so synced
+  /// lobby devices advance together.
+  Future<void> completeHidingTimerNow({bool broadcastToLobby = false}) async {
+    if (_isFinishingHidingTimer || _activeGame.phase != GamePhase.hiding) {
+      return;
+    }
+    _isFinishingHidingTimer = true;
+    try {
+      final nowMs = broadcastToLobby
+          ? _nextMonotonicControlTs()
+          : DateTime.now().millisecondsSinceEpoch;
+      await _updateActiveGame(
+        _activeGame.copyWith(
+          phase: GamePhase.selectingZone,
+          hidingTimer: _activeGame.hidingTimer.copyWith(
+            remainingSeconds: 0,
+            isRunning: false,
+            clearStart: true,
+          ),
+        ),
+      );
+      _syncTicker();
+      if (!_isDisposed) {
+        notifyListeners();
+      }
+      if (broadcastToLobby) {
+        final l = _activeGame.lobby;
+        unawaited(
+          _publishOrQueueControlEvent(
+            LobbyControlEvent(
+              action: 'hiding_timer_aborted',
+              phase: GamePhase.selectingZone,
+              roundNumber: _activeGame.roundNumber,
+              ts: nowMs,
+              eventId: _uuid.v4(),
+              senderId: localPlayerId,
+              debugModeEnabled: l.debugModeEnabled,
+            ),
+          ),
+        );
+      }
+    } finally {
+      _isFinishingHidingTimer = false;
+    }
+  }
+
+  /// Lead Hider confirms the round's Hiding Zone and transitions all devices
+  /// into active gameplay (`GamePhase.playing`).
+  Future<LobbyPublishResult> confirmHidingZoneAndStartPlaying({
+    GeoPoint? station,
+  }) async {
+    if (_activeGame.phase != GamePhase.selectingZone) {
+      return const LobbyPublishResult.failure(
+        'Game is not in the Hiding Zone selection step.',
+      );
+    }
+    if (_activeGame.lobby.enabled &&
+        _activeGame.lobby.players.isNotEmpty &&
+        !isLeadHider) {
+      return const LobbyPublishResult.failure(
+        'Only the first person in the Hider Team list can select the Hiding Zone.',
+      );
+    }
+    final chosen = station ?? _activeGame.hidingStation;
+    if (chosen == null) {
+      return const LobbyPublishResult.failure(
+        'Select one of the loaded train stations to pick a Hiding Zone first.',
+      );
+    }
+    final stations = _activeGame.activeStations;
+    if (stations.isEmpty) {
+      return const LobbyPublishResult.failure(
+        'No train stations loaded — a Hiding Zone must be one of the train stations.',
+      );
+    }
+    final matchingStation = stations
+        .where((s) => GeoMath.haversineMeters(s.location, chosen) < 1.0)
+        .firstOrNull;
+    if (matchingStation == null) {
+      return const LobbyPublishResult.failure(
+        'Hiding Zone must be centered on one of the loaded train stations.',
+      );
+    }
+
+    final nowMs = _nextMonotonicControlTs();
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        hidingStation: matchingStation.location,
+        phase: GamePhase.playing,
+        isSetupComplete: true,
+      ),
+    );
+    _activeTool = MapPlacementTool.none;
+    notifyListeners();
+
+    final l = _activeGame.lobby;
+    return _publishOrQueueControlEvent(
+      LobbyControlEvent(
+        action: 'zone_selected',
+        phase: GamePhase.playing,
+        roundNumber: _activeGame.roundNumber,
+        ts: nowMs,
+        eventId: _uuid.v4(),
+        senderId: localPlayerId,
+        hidingStation: matchingStation.location,
+        debugModeEnabled: l.debugModeEnabled,
+      ),
+    );
+  }
+
+  /// Ends the active round (Hider-only), resets per-round progress while
+  /// keeping Game Setup locked, rotates teams round-robin preserving Hider team
+  /// size, and returns everyone to the Lobby for the next round.
+  Future<LobbyPublishResult> endRoundAndPrepareNextRound() async {
+    if (_activeGame.phase != GamePhase.playing) {
+      return const LobbyPublishResult.failure(
+        'Cannot end round outside of active gameplay.',
+      );
+    }
+    if (_activeGame.role != PlayerRole.hider) {
+      return const LobbyPublishResult.failure(
+        'Only Hiders can mark the round as over.',
+      );
+    }
+
+    final nowMs = _nextMonotonicControlTs();
+    final currentLobby = _withLocalPlayerUpserted(_activeGame.lobby);
+    final rotatedPlayers = GameLobbyState.rotateTeamsRoundRobin(
+      currentLobby.players,
+    ).map((p) => p.copyWith(updatedAtEpochMs: nowMs)).toList();
+    final nextLobby = currentLobby.copyWith(players: rotatedPlayers);
+    final selfEntry = rotatedPlayers
+        .where((p) => p.id == localPlayerId)
+        .firstOrNull;
+    final nextRole = selfEntry?.role ?? PlayerRole.seeker;
+    final nextRound = _activeGame.roundNumber + 1;
+    final hidingSeconds = _activeGame.effectiveHidingPeriodMinutes * 60;
+
+    if (nowMs > _lastSyncedQuestionsUpdatedAtMs) {
+      _lastSyncedQuestionsUpdatedAtMs = nowMs;
+    }
+    _hasPendingQuestionsPublish = false;
+    _lastPublishedPresenceSignature = null;
+    _redoQuestions.clear();
+    _hiderPreviewPendingQuestionIds.clear();
+    _pendingClearedCurseAlerts.clear();
+    _pendingSeekerAnswerAlerts.clear();
+    _draftRadarCenter = null;
+    _draftRadarRadiusMeters = null;
+    _draftThermoStart = null;
+    _draftThermoEnd = null;
+    _draftThermoTargetMeters = null;
+    _draftMeasuringSeeker = null;
+    _draftMeasuringLandmarks.clear();
+    _draftMeasuringLandmarkNames.clear();
+    _activeTool = MapPlacementTool.none;
+
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        role: nextRole,
+        phase: GamePhase.lobby,
+        roundNumber: nextRound,
+        isSetupComplete: true,
+        questions: const [],
+        cards: const [],
+        clearHidingStation: true,
+        hidingTimer: CountdownTimerState(
+          totalSeconds: hidingSeconds,
+          remainingSeconds: hidingSeconds,
+          isRunning: false,
+        ),
+        questionTimer: const CountdownTimerState(
+          totalSeconds: 300,
+          remainingSeconds: 300,
+          isRunning: false,
+        ),
+        runElapsedSeconds: 0,
+        runTimerRunning: false,
+        clearRunStart: true,
+        lobby: nextLobby,
+      ),
+      recompute: true,
+    );
+    _syncTicker();
+    _syncLobbyTicker();
+    notifyListeners();
+
+    return _publishOrQueueControlEvent(
+      LobbyControlEvent(
+        action: 'round_over',
+        phase: GamePhase.lobby,
+        roundNumber: nextRound,
+        ts: nowMs,
+        eventId: _uuid.v4(),
+        senderId: localPlayerId,
+        players: rotatedPlayers,
+        debugModeEnabled: nextLobby.debugModeEnabled,
+      ),
+    );
   }
 
   Future<void> setHidingStation(GeoPoint? station) async {
@@ -2263,14 +3768,19 @@ class GameController extends ChangeNotifier {
   Future<void> createGame({
     required String name,
     required GameSize size,
+    int customHidingPeriodMinutes = 60,
+    double customHidingZoneRadiusMeters = 500,
   }) async {
     final created = JetLagGame.createDefault(
       id: _uuid.v4(),
       name: name.trim().isEmpty ? 'Hide & Seek (${size.label})' : name.trim(),
       size: size,
+      customHidingPeriodMinutes: customHidingPeriodMinutes,
+      customHidingZoneRadiusMeters: customHidingZoneRadiusMeters,
     );
     _games = [created, ..._games];
     _activeGame = created;
+    _hiderPreviewPendingQuestionIds.clear();
     clearQuestionDrafts();
     _recomputeRegion();
     _syncTicker();
@@ -2283,6 +3793,7 @@ class GameController extends ChangeNotifier {
     final found = _games.where((g) => g.id == gameId).firstOrNull;
     if (found == null) return;
     _activeGame = found;
+    _hiderPreviewPendingQuestionIds.clear();
     clearQuestionDrafts();
     _recomputeRegion();
     _syncTicker();
@@ -2318,24 +3829,34 @@ class GameController extends ChangeNotifier {
   String exportGameJson({
     JetLagGame? game,
     bool settingsAndStationsOnly = false,
+    GameExportOptions? options,
   }) {
     return _transferService.encodeGame(
       game ?? _activeGame,
       settingsAndStationsOnly: settingsAndStationsOnly,
+      options: options,
     );
   }
 
   Future<GameExportResult> exportGameToFile({
     JetLagGame? game,
     bool settingsAndStationsOnly = false,
+    GameExportOptions? options,
     String? customDirectoryOrPath,
   }) {
     return _transferService.exportGameToFile(
       game ?? _activeGame,
       settingsAndStationsOnly: settingsAndStationsOnly,
+      options: options,
       customDirectoryOrPath: customDirectoryOrPath,
     );
   }
+
+  GameTransferPreview inspectImportJson(String rawJson) =>
+      _transferService.inspectJson(rawJson);
+
+  Future<GameTransferPreview> inspectImportFile(String filePath) =>
+      _transferService.inspectFile(filePath);
 
   Future<List<ExportedFileInfo>> listExportedGameFiles() =>
       _transferService.listAvailableExportFiles();
@@ -2343,38 +3864,89 @@ class GameController extends ChangeNotifier {
   Future<GameImportResult> importGamesFromJson(
     String rawJson, {
     bool openInSetup = false,
+    bool stripRunProgress = false,
+    bool preserveHostLobbyMode = false,
+    bool replaceActiveSetup = false,
   }) async {
     final result = _transferService.decodeGames(
       rawJson,
       idGenerator: _uuid.v4,
     );
-    return _commitImportedGames(result, openInSetup: openInSetup);
+    return _commitImportedGames(
+      result,
+      openInSetup: openInSetup,
+      stripRunProgress: stripRunProgress,
+      preserveHostLobbyMode: preserveHostLobbyMode,
+      replaceActiveSetup: replaceActiveSetup,
+    );
   }
 
   Future<GameImportResult> importGamesFromFile(
     String filePath, {
     bool openInSetup = false,
+    bool stripRunProgress = false,
+    bool preserveHostLobbyMode = false,
+    bool replaceActiveSetup = false,
   }) async {
     final result = await _transferService.importGamesFromFile(
       filePath,
       idGenerator: _uuid.v4,
     );
-    return _commitImportedGames(result, openInSetup: openInSetup);
+    return _commitImportedGames(
+      result,
+      openInSetup: openInSetup,
+      stripRunProgress: stripRunProgress,
+      preserveHostLobbyMode: preserveHostLobbyMode,
+      replaceActiveSetup: replaceActiveSetup,
+    );
   }
 
   Future<GameImportResult> _commitImportedGames(
     GameImportResult result, {
     required bool openInSetup,
+    required bool stripRunProgress,
+    required bool preserveHostLobbyMode,
+    required bool replaceActiveSetup,
   }) async {
     if (!result.isSuccess) return result;
-    final imported = openInSetup
-        ? result.games.map((g) => g.copyWith(isSetupComplete: false)).toList()
-        : result.games;
-    _games = [...imported, ..._games];
+    final currentPlayerName = _activeGame.lobby.playerName;
+    final imported = result.games.map((raw) {
+      var g = stripRunProgress
+          ? GameTransferService.stripRunProgressForSetupTemplate(raw)
+          : raw;
+      if (openInSetup) {
+        g = g.copyWith(
+          isSetupComplete: false,
+          phase: GamePhase.setup,
+        );
+      }
+      if (preserveHostLobbyMode) {
+        g = g.copyWith(
+          lobby: _withLocalPlayerUpserted(
+            g.lobby.copyWith(
+              enabled: true,
+              isHost: true,
+              playerName: currentPlayerName,
+            ),
+            roleOverride: g.role,
+          ),
+        );
+      }
+      return g;
+    }).toList();
+
+    if (replaceActiveSetup && !_activeGame.isSetupComplete) {
+      final remaining =
+          _games.where((g) => g.id != _activeGame.id).toList();
+      _games = [...imported, ...remaining];
+    } else {
+      _games = [...imported, ..._games];
+    }
     _activeGame = imported.first;
     clearQuestionDrafts();
     _recomputeRegion();
     _syncTicker();
+    _syncLobbyTicker();
     await _persist();
     notifyListeners();
     return GameImportResult.success(imported);
@@ -2425,8 +3997,10 @@ class GameController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Marks a curse cleared so it disappears from active curses and notifies Hiders if Seekers cleared it.
+  /// Marks a curse cleared so it disappears from active curses and notifies Hiders.
+  /// Only Seekers are allowed to clear curses.
   Future<void> clearCurse(String curseId) async {
+    if (_activeGame.role != PlayerRole.seeker) return;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final updated = _activeGame.cards
         .map((c) => c.id == curseId
@@ -2479,7 +4053,7 @@ class GameController extends ChangeNotifier {
       _analysis = MapGeometryEngine.analyze(
         gameAreaOuter: _activeGame.gameAreaPoints,
         gameAreaPolygons: _activeGame.effectiveRegionPolygons,
-        questions: _activeGame.questions,
+        questions: effectiveQuestionsForMap,
       );
     } catch (e) {
       debugPrint('Region recompute fallback after geometry error: $e');
@@ -2498,10 +4072,19 @@ class GameController extends ChangeNotifier {
   }
 
   void _syncTicker() {
-    final needsTick =
-        _activeGame.questionTimer.isRunning || hasPendingQuestionAnswer;
+    final hasActiveQuestionCountdown =
+        _activeGame.questions.any((q) => q.answerAvailableAtEpochMs != null);
+    final needsTick = _activeGame.questionTimer.isRunning ||
+        hasActiveQuestionCountdown ||
+        (_activeGame.phase == GamePhase.hiding &&
+            _activeGame.hidingTimer.isRunning);
     if (needsTick && _ticker == null) {
       _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (_activeGame.phase == GamePhase.hiding &&
+            _activeGame.hidingTimer.effectiveRemainingSeconds() <= 0) {
+          unawaited(completeHidingTimerNow());
+          return;
+        }
         final nowMs = DateTime.now().millisecondsSinceEpoch;
         final readyToReveal = _activeGame.questions.any(
           (q) =>
@@ -2522,13 +4105,16 @@ class GameController extends ChangeNotifier {
 
   void _syncLobbyTicker() {
     final l = _activeGame.lobby;
-    final needsLobbyPoll =
-        l.enabled && l.liveSyncEnabled && l.roomCode.trim().isNotEmpty;
+    final needsLobbyPoll = l.enabled &&
+        l.liveSyncEnabled &&
+        l.roomCode.trim().isNotEmpty &&
+        _activeGame.phase != GamePhase.setup;
     if (needsLobbyPoll && _lobbyTimer == null) {
-      _lobbyTimer = Timer.periodic(const Duration(seconds: 20), (_) {
-        final backedOff = _lobbyBackoffUntil != null &&
-            DateTime.now().isBefore(_lobbyBackoffUntil!);
-        if (!_isSyncingLobby && !backedOff) {
+      // Slightly jittered 24-29s interval prevents devices on the same Wi-Fi IP
+      // from bursting synchronized requests against ntfy.sh's rate limiter.
+      final intervalSecs = 24 + math.Random().nextInt(6);
+      _lobbyTimer = Timer.periodic(Duration(seconds: intervalSecs), (_) {
+        if (!_isSyncingLobby && !_isLobbyBackedOff) {
           unawaited(syncLobbyNow());
         }
       });

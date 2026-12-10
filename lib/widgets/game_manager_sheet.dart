@@ -70,18 +70,32 @@ class _GameManagerSheet extends StatelessWidget {
                   style: Theme.of(context).textTheme.labelLarge,
                 ),
                 const SizedBox(height: 6),
-                SegmentedButton<GameSize>(
-                  segments: [
-                    for (final s in GameSize.values)
-                      ButtonSegment(
-                        value: s,
-                        label: Text(s.label),
+                if (active.isSetupComplete)
+                  Row(
+                    children: [
+                      const Icon(Icons.lock_outline, size: 16),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '${active.size.label} — locked once setup is complete. Start a new game to change scale.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
                       ),
-                  ],
-                  selected: {active.size},
-                  onSelectionChanged: (val) =>
-                      controller.setGameSize(val.first),
-                ),
+                    ],
+                  )
+                else
+                  SegmentedButton<GameSize>(
+                    segments: [
+                      for (final s in GameSize.values)
+                        ButtonSegment(
+                          value: s,
+                          label: Text(s.label),
+                        ),
+                    ],
+                    selected: {active.size},
+                    onSelectionChanged: (val) =>
+                        controller.setGameSize(val.first),
+                  ),
                 const SizedBox(height: 14),
                 Text(
                   'Saved Games (${games.length})',
@@ -96,7 +110,10 @@ class _GameManagerSheet extends StatelessWidget {
                     child: ListTile(
                       title: Text(game.name),
                       subtitle: Text(
-                        '${game.size.label} • ${game.activeStations.length} stations • ${game.questions.length} questions',
+                        '${game.size.label} • ${game.activeStations.length} stations'
+                        '${game.districts.isNotEmpty ? ' • ${game.districts.length} districts' : ''}'
+                        '${game.cachedLandmarks.values.any((l) => l.isNotEmpty) ? ' • ${game.cachedLandmarks.values.fold<int>(0, (s, l) => s + l.length)} landmarks' : ''}'
+                        ' • ${game.questions.length} questions',
                       ),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -140,6 +157,8 @@ class _GameManagerSheet extends StatelessWidget {
 
   Future<void> _showNewGameDialog(BuildContext context) async {
     final nameCtrl = TextEditingController();
+    final hidingMinCtrl = TextEditingController(text: '60');
+    final zoneRadiusCtrl = TextEditingController(text: '500');
     var size = GameSize.medium;
 
     await showDialog<void>(
@@ -165,6 +184,38 @@ class _GameManagerSheet extends StatelessWidget {
                 selected: {size},
                 onSelectionChanged: (val) => setState(() => size = val.first),
               ),
+              if (size == GameSize.custom) ...[
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: hidingMinCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          labelText: 'Hiding Time',
+                          suffixText: 'min',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: zoneRadiusCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          labelText: 'Zone Radius',
+                          suffixText: 'm',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
           actions: [
@@ -174,7 +225,18 @@ class _GameManagerSheet extends StatelessWidget {
             ),
             FilledButton(
               onPressed: () async {
-                await controller.createGame(name: nameCtrl.text, size: size);
+                final customMin =
+                    int.tryParse(hidingMinCtrl.text.trim()) ?? 60;
+                final customRadius = double.tryParse(
+                      zoneRadiusCtrl.text.trim().replaceAll(',', '.'),
+                    ) ??
+                    500.0;
+                await controller.createGame(
+                  name: nameCtrl.text,
+                  size: size,
+                  customHidingPeriodMinutes: customMin,
+                  customHidingZoneRadiusMeters: customRadius,
+                );
                 if (ctx.mounted) Navigator.of(ctx).pop();
                 if (context.mounted) Navigator.of(context).pop();
               },
@@ -185,6 +247,8 @@ class _GameManagerSheet extends StatelessWidget {
       ),
     );
     nameCtrl.dispose();
+    hidingMinCtrl.dispose();
+    zoneRadiusCtrl.dispose();
   }
 
   Future<void> _showRenameDialog(BuildContext context, String currentName) async {

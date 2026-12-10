@@ -2,7 +2,6 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../models/game_models.dart';
 import '../models/geo_models.dart';
 import '../models/question_models.dart';
 import '../models/station_models.dart';
@@ -11,7 +10,6 @@ import '../state/game_controller.dart';
 import 'debug_menu_sheet.dart';
 import 'game_manager_sheet.dart';
 import 'game_transfer_dialogs.dart';
-import 'lobby_sheet.dart';
 import 'map_tracker_tab.dart';
 import 'region_picker_widgets.dart';
 import 'station_sheet.dart';
@@ -26,11 +24,13 @@ class GameSetupScreen extends StatefulWidget {
     required this.controller,
     this.mapBuilder,
     this.onBack,
+    this.onSetupFinished,
   });
 
   final GameController controller;
   final MapCanvasBuilder? mapBuilder;
   final VoidCallback? onBack;
+  final Future<void> Function()? onSetupFinished;
 
   @override
   State<GameSetupScreen> createState() => _GameSetupScreenState();
@@ -49,6 +49,8 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
 
   late final TextEditingController _nameController;
   late final TextEditingController _customRadiusKmController;
+  late final TextEditingController _customHidingMinController;
+  late final TextEditingController _customZoneRadiusMetersController;
   final MapController _previewMapController = MapController();
 
   String _trackedGameId = '';
@@ -73,6 +75,13 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
     _customRadiusKmController = TextEditingController(
       text: (_circleRadiusMeters / 1000).toStringAsFixed(0),
     );
+    _customHidingMinController = TextEditingController(
+      text: '${widget.controller.activeGame.customHidingPeriodMinutes}',
+    );
+    _customZoneRadiusMetersController = TextEditingController(
+      text: widget.controller.activeGame.customHidingZoneRadiusMeters
+          .toStringAsFixed(0),
+    );
     widget.controller.addListener(_onControllerChanged);
   }
 
@@ -81,6 +90,8 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
     widget.controller.removeListener(_onControllerChanged);
     _nameController.dispose();
     _customRadiusKmController.dispose();
+    _customHidingMinController.dispose();
+    _customZoneRadiusMetersController.dispose();
     _previewMapController.dispose();
     super.dispose();
   }
@@ -93,6 +104,9 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
       _circleRadiusMeters = _defaultRadiusForSize(game.size);
       _customRadiusKmController.text =
           (_circleRadiusMeters / 1000).toStringAsFixed(0);
+      _customHidingMinController.text = '${game.customHidingPeriodMinutes}';
+      _customZoneRadiusMetersController.text =
+          game.customHidingZoneRadiusMeters.toStringAsFixed(0);
     }
     _fitPreviewIfReady();
   }
@@ -101,6 +115,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
         GameSize.small => 5000,
         GameSize.medium => 15000,
         GameSize.large => 50000,
+        GameSize.custom => 15000,
       };
 
   GeoPoint get _fallbackCenter =>
@@ -167,9 +182,26 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
     _fitPreviewIfReady();
   }
 
-  Future<void> _finishSetupAndOpenMap() async {
+  Future<void> _finishSetupAndOpenLobby() async {
+    if (widget.controller.activeGame.activeStations.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text(
+              'Add or load at least 1 train station in Step 3 before opening the lobby.',
+            ),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+      return;
+    }
     await _saveGameNameIfNeeded();
-    await widget.controller.completeSetup();
+    if (widget.onSetupFinished != null) {
+      await widget.onSetupFinished!();
+    } else {
+      await widget.controller.finishHostSetupAndOpenLobby();
+    }
   }
 
   @override
@@ -182,7 +214,8 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
         final hasArea = game.hasGameArea;
         final stations = game.activeStations;
         final mode = game.stationSourceMode;
-        final radiusLabel = GeoMath.formatMeters(game.size.hidingZoneRadiusMeters);
+        final radiusLabel =
+            GeoMath.formatMeters(game.effectiveHidingZoneRadiusMeters);
 
         final previewPolygons = <Polygon>[
           for (final poly in game.effectiveRegionPolygons)
@@ -196,20 +229,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
             ),
         ];
 
-        final previewCircles = <CircleMarker>[
-          if (game.hidingStation != null)
-            CircleMarker(
-              point: LatLng(
-                game.hidingStation!.latitude,
-                game.hidingStation!.longitude,
-              ),
-              radius: game.size.hidingZoneRadiusMeters,
-              useRadiusInMeter: true,
-              color: Colors.indigo.withValues(alpha: 0.14),
-              borderColor: Colors.indigo,
-              borderStrokeWidth: 2.0,
-            ),
-        ];
+        final previewCircles = const <CircleMarker>[];
 
         final previewMarkers = <Marker>[
           if (game.showStationsOnMap)
@@ -250,35 +270,34 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
               children: [
                 Text('Game Setup', style: TextStyle(fontSize: 18)),
                 Text(
-                  'Configure region & stations before opening map',
+                  'Configure region & stations before opening lobby',
                   style: TextStyle(fontSize: 12),
                 ),
               ],
             ),
             actions: [
-              IconButton(
-                tooltip: 'Debug Menu',
-                onPressed: () => showDebugMenuSheet(context, widget.controller),
-                icon: Badge(
-                  isLabelVisible: widget.controller.debugRevealHiderToSeeker ||
-                      widget.controller.debugDisableQuestionWait ||
-                      widget.controller.useMockGps,
-                  backgroundColor: Colors.amber.shade800,
-                  child: const Icon(Icons.bug_report),
+              if (widget.controller.isDebugModeEnabled)
+                IconButton(
+                  tooltip: 'Debug Menu',
+                  onPressed: () =>
+                      showDebugMenuSheet(context, widget.controller),
+                  icon: Badge(
+                    isLabelVisible: widget.controller.debugRevealHiderToSeeker ||
+                        widget.controller.debugDisableQuestionWait ||
+                        widget.controller.debugSkipHidingTimer ||
+                        widget.controller.useMockGps,
+                    backgroundColor: Colors.amber.shade800,
+                    child: const Icon(Icons.bug_report),
+                  ),
                 ),
-              ),
-              IconButton(
-                tooltip: 'Host or Join Lobby',
-                onPressed: () => showLobbySheet(context, widget.controller),
-                icon: Badge(
-                  isLabelVisible: game.lobby.enabled,
-                  child: const Icon(Icons.groups),
-                ),
-              ),
               IconButton(
                 tooltip: 'Import Game (.json)',
-                onPressed: () =>
-                    showImportGameDialog(context, widget.controller),
+                onPressed: () => showImportGameDialog(
+                  context,
+                  widget.controller,
+                  preferSetupTemplate: true,
+                  preserveHostLobbyMode: true,
+                ),
                 icon: const Icon(Icons.file_upload),
               ),
               IconButton(
@@ -286,7 +305,11 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                 onPressed: () async {
                   await _saveGameNameIfNeeded();
                   if (!context.mounted) return;
-                  await showExportGameDialog(context, widget.controller);
+                  await showExportGameDialog(
+                    context,
+                    widget.controller,
+                    defaultToSetupTemplate: true,
+                  );
                 },
                 icon: const Icon(Icons.ios_share),
               ),
@@ -301,6 +324,61 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             children: [
+              // Quick Setup Template Import / Export bar
+              Card(
+                color: Theme.of(context)
+                    .colorScheme
+                    .surfaceContainerHighest
+                    .withValues(alpha: 0.45),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.swap_horiz,
+                        size: 20,
+                        color: Color(0xFF0F766E),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Reuse a saved setup (region, stations, districts & landmarks)',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        onPressed: () => showImportGameDialog(
+                          context,
+                          widget.controller,
+                          preferSetupTemplate: true,
+                          preserveHostLobbyMode: true,
+                        ),
+                        icon: const Icon(Icons.file_upload, size: 16),
+                        label: const Text('Import'),
+                      ),
+                      const SizedBox(width: 6),
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          await _saveGameNameIfNeeded();
+                          if (!context.mounted) return;
+                          await showExportGameDialog(
+                            context,
+                            widget.controller,
+                            defaultToSetupTemplate: true,
+                          );
+                        },
+                        icon: const Icon(Icons.ios_share, size: 16),
+                        label: const Text('Export'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
               // 1. Game Details & Scale
               _SetupSectionCard(
                 stepNumber: '1',
@@ -339,9 +417,59 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                         widget.controller.setGameSize(next);
                       },
                     ),
+                    if (game.size == GameSize.custom) ...[
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _customHidingMinController,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(
+                                labelText: 'Hiding Time',
+                                suffixText: 'min',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                              onChanged: (val) {
+                                final parsed = int.tryParse(val.trim());
+                                if (parsed != null && parsed >= 1) {
+                                  widget.controller.setCustomGameSizeSettings(
+                                    hidingMinutes: parsed,
+                                  );
+                                }
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: TextField(
+                              controller: _customZoneRadiusMetersController,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(
+                                labelText: 'Hiding Zone Radius',
+                                suffixText: 'm',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                              onChanged: (val) {
+                                final parsed = double.tryParse(
+                                  val.trim().replaceAll(',', '.'),
+                                );
+                                if (parsed != null && parsed >= 50) {
+                                  widget.controller.setCustomGameSizeSettings(
+                                    hidingZoneRadiusMeters: parsed,
+                                  );
+                                }
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 6),
                     Text(
-                      '${game.size.scopeDescription} • ${game.size.hidingPeriodMinutes} min hiding period • $radiusLabel station zone',
+                      '${game.size.scopeDescription} • ${game.effectiveHidingPeriodMinutes} min hiding period • $radiusLabel station zone',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ],
@@ -561,7 +689,10 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                         label: Text('${stations.length} stations'),
                         backgroundColor: Colors.teal.withValues(alpha: 0.14),
                       )
-                    : null,
+                    : Chip(
+                        label: const Text('Required (min 1)'),
+                        backgroundColor: Colors.orange.withValues(alpha: 0.18),
+                      ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -923,86 +1054,6 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                   ],
                 ),
               ),
-
-              // 6. Optional Starting Hiding Station (especially for Hider)
-              if (game.role == PlayerRole.hider ||
-                  game.hidingStation != null) ...[
-                const SizedBox(height: 12),
-                _SetupSectionCard(
-                  stepNumber: '6',
-                  title: 'Hiding Station (Optional)',
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (stations.isNotEmpty)
-                        DropdownButtonFormField<String>(
-                          key: ValueKey(
-                            'hiding_station_${stations.length}_${game.hidingStation}',
-                          ),
-                          initialValue: stations
-                              .where((s) => s.location == game.hidingStation)
-                              .map((s) => s.id)
-                              .firstOrNull,
-                          decoration: const InputDecoration(
-                            labelText: 'Pick from loaded stations',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                          items: [
-                            for (final s in stations)
-                              DropdownMenuItem(
-                                value: s.id,
-                                child: Text(
-                                  s.name,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                          ],
-                          onChanged: (id) {
-                            if (id == null) return;
-                            final chosen =
-                                stations.where((s) => s.id == id).firstOrNull;
-                            if (chosen != null) {
-                              widget.controller
-                                  .setHidingStation(chosen.location);
-                            }
-                          },
-                        )
-                      else
-                        Text(
-                          'Load stations in Step 3 to pick from a list, or set your hiding station on the map later.',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: () async {
-                                final gps = await widget.controller
-                                    .fetchCurrentLocation();
-                                if (gps != null) {
-                                  await widget.controller.setHidingStation(gps);
-                                }
-                              },
-                              icon: const Icon(Icons.gps_fixed, size: 18),
-                              label: const Text('Use Current GPS'),
-                            ),
-                          ),
-                          if (game.hidingStation != null) ...[
-                            const SizedBox(width: 8),
-                            TextButton(
-                              onPressed: () =>
-                                  widget.controller.setHidingStation(null),
-                              child: const Text('Clear'),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ],
             ],
           ),
           bottomNavigationBar: SafeArea(
@@ -1021,17 +1072,26 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(
-                    hasArea
-                        ? 'Ready: ${analysis.totalAreaSqKm.toStringAsFixed(1)} km² region • ${stations.length} stations'
-                        : 'No region selected yet — select one above or open the map to draw later.',
-                    style: Theme.of(context).textTheme.bodySmall,
+                    stations.isEmpty
+                        ? 'Add or load at least 1 train station in Step 3 before opening the lobby (required for Hiding Zone selection).'
+                        : hasArea
+                            ? 'Ready: ${analysis.totalAreaSqKm.toStringAsFixed(1)} km² region • ${stations.length} station(s) (setup locks when lobby opens)'
+                            : '${stations.length} station(s) ready — setup locks once you open the lobby.',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: stations.isEmpty
+                              ? Colors.orange.shade800
+                              : null,
+                          fontWeight:
+                              stations.isEmpty ? FontWeight.w600 : null,
+                        ),
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 8),
                   FilledButton.icon(
-                    onPressed: _finishSetupAndOpenMap,
-                    icon: const Icon(Icons.map),
-                    label: const Text('Go To Map'),
+                    onPressed:
+                        stations.isEmpty ? null : _finishSetupAndOpenLobby,
+                    icon: const Icon(Icons.groups),
+                    label: const Text('Lock Setup & Open Lobby'),
                   ),
                 ],
               ),

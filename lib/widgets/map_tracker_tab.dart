@@ -270,8 +270,9 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     final showGuides = widget.controller.showQuestionLines;
     final matchedMeasuringPairs = <({GeoPoint seeker, GeoPoint nearest})>[];
     final matchedMeasuringLocations = <GeoPoint>[];
-    for (var i = 0; i < game.questions.length; i++) {
-      final q = game.questions[i];
+    final mapQuestions = widget.controller.effectiveQuestionsForMap;
+    for (var i = 0; i < mapQuestions.length; i++) {
+      final q = mapQuestions[i];
       if (!q.isActive || !q.isAnswerRevealed) continue;
       final qNum = '${i + 1}';
 
@@ -763,10 +764,13 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     }
 
     // 6.5 Train Stations in Region / Custom List
-    final hidingStation = game.hidingStation;
+    final hidingStation = (game.role == PlayerRole.hider ||
+            widget.controller.debugRevealHiderToSeeker)
+        ? game.hidingStation
+        : null;
     if (game.showStationsOnMap) {
       final hasArea = game.hasGameArea;
-      final zoneRadius = game.size.hidingZoneRadiusMeters;
+      final zoneRadius = game.effectiveHidingZoneRadiusMeters;
       for (final station in game.activeStations) {
         final isValid = widget.controller.isStationInValidRegion(station);
         final isCustom = station.source == StationSource.custom;
@@ -837,7 +841,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
 
     // 7. Hiding Zone Blue Outline Circle (no overlapping badge blocking station taps)
     if (hidingStation != null) {
-      final radius = game.size.hidingZoneRadiusMeters;
+      final radius = game.effectiveHidingZoneRadiusMeters;
       circles.add(
         CircleMarker(
           point: _toLatLng(hidingStation),
@@ -1229,10 +1233,10 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                   _AreaStatusCard(
                     gameAreaDefined: game.hasGameArea,
                     analysis: analysis,
-                    activeQuestionCount:
-                        game.questions
-                            .where((q) => q.isActive && q.isAnswerRevealed)
-                            .length,
+                    activeQuestionCount: widget.controller
+                        .effectiveQuestionsForMap
+                        .where((q) => q.isActive && q.isAnswerRevealed)
+                        .length,
                     totalStationCount: game.activeStations.length,
                     validStationCount: widget.controller.validActiveStationCount,
                     isFetchingStations: widget.controller.isFetchingStations,
@@ -1263,7 +1267,8 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                     onOpenLobbySheet: () =>
                         showLobbySheet(context, widget.controller),
                   ),
-                  if (widget.controller.isQuestionWaitActive &&
+                  if ((widget.controller.isQuestionWaitActive ||
+                          widget.controller.hasQuestionHeldForGps) &&
                       tool == MapPlacementTool.none) ...[
                     const SizedBox(height: 6),
                     _QuestionWaitBanner(
@@ -1855,6 +1860,8 @@ class _QuestionWaitBanner extends StatelessWidget {
     final mins = (secs ~/ 60).toString().padLeft(2, '0');
     final rem = (secs % 60).toString().padLeft(2, '0');
     final canReveal = controller.activeGame.role == PlayerRole.hider;
+    final isHeldForGpsOnly =
+        secs <= 0 && controller.hasQuestionHeldForGps;
 
     return Card(
       color: Colors.amber.shade100,
@@ -1863,11 +1870,17 @@ class _QuestionWaitBanner extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         child: Row(
           children: [
-            Icon(Icons.hourglass_top, size: 18, color: Colors.amber.shade900),
+            Icon(
+              isHeldForGpsOnly ? Icons.gps_off : Icons.hourglass_top,
+              size: 18,
+              color: Colors.amber.shade900,
+            ),
             const SizedBox(width: 6),
             Expanded(
               child: Text(
-                'Waiting for answer: $mins:$rem',
+                isHeldForGpsOnly
+                    ? 'Question held — waiting for Hider GPS'
+                    : 'Waiting for answer: $mins:$rem',
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,

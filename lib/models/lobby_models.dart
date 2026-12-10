@@ -1,6 +1,79 @@
 import '../geometry/map_geometry_engine.dart';
 import 'geo_models.dart';
 
+enum PlayerRole {
+  seeker('Seeker'),
+  hider('Hider');
+
+  const PlayerRole(this.label);
+  final String label;
+}
+
+/// A player connected to a multiplayer lobby room.
+class LobbyPlayer {
+  const LobbyPlayer({
+    required this.id,
+    required this.name,
+    required this.role,
+    this.isHost = false,
+    this.joinedAtEpochMs = 0,
+    this.updatedAtEpochMs = 0,
+    this.hasGps = false,
+  });
+
+  final String id;
+  final String name;
+  final PlayerRole role;
+  final bool isHost;
+  final int joinedAtEpochMs;
+  final int updatedAtEpochMs;
+  final bool hasGps;
+
+  String get displayName =>
+      name.trim().isEmpty ? (isHost ? 'Host' : 'Player') : name.trim();
+
+  LobbyPlayer copyWith({
+    String? name,
+    PlayerRole? role,
+    bool? isHost,
+    int? joinedAtEpochMs,
+    int? updatedAtEpochMs,
+    bool? hasGps,
+  }) =>
+      LobbyPlayer(
+        id: id,
+        name: name ?? this.name,
+        role: role ?? this.role,
+        isHost: isHost ?? this.isHost,
+        joinedAtEpochMs: joinedAtEpochMs ?? this.joinedAtEpochMs,
+        updatedAtEpochMs: updatedAtEpochMs ?? this.updatedAtEpochMs,
+        hasGps: hasGps ?? this.hasGps,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'role': role.name,
+        'isHost': isHost,
+        'joinedAtEpochMs': joinedAtEpochMs,
+        'updatedAtEpochMs': updatedAtEpochMs,
+        'hasGps': hasGps,
+      };
+
+  factory LobbyPlayer.fromJson(Map<String, dynamic> json) => LobbyPlayer(
+        id: json['id'] as String? ?? '',
+        name: json['name'] as String? ?? 'Player',
+        role: PlayerRole.values.firstWhere(
+          (r) => r.name == json['role'],
+          orElse: () => PlayerRole.seeker,
+        ),
+        isHost: json['isHost'] as bool? ?? false,
+        joinedAtEpochMs: (json['joinedAtEpochMs'] as num?)?.toInt() ?? 0,
+        updatedAtEpochMs: (json['updatedAtEpochMs'] as num?)?.toInt() ?? 0,
+        hasGps: json['hasGps'] as bool? ?? false,
+      );
+}
+
 /// Live or simulated GPS fix for either the Seekers or Hiders group.
 class GroupGpsReading {
   const GroupGpsReading({
@@ -28,19 +101,22 @@ class GroupGpsReading {
       );
 }
 
-/// Lobby configuration and live 2-group GPS state for a game.
+/// Lobby configuration, player roster, and live 2-group GPS state for a game.
 class GameLobbyState {
   const GameLobbyState({
     this.enabled = false,
     this.isHost = false,
     this.roomCode = '',
+    this.localPlayerId = '',
     this.playerName = 'Player',
     this.relayBaseUrl = defaultRelayBaseUrl,
     this.liveSyncEnabled = false,
     this.autoAnswerEnabled = true,
     this.hideHiderPinFromSeeker = true,
+    this.debugModeEnabled = false,
     this.seekerGroupGps,
     this.hiderGroupGps,
+    this.players = const [],
   });
 
   static const String defaultRelayBaseUrl = 'https://ntfy.sh';
@@ -48,13 +124,57 @@ class GameLobbyState {
   final bool enabled;
   final bool isHost;
   final String roomCode;
+  final String localPlayerId;
   final String playerName;
   final String relayBaseUrl;
   final bool liveSyncEnabled;
   final bool autoAnswerEnabled;
   final bool hideHiderPinFromSeeker;
+  final bool debugModeEnabled;
   final GroupGpsReading? seekerGroupGps;
   final GroupGpsReading? hiderGroupGps;
+  final List<LobbyPlayer> players;
+
+  List<LobbyPlayer> get hiderPlayers =>
+      players.where((p) => p.role == PlayerRole.hider).toList();
+
+  List<LobbyPlayer> get seekerPlayers =>
+      players.where((p) => p.role == PlayerRole.seeker).toList();
+
+  /// The first player in the Hider Team list, responsible for picking the Hiding Zone.
+  LobbyPlayer? get leadHider =>
+      hiderPlayers.isEmpty ? null : hiderPlayers.first;
+
+  bool isLeadHider(String playerId) =>
+      playerId.isNotEmpty && leadHider?.id == playerId;
+
+  /// Rotates teams round-robin while preserving the current Hider team size.
+  /// Previous Hiders move to the back of the queue and the next players in
+  /// order become the new Hider team (with index 0 as the new Lead Hider).
+  static List<LobbyPlayer> rotateTeamsRoundRobin(List<LobbyPlayer> players) {
+    if (players.isEmpty) return const [];
+    final hiders = players.where((p) => p.role == PlayerRole.hider).toList();
+    final seekers = players.where((p) => p.role == PlayerRole.seeker).toList();
+
+    if (hiders.isEmpty) {
+      return [
+        players.first.copyWith(role: PlayerRole.hider),
+        for (final p in players.skip(1)) p.copyWith(role: PlayerRole.seeker),
+      ];
+    }
+    if (seekers.isEmpty) {
+      return [...hiders.skip(1), hiders.first];
+    }
+
+    final hiderCount = hiders.length;
+    final rotatedQueue = [...seekers, ...hiders];
+    return [
+      for (var i = 0; i < rotatedQueue.length; i++)
+        rotatedQueue[i].copyWith(
+          role: i < hiderCount ? PlayerRole.hider : PlayerRole.seeker,
+        ),
+    ];
+  }
 
   bool get canAutoAnswer =>
       enabled &&
@@ -66,49 +186,64 @@ class GameLobbyState {
     bool? enabled,
     bool? isHost,
     String? roomCode,
+    String? localPlayerId,
     String? playerName,
     String? relayBaseUrl,
     bool? liveSyncEnabled,
     bool? autoAnswerEnabled,
     bool? hideHiderPinFromSeeker,
+    bool? debugModeEnabled,
     GroupGpsReading? seekerGroupGps,
     bool clearSeekerGps = false,
     GroupGpsReading? hiderGroupGps,
     bool clearHiderGps = false,
+    List<LobbyPlayer>? players,
   }) =>
       GameLobbyState(
         enabled: enabled ?? this.enabled,
         isHost: isHost ?? this.isHost,
         roomCode: roomCode ?? this.roomCode,
+        localPlayerId: localPlayerId ?? this.localPlayerId,
         playerName: playerName ?? this.playerName,
         relayBaseUrl: relayBaseUrl ?? this.relayBaseUrl,
         liveSyncEnabled: liveSyncEnabled ?? this.liveSyncEnabled,
         autoAnswerEnabled: autoAnswerEnabled ?? this.autoAnswerEnabled,
         hideHiderPinFromSeeker:
             hideHiderPinFromSeeker ?? this.hideHiderPinFromSeeker,
+        debugModeEnabled: debugModeEnabled ?? this.debugModeEnabled,
         seekerGroupGps:
             clearSeekerGps ? null : (seekerGroupGps ?? this.seekerGroupGps),
         hiderGroupGps:
             clearHiderGps ? null : (hiderGroupGps ?? this.hiderGroupGps),
+        players: players ?? this.players,
       );
 
   Map<String, dynamic> toJson() => {
         'enabled': enabled,
         'isHost': isHost,
         'roomCode': roomCode,
+        'localPlayerId': localPlayerId,
         'playerName': playerName,
         'relayBaseUrl': relayBaseUrl,
         'liveSyncEnabled': liveSyncEnabled,
         'autoAnswerEnabled': autoAnswerEnabled,
         'hideHiderPinFromSeeker': hideHiderPinFromSeeker,
+        'debugModeEnabled': debugModeEnabled,
         'seekerGroupGps': seekerGroupGps?.toJson(),
         'hiderGroupGps': hiderGroupGps?.toJson(),
+        'players': players.map((p) => p.toJson()).toList(),
       };
 
-  factory GameLobbyState.fromJson(Map<String, dynamic> json) => GameLobbyState(
+  factory GameLobbyState.fromJson(Map<String, dynamic> json) {
+    var parsedRoomCode = (json['roomCode'] as String? ?? '').trim().toUpperCase();
+    if (parsedRoomCode.startsWith('JET-')) {
+      parsedRoomCode = parsedRoomCode.substring(4).trim();
+    }
+    return GameLobbyState(
         enabled: json['enabled'] as bool? ?? false,
         isHost: json['isHost'] as bool? ?? false,
-        roomCode: json['roomCode'] as String? ?? '',
+        roomCode: parsedRoomCode,
+        localPlayerId: json['localPlayerId'] as String? ?? '',
         playerName: json['playerName'] as String? ?? 'Player',
         relayBaseUrl:
             json['relayBaseUrl'] as String? ?? defaultRelayBaseUrl,
@@ -116,6 +251,7 @@ class GameLobbyState {
         autoAnswerEnabled: json['autoAnswerEnabled'] as bool? ?? true,
         hideHiderPinFromSeeker:
             json['hideHiderPinFromSeeker'] as bool? ?? true,
+        debugModeEnabled: json['debugModeEnabled'] as bool? ?? false,
         seekerGroupGps: json['seekerGroupGps'] != null
             ? GroupGpsReading.fromJson(
                 json['seekerGroupGps'] as Map<String, dynamic>,
@@ -126,7 +262,13 @@ class GameLobbyState {
                 json['hiderGroupGps'] as Map<String, dynamic>,
               )
             : null,
+        players: (json['players'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(LobbyPlayer.fromJson)
+            .where((p) => p.id.isNotEmpty)
+            .toList(),
       );
+  }
 }
 
 /// Evaluates Jet Lag investigation questions using live Seeker & Hider GPS coordinates.

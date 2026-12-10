@@ -1,11 +1,19 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:jetlag_app/models/game_models.dart';
 import 'package:jetlag_app/models/geo_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
+import 'package:jetlag_app/models/station_models.dart';
 import 'package:jetlag_app/services/game_storage_service.dart';
+import 'package:jetlag_app/services/lobby_sync_service.dart';
 import 'package:jetlag_app/services/location_service.dart';
 import 'package:jetlag_app/state/game_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+LobbySyncService _offlineLobbyService() => LobbySyncService(
+      client: MockClient((_) async => http.Response('', 200)),
+    );
 
 class _FakeLocationService extends LocationService {
   @override
@@ -65,7 +73,26 @@ void main() {
     await controller.setGameSize(GameSize.large);
     expect(controller.activeGame.size, GameSize.large);
     expect(controller.activeGame.hidingTimer.totalSeconds, 180 * 60);
-    expect(controller.activeGame.size.hidingZoneRadiusMeters, 1000);
+    expect(controller.activeGame.effectiveHidingZoneRadiusMeters, 1000);
+
+    // Custom GameSize supports custom hiding minutes & hiding zone radius in meters
+    await controller.setGameSize(GameSize.custom);
+    await controller.setCustomGameSizeSettings(
+      hidingMinutes: 45,
+      hidingZoneRadiusMeters: 750,
+    );
+    expect(controller.activeGame.size, GameSize.custom);
+    expect(controller.activeGame.effectiveHidingPeriodMinutes, 45);
+    expect(controller.activeGame.effectiveHidingZoneRadiusMeters, 750);
+    expect(controller.activeGame.hidingTimer.totalSeconds, 45 * 60);
+
+    final reloadedCustom =
+        GameController(locationService: _FakeLocationService());
+    await reloadedCustom.initialize();
+    expect(reloadedCustom.activeGame.size, GameSize.custom);
+    expect(reloadedCustom.activeGame.effectiveHidingPeriodMinutes, 45);
+    expect(reloadedCustom.activeGame.effectiveHidingZoneRadiusMeters, 750);
+    reloadedCustom.dispose();
 
     await controller.addCardFromCatalog(CardCatalog.templates.first);
     expect(controller.activeGame.totalBonusMinutes, 2);
@@ -94,27 +121,122 @@ void main() {
     controller.dispose();
   });
 
-  test('GameController starts in setup mode and persists completion', () async {
+  test('GameController locks setup once completed until a new game is started',
+      () async {
     final controller = GameController(locationService: _FakeLocationService());
     await controller.initialize();
     expect(controller.activeGame.isSetupComplete, isFalse);
+    expect(controller.isSetupLocked, isFalse);
 
     await controller.setPresetCircleGameArea(
       const GeoPoint(47.3769, 8.5417),
       15000,
     );
+    await controller.setGameSize(GameSize.small);
     await controller.completeSetup();
     expect(controller.activeGame.isSetupComplete, isTrue);
+    expect(controller.isSetupLocked, isTrue);
 
-    final reloaded = GameController(locationService: _FakeLocationService());
+    // Setup mutations and unlocking are ignored once setup is locked
+    await controller.setSetupComplete(false);
+    expect(controller.activeGame.isSetupComplete, isTrue);
+    await controller.setGameSize(GameSize.large);
+    expect(controller.activeGame.size, GameSize.small);
+    await controller.clearGameArea();
+    expect(controller.activeGame.hasGameArea, isTrue);
+
+    final reloaded = GameController(
+      locationService: _FakeLocationService(),
+      lobbySyncService: _offlineLobbyService(),
+    );
     await reloaded.initialize();
     expect(reloaded.activeGame.isSetupComplete, isTrue);
+    expect(reloaded.isSetupLocked, isTrue);
 
-    await reloaded.reopenSetup();
+    // Starting a new game unlocks setup for the new game
+    await reloaded.createGame(name: 'Second Game', size: GameSize.medium);
     expect(reloaded.activeGame.isSetupComplete, isFalse);
+    expect(reloaded.isSetupLocked, isFalse);
+    expect(reloaded.phase, GamePhase.setup);
+    expect(reloaded.roundNumber, 1);
+
+    // Host setup -> Lobby -> Start Game transitions phases cleanly and persists
+    await reloaded.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      10000,
+    );
+    // Cannot finalize Game Setup without at least 1 train station
+    final noStationRes = await reloaded.finishHostSetupAndOpenLobby(
+      roomCode: 'JET-7777',
+      publishSetup: false,
+    );
+    expect(noStationRes.isSuccess, isFalse);
+    expect(reloaded.isSetupLocked, isFalse);
+    expect(reloaded.phase, GamePhase.setup);
+
+    await reloaded.setStationSourceMode(StationSourceMode.custom);
+    await reloaded.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+    final openRes = await reloaded.finishHostSetupAndOpenLobby(
+      roomCode: '7777',
+      publishSetup: false,
+    );
+    expect(openRes.isSuccess, isTrue);
+    expect(reloaded.isSetupLocked, isTrue);
+    expect(reloaded.phase, GamePhase.lobby);
+    expect(reloaded.lobby.enabled, isTrue);
+    expect(reloaded.lobby.isHost, isTrue);
+    expect(reloaded.lobby.roomCode, '7777');
+
+    final reloadedLobby = GameController(
+      locationService: _FakeLocationService(),
+      lobbySyncService: _offlineLobbyService(),
+    );
+    await reloadedLobby.initialize();
+    expect(reloadedLobby.phase, GamePhase.lobby);
+    expect(reloadedLobby.isSetupLocked, isTrue);
+    expect(reloadedLobby.roundNumber, 1);
+
+    // Host cannot start with 0 Hiders assigned
+    final blocked = await reloadedLobby.startGameFromLobby();
+    expect(blocked.isSuccess, isFalse);
+    expect(reloadedLobby.phase, GamePhase.lobby);
+
+    await reloadedLobby.setRole(PlayerRole.hider);
+    expect(reloadedLobby.canHostStartGame, isTrue);
+    expect(reloadedLobby.isLeadHider, isTrue);
+
+    await reloadedLobby.startGameFromLobby();
+    expect(reloadedLobby.phase, GamePhase.hiding);
+    expect(reloadedLobby.activeGame.hidingTimer.isRunning, isTrue);
+    expect(reloadedLobby.isTeamsLocked, isTrue);
+
+    // Teams cannot be changed once game starts (during hiding period too)
+    await reloadedLobby.setRole(PlayerRole.seeker);
+    expect(reloadedLobby.activeGame.role, PlayerRole.hider);
+
+    // Finishing the hiding timer advances to Hiding Zone selection
+    await reloadedLobby.completeHidingTimerNow();
+    expect(reloadedLobby.phase, GamePhase.selectingZone);
+    expect(reloadedLobby.activeGame.hidingTimer.isRunning, isFalse);
+
+    // Arbitrary non-station GPS coordinates are rejected for Hiding Zone
+    final invalidZone = await reloadedLobby.confirmHidingZoneAndStartPlaying(
+      station: const GeoPoint(47.3000, 8.5000),
+    );
+    expect(invalidZone.isSuccess, isFalse);
+    expect(reloadedLobby.phase, GamePhase.selectingZone);
+
+    // Confirming a loaded train station transitions to playing
+    final confirmRes = await reloadedLobby.confirmHidingZoneAndStartPlaying(
+      station: const GeoPoint(47.3779, 8.5402),
+    );
+    expect(confirmRes.isSuccess, isTrue);
+    expect(reloadedLobby.phase, GamePhase.playing);
+    expect(reloadedLobby.activeGame.hidingStation?.latitude, closeTo(47.3779, 1e-4));
 
     controller.dispose();
     reloaded.dispose();
+    reloadedLobby.dispose();
   });
 
   test('GameController initialize recovers cleanly if storage throws',
@@ -126,6 +248,136 @@ void main() {
     await controller.initialize();
     expect(controller.isInitialized, isTrue);
     expect(controller.games, isNotEmpty);
+    controller.dispose();
+  });
+
+  test('Repeated questions scale draw/keep cost by 2x, 3x, etc.', () async {
+    final controller = GameController(locationService: _FakeLocationService());
+    await controller.initialize();
+
+    expect(
+      controller.nextQuestionCostMultiplier(TrackedQuestion.radarCostKey(400)),
+      1,
+    );
+    expect(
+      controller.formatQuestionCost(QuestionType.radar, 1),
+      'Draw 2, Keep 1',
+    );
+
+    // 1st 400m Radar -> 1x (Draw 2, Keep 1)
+    await controller.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 400,
+      isHit: false,
+    );
+    expect(controller.questionCostMultiplierAt(0), 1);
+    expect(
+      controller.nextQuestionCostMultiplier(TrackedQuestion.radarCostKey(400)),
+      2,
+    );
+    expect(
+      controller.formatQuestionCost(QuestionType.radar, 2),
+      'Draw 4, Keep 2 (2x)',
+    );
+
+    // 1st 800m Radar -> different radius, still 1x
+    await controller.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 800,
+      isHit: true,
+    );
+    expect(controller.questionCostMultiplierAt(1), 1);
+
+    // 2nd 400m Radar -> 2x (Draw 4, Keep 2)
+    await controller.addRadarQuestion(
+      center: const GeoPoint(47.3780, 8.5430),
+      radiusMeters: 400,
+      isHit: false,
+    );
+    expect(controller.questionCostMultiplierAt(2), 2);
+    expect(
+      QuestionType.radar.cardDrawRuleForMultiplier(
+        controller.questionCostMultiplierAt(2),
+      ),
+      'Draw 4, Keep 2',
+    );
+
+    // 3rd 400m Radar -> 3x (Draw 6, Keep 3)
+    await controller.addRadarQuestion(
+      center: const GeoPoint(47.3790, 8.5440),
+      radiusMeters: 400,
+      isHit: true,
+    );
+    expect(controller.questionCostMultiplierAt(3), 3);
+    expect(
+      QuestionType.radar.cardDrawRuleForMultiplier(
+        controller.questionCostMultiplierAt(3),
+      ),
+      'Draw 6, Keep 3',
+    );
+
+    // 2nd Measuring: Hospital -> 2x (Draw 6, Keep 2)
+    await controller.addMeasuringQuestion(
+      seekerPosition: const GeoPoint(47.3769, 8.5417),
+      landmarks: const [GeoPoint(47.3765, 8.5495)],
+      category: MeasuringCategory.hospital,
+      isCloser: true,
+    );
+    await controller.addMeasuringQuestion(
+      seekerPosition: const GeoPoint(47.3780, 8.5420),
+      landmarks: const [GeoPoint(47.3765, 8.5495)],
+      category: MeasuringCategory.hospital,
+      isCloser: false,
+    );
+    expect(controller.questionCostMultiplierAt(4), 1);
+    expect(controller.questionCostMultiplierAt(5), 2);
+    expect(
+      QuestionType.measuring.cardDrawRuleForMultiplier(
+        controller.questionCostMultiplierAt(5),
+      ),
+      'Draw 6, Keep 2',
+    );
+
+    // Custom Radars share the internal `radar:custom` key even with different radii
+    await controller.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 2500,
+      isHit: false,
+      isCustomRadius: true,
+    );
+    await controller.addRadarQuestion(
+      center: const GeoPoint(47.3780, 8.5430),
+      radiusMeters: 700,
+      isHit: true,
+      isCustomRadius: true,
+    );
+    expect(controller.questionCostMultiplierAt(6), 1);
+    expect(controller.questionCostMultiplierAt(7), 2);
+    expect(
+      controller.nextQuestionCostMultiplier(TrackedQuestion.customRadarCostKey),
+      3,
+    );
+    expect(
+      QuestionType.radar.cardDrawRuleForMultiplier(
+        controller.questionCostMultiplierAt(7),
+      ),
+      'Draw 4, Keep 2',
+    );
+
+    // Free / Custom Thermometers share `thermometer:custom` even with different distances
+    await controller.addThermometerQuestion(
+      start: const GeoPoint(47.3700, 8.5400),
+      end: const GeoPoint(47.3800, 8.5400),
+      isHotter: true,
+    );
+    await controller.addThermometerQuestion(
+      start: const GeoPoint(47.3700, 8.5400),
+      end: const GeoPoint(47.3950, 8.5400),
+      isHotter: false,
+    );
+    expect(controller.questionCostMultiplierAt(8), 1);
+    expect(controller.questionCostMultiplierAt(9), 2);
+
     controller.dispose();
   });
 }

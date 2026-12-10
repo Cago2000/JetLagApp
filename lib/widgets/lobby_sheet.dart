@@ -1,7 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../models/game_models.dart';
 import '../models/lobby_models.dart';
 import '../state/game_controller.dart';
 
@@ -65,15 +64,13 @@ class LobbyPanel extends StatefulWidget {
     required this.controller,
     this.showPickOnMap = false,
     this.onPickedMapTool,
-    this.showEnableSwitch = true,
-    this.showHostJoinToggle = true,
+    this.showRoomCodeSection = true,
   });
 
   final GameController controller;
   final bool showPickOnMap;
   final VoidCallback? onPickedMapTool;
-  final bool showEnableSwitch;
-  final bool showHostJoinToggle;
+  final bool showRoomCodeSection;
 
   @override
   State<LobbyPanel> createState() => _LobbyPanelState();
@@ -83,7 +80,6 @@ class _LobbyPanelState extends State<LobbyPanel> {
   late final TextEditingController _roomController;
   late final TextEditingController _nameController;
   late final TextEditingController _relayController;
-  bool _joinModeSelected = false;
   bool _showRelayAdvanced = false;
 
   @override
@@ -93,7 +89,6 @@ class _LobbyPanelState extends State<LobbyPanel> {
     _roomController = TextEditingController(text: lobby.roomCode);
     _nameController = TextEditingController(text: lobby.playerName);
     _relayController = TextEditingController(text: lobby.relayBaseUrl);
-    _joinModeSelected = lobby.enabled && !lobby.isHost;
   }
 
   @override
@@ -132,12 +127,12 @@ class _LobbyPanelState extends State<LobbyPanel> {
     );
   }
 
-  Future<void> _setTeamFromRealGps(PlayerRole team) async {
+  Future<void> _enableMyGps(PlayerRole team) async {
     await widget.controller.fetchCurrentLocation();
     final loc = widget.controller.currentLocation;
     if (loc == null) {
       _showSnack(
-        'No device GPS fix available — try Mock or Map instead.',
+        'No device GPS fix available — enable location permissions or use Debug Mock GPS.',
         isError: true,
       );
       return;
@@ -148,26 +143,10 @@ class _LobbyPanelState extends State<LobbyPanel> {
       sender: _nameController.text.trim().isEmpty
           ? 'Device GPS'
           : _nameController.text.trim(),
-      publishIfLive: true,
+      publishIfLive: widget.controller.useMockGps,
     );
-    _showSnack('${team.label} group GPS updated from current location.');
-  }
-
-  Future<void> _setTeamFromMockGps(PlayerRole team) async {
-    await widget.controller.applyMockGpsToTeam(team);
-    final pos = widget.controller.mockGpsLocation;
-    _showSnack(
-      'Set ${team.label} Group GPS to Mock (${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)}).',
-    );
-  }
-
-  void _pickTeamOnMap(PlayerRole team) {
-    widget.controller.setActiveTool(
-      team == PlayerRole.seeker
-          ? MapPlacementTool.seekerGroupGps
-          : MapPlacementTool.hiderGroupGps,
-    );
-    widget.onPickedMapTool?.call();
+    await widget.controller.publishLobbyPresence();
+    _showSnack('GPS enabled for ${team.label} team.');
   }
 
   @override
@@ -175,12 +154,10 @@ class _LobbyPanelState extends State<LobbyPanel> {
     final controller = widget.controller;
     final lobby = controller.lobby;
     final role = controller.activeGame.role;
-    final seekerGps = lobby.seekerGroupGps;
-    final hiderGps = lobby.hiderGroupGps;
-    final hideHiderCoords = role == PlayerRole.seeker &&
-        lobby.hideHiderPinFromSeeker &&
-        !controller.debugRevealHiderToSeeker;
-    final isHostMode = lobby.enabled ? lobby.isHost : !_joinModeSelected;
+    final myTeamGps = role == PlayerRole.seeker
+        ? lobby.seekerGroupGps
+        : lobby.hiderGroupGps;
+    final isHostMode = lobby.isHost;
 
     return Card(
       margin: EdgeInsets.zero,
@@ -189,50 +166,10 @@ class _LobbyPanelState extends State<LobbyPanel> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (widget.showEnableSwitch)
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text(
-                  'Multiplayer Lobby & 2-Group GPS',
-                  style: TextStyle(fontWeight: FontWeight.w700),
-                ),
-                subtitle: const Text(
-                  'Host a room or join a host to pull setup, pick Seekers/Hiders, and share team GPS.',
-                ),
-                value: lobby.enabled,
-                onChanged: (val) => controller.updateLobbyConfig(
-                  enabled: val,
-                  isHost: val ? !_joinModeSelected : lobby.isHost,
-                ),
-              ),
-            if (lobby.enabled) ...[
-              if (widget.showEnableSwitch) const Divider(),
-              if (widget.showHostJoinToggle) ...[
-                SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment(
-                      value: true,
-                      icon: Icon(Icons.dns_outlined),
-                      label: Text('Host Lobby'),
-                    ),
-                    ButtonSegment(
-                      value: false,
-                      icon: Icon(Icons.login),
-                      label: Text('Join Lobby'),
-                    ),
-                  ],
-                  selected: {isHostMode},
-                  onSelectionChanged: (sel) {
-                    final nextHost = sel.first;
-                    setState(() => _joinModeSelected = !nextHost);
-                    controller.updateLobbyConfig(isHost: nextHost);
-                  },
-                ),
-                const SizedBox(height: 10),
-              ],
+            if (widget.showRoomCodeSection) ...[
               if (isHostMode) ...[
                 Text(
-                  'Configure region/stations/landmarks on this host device, then host & publish the room code for other devices.',
+                  'Game setup is published automatically. Share this 4-digit room code or change it anytime.',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 8),
@@ -241,33 +178,66 @@ class _LobbyPanelState extends State<LobbyPanel> {
                     Expanded(
                       child: TextField(
                         controller: _roomController,
-                        textCapitalization: TextCapitalization.characters,
+                        keyboardType: TextInputType.number,
+                        maxLength: 4,
                         decoration: const InputDecoration(
-                          labelText: 'Host Room Code',
-                          hintText: 'Auto-generated if empty',
+                          labelText: '4-Digit Room Code',
+                          hintText: 'e.g. 4821',
+                          counterText: '',
                           border: OutlineInputBorder(),
                           isDense: true,
                         ),
+                        onSubmitted: (val) async {
+                          final res =
+                              await controller.changeHostRoomCode(val);
+                          _roomController.text = controller.lobby.roomCode;
+                          _showSnack(
+                            res.isSuccess
+                                ? 'Room code updated to ${controller.lobby.roomCode}.'
+                                : (res.errorMessage ??
+                                    'Could not update room code'),
+                            isError: !res.isSuccess,
+                          );
+                        },
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    FilledButton.icon(
+                    const SizedBox(width: 6),
+                    IconButton(
+                      tooltip: 'Apply Room Code',
                       onPressed: controller.isSyncingLobby
                           ? null
                           : () async {
-                              final res = await controller.hostLobby(
-                                roomCode: _roomController.text,
+                              final res = await controller.changeHostRoomCode(
+                                _roomController.text,
                               );
                               _roomController.text = controller.lobby.roomCode;
                               _showSnack(
                                 res.isSuccess
-                                    ? 'Hosting ${controller.lobby.roomCode} & published game setup!'
-                                    : (res.errorMessage ?? 'Host failed'),
+                                    ? 'Room code updated to ${controller.lobby.roomCode}.'
+                                    : (res.errorMessage ??
+                                        'Could not update room code'),
                                 isError: !res.isSuccess,
                               );
                             },
-                      icon: const Icon(Icons.cloud_upload, size: 16),
-                      label: const Text('Host & Publish'),
+                      icon: const Icon(Icons.check_circle_outline, size: 20),
+                    ),
+                    IconButton(
+                      tooltip: 'Generate New 4-Digit Code',
+                      onPressed: controller.isSyncingLobby
+                          ? null
+                          : () async {
+                              final res =
+                                  await controller.changeHostRoomCode('');
+                              _roomController.text = controller.lobby.roomCode;
+                              _showSnack(
+                                res.isSuccess
+                                    ? 'New room code: ${controller.lobby.roomCode}.'
+                                    : (res.errorMessage ??
+                                        'Could not update room code'),
+                                isError: !res.isSuccess,
+                              );
+                            },
+                      icon: const Icon(Icons.refresh, size: 20),
                     ),
                     IconButton(
                       tooltip: 'Copy Room Code',
@@ -277,7 +247,9 @@ class _LobbyPanelState extends State<LobbyPanel> {
                               Clipboard.setData(
                                 ClipboardData(text: lobby.roomCode.trim()),
                               );
-                              _showSnack('Copied room code ${lobby.roomCode}.');
+                              _showSnack(
+                                'Copied room code ${lobby.roomCode}.',
+                              );
                             },
                       icon: const Icon(Icons.copy, size: 18),
                     ),
@@ -285,7 +257,7 @@ class _LobbyPanelState extends State<LobbyPanel> {
                 ),
               ] else ...[
                 Text(
-                  'Enter the Host\'s Room Code to pull their region, train stations, and cached landmarks.',
+                  'Connected 4-digit room code. Enter another code to switch rooms.',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 8),
@@ -294,17 +266,29 @@ class _LobbyPanelState extends State<LobbyPanel> {
                     Expanded(
                       child: TextField(
                         controller: _roomController,
-                        textCapitalization: TextCapitalization.characters,
+                        keyboardType: TextInputType.number,
+                        maxLength: 4,
                         decoration: const InputDecoration(
-                          labelText: 'Host Room Code',
-                          hintText: 'e.g. JET-4821',
+                          labelText: '4-Digit Room Code',
+                          hintText: 'e.g. 4821',
+                          counterText: '',
                           border: OutlineInputBorder(),
                           isDense: true,
                         ),
+                        onSubmitted: (val) async {
+                          final res =
+                              await controller.joinLobbyAndPullSetup(val);
+                          _showSnack(
+                            res.isSuccess
+                                ? 'Joined room ${controller.lobby.roomCode}!'
+                                : (res.errorMessage ?? 'Join failed'),
+                            isError: !res.isSuccess,
+                          );
+                        },
                       ),
                     ),
                     const SizedBox(width: 8),
-                    FilledButton.icon(
+                    FilledButton.tonalIcon(
                       onPressed: controller.isSyncingLobby
                           ? null
                           : () async {
@@ -312,28 +296,52 @@ class _LobbyPanelState extends State<LobbyPanel> {
                                   .joinLobbyAndPullSetup(_roomController.text);
                               _showSnack(
                                 res.isSuccess
-                                    ? 'Joined ${controller.lobby.roomCode} & loaded host setup!'
+                                    ? 'Joined room ${controller.lobby.roomCode}!'
                                     : (res.errorMessage ?? 'Join failed'),
                                 isError: !res.isSuccess,
                               );
                             },
-                      icon: const Icon(Icons.download, size: 16),
-                      label: const Text('Join & Pull Setup'),
+                      icon: const Icon(Icons.login, size: 16),
+                      label: const Text('Join'),
+                    ),
+                    IconButton(
+                      tooltip: 'Copy Room Code',
+                      onPressed: lobby.roomCode.trim().isEmpty
+                          ? null
+                          : () {
+                              Clipboard.setData(
+                                ClipboardData(text: lobby.roomCode.trim()),
+                              );
+                              _showSnack(
+                                'Copied room code ${lobby.roomCode}.',
+                              );
+                            },
+                      icon: const Icon(Icons.copy, size: 18),
                     ),
                   ],
                 ),
               ],
               const SizedBox(height: 12),
-              TextField(
+            ],
+            TextField(
                 controller: _nameController,
                 decoration: const InputDecoration(
-                  labelText: 'Your Group / Device Label',
-                  hintText: 'e.g. Seeker Van',
+                  labelText: 'Your Player Name',
+                  hintText: 'e.g. Alex',
                   border: OutlineInputBorder(),
                   isDense: true,
                 ),
                 onChanged: (val) =>
                     controller.updateLobbyConfig(playerName: val),
+                onSubmitted: (val) async {
+                  await controller.updateLobbyConfig(playerName: val.trim());
+                  await controller.publishLobbyPresence();
+                },
+              ),
+              const SizedBox(height: 12),
+              LobbyTeamRosterSection(
+                controller: controller,
+                allowRoleSwitch: !controller.isTeamsLocked,
               ),
               const SizedBox(height: 6),
               SwitchListTile.adaptive(
@@ -373,6 +381,17 @@ class _LobbyPanelState extends State<LobbyPanel> {
                   );
                 },
               ),
+              if (isHostMode)
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text('Debug Mode'),
+                  subtitle: const Text(
+                    'Host only — enables Debug Menu options for all players in this lobby.',
+                  ),
+                  value: lobby.debugModeEnabled,
+                  onChanged: (val) => controller.setLobbyDebugMode(val),
+                ),
               const SizedBox(height: 6),
               Wrap(
                 spacing: 8,
@@ -408,23 +427,6 @@ class _LobbyPanelState extends State<LobbyPanel> {
                         : const Icon(Icons.sync, size: 16),
                     label: const Text('Sync Now'),
                   ),
-                  if (isHostMode)
-                    OutlinedButton.icon(
-                      onPressed: controller.isSyncingLobby
-                          ? null
-                          : () async {
-                              final res =
-                                  await controller.publishGameSetupToLobby();
-                              _showSnack(
-                                res.isSuccess
-                                    ? 'Updated shared setup in ${controller.lobby.roomCode}.'
-                                    : (res.errorMessage ?? 'Share failed'),
-                                isError: !res.isSuccess,
-                              );
-                            },
-                      icon: const Icon(Icons.upload, size: 16),
-                      label: const Text('Update Setup'),
-                    ),
                 ],
               ),
               if (controller.lobbySyncError != null) ...[
@@ -435,32 +437,68 @@ class _LobbyPanelState extends State<LobbyPanel> {
                 ),
               ],
               const SizedBox(height: 12),
-              LobbyGroupGpsTile(
-                title: 'Seeker Group GPS',
-                color: Colors.blue.shade800,
-                reading: seekerGps,
-                hideCoordinates: false,
-                isMyRole: role == PlayerRole.seeker,
-                showUseMock: controller.useMockGps,
-                showPickOnMap: widget.showPickOnMap,
-                onSelectRole: () => controller.setRole(PlayerRole.seeker),
-                onUseMyGps: () => _setTeamFromRealGps(PlayerRole.seeker),
-                onUseMockGps: () => _setTeamFromMockGps(PlayerRole.seeker),
-                onPickOnMap: () => _pickTeamOnMap(PlayerRole.seeker),
-              ),
-              const SizedBox(height: 8),
-              LobbyGroupGpsTile(
-                title: 'Hider Group GPS',
-                color: Colors.green.shade700,
-                reading: hiderGps,
-                hideCoordinates: hideHiderCoords,
-                isMyRole: role == PlayerRole.hider,
-                showUseMock: controller.useMockGps,
-                showPickOnMap: widget.showPickOnMap,
-                onSelectRole: () => controller.setRole(PlayerRole.hider),
-                onUseMyGps: () => _setTeamFromRealGps(PlayerRole.hider),
-                onUseMockGps: () => _setTeamFromMockGps(PlayerRole.hider),
-                onPickOnMap: () => _pickTeamOnMap(PlayerRole.hider),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Theme.of(context)
+                      .colorScheme
+                      .surfaceContainerHighest
+                      .withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: Theme.of(context).colorScheme.outlineVariant,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      myTeamGps != null
+                          ? Icons.gps_fixed
+                          : Icons.gps_not_fixed,
+                      color: myTeamGps != null
+                          ? Colors.teal.shade700
+                          : Theme.of(context).colorScheme.outline,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            myTeamGps != null ? 'GPS Enabled' : 'GPS Not Set',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                            ),
+                          ),
+                          Text(
+                            myTeamGps != null
+                                ? '${myTeamGps.location.latitude.toStringAsFixed(5)}, ${myTeamGps.location.longitude.toStringAsFixed(5)}'
+                                : 'Share your location with the ${role.label} team.',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.tonalIcon(
+                      onPressed: controller.isLocating
+                          ? null
+                          : () => _enableMyGps(role),
+                      icon: controller.isLocating
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.my_location, size: 16),
+                      label: Text(
+                        myTeamGps != null ? 'Update GPS' : 'Enable GPS',
+                      ),
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(height: 6),
               Align(
@@ -490,9 +528,254 @@ class _LobbyPanelState extends State<LobbyPanel> {
                       controller.updateLobbyConfig(relayBaseUrl: val.trim()),
                 ),
               ],
-            ],
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Lists all lobby players grouped into Hiders and Seekers teams.
+class LobbyTeamRosterSection extends StatelessWidget {
+  const LobbyTeamRosterSection({
+    super.key,
+    required this.controller,
+    this.allowRoleSwitch = true,
+  });
+
+  final GameController controller;
+  final bool allowRoleSwitch;
+
+  @override
+  Widget build(BuildContext context) {
+    final hiders = controller.hiderPlayers;
+    final seekers = controller.seekerPlayers;
+    final myRole = controller.activeGame.role;
+    final myId = controller.localPlayerId;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Teams (${hiders.length + seekers.length} players)',
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+              ),
+            ),
+            if (!allowRoleSwitch)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.lock_outline,
+                    size: 14,
+                    color: Theme.of(context).colorScheme.outline,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    'Teams locked',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        _TeamRosterBox(
+          title: 'Hider Team',
+          color: Colors.green.shade700,
+          players: hiders,
+          localPlayerId: myId,
+          isMyTeam: myRole == PlayerRole.hider,
+          highlightLeadHider: true,
+          onJoinTeam: allowRoleSwitch
+              ? () => controller.setRole(PlayerRole.hider)
+              : null,
+          joinLabel: 'Join Hiders',
+        ),
+        const SizedBox(height: 8),
+        _TeamRosterBox(
+          title: 'Seeker Team',
+          color: Colors.blue.shade800,
+          players: seekers,
+          localPlayerId: myId,
+          isMyTeam: myRole == PlayerRole.seeker,
+          highlightLeadHider: false,
+          onJoinTeam: allowRoleSwitch
+              ? () => controller.setRole(PlayerRole.seeker)
+              : null,
+          joinLabel: 'Join Seekers',
+        ),
+      ],
+    );
+  }
+}
+
+class _TeamRosterBox extends StatelessWidget {
+  const _TeamRosterBox({
+    required this.title,
+    required this.color,
+    required this.players,
+    required this.localPlayerId,
+    required this.isMyTeam,
+    required this.highlightLeadHider,
+    required this.joinLabel,
+    this.onJoinTeam,
+  });
+
+  final String title;
+  final Color color;
+  final List<LobbyPlayer> players;
+  final String localPlayerId;
+  final bool isMyTeam;
+  final bool highlightLeadHider;
+  final String joinLabel;
+  final VoidCallback? onJoinTeam;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: isMyTeam ? 0.10 : 0.04),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: color.withValues(alpha: isMyTeam ? 0.6 : 0.25),
+          width: isMyTeam ? 1.6 : 1.0,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '$title (${players.length})',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                    color: color,
+                  ),
+                ),
+              ),
+              if (isMyTeam)
+                Chip(
+                  avatar: Icon(Icons.check, size: 14, color: color),
+                  label: Text(
+                    'Your Team',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: color,
+                    ),
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  backgroundColor: color.withValues(alpha: 0.12),
+                  side: BorderSide(color: color.withValues(alpha: 0.35)),
+                )
+              else if (onJoinTeam != null)
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    minimumSize: const Size(0, 30),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: onJoinTeam,
+                  child: Text(joinLabel, style: const TextStyle(fontSize: 11)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (players.isEmpty)
+            Text(
+              'No players yet',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    fontStyle: FontStyle.italic,
+                  ),
+            )
+          else
+            for (var i = 0; i < players.length; i++)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Row(
+                  children: [
+                    Icon(
+                      players[i].hasGps
+                          ? Icons.gps_fixed
+                          : Icons.gps_not_fixed,
+                      size: 14,
+                      color: players[i].hasGps
+                          ? color
+                          : Theme.of(context).colorScheme.outline,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        players[i].id == localPlayerId
+                            ? '${players[i].displayName} (You)'
+                            : players[i].displayName,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: players[i].id == localPlayerId
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (players[i].isHost) ...[
+                      const SizedBox(width: 4),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.teal.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Text(
+                          'Host',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (highlightLeadHider && i == 0) ...[
+                      const SizedBox(width: 4),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.withValues(alpha: 0.22),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Text(
+                          'Zone Picker',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+        ],
       ),
     );
   }
@@ -522,7 +805,7 @@ class LobbyGroupGpsTile extends StatelessWidget {
   final bool isMyRole;
   final bool showUseMock;
   final bool showPickOnMap;
-  final VoidCallback onSelectRole;
+  final VoidCallback? onSelectRole;
   final VoidCallback onUseMyGps;
   final VoidCallback onUseMockGps;
   final VoidCallback onPickOnMap;
@@ -593,7 +876,7 @@ class LobbyGroupGpsTile extends StatelessWidget {
                   backgroundColor: color.withValues(alpha: 0.12),
                   side: BorderSide(color: color.withValues(alpha: 0.35)),
                 )
-              else
+              else if (onSelectRole != null)
                 OutlinedButton(
                   style: OutlinedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(

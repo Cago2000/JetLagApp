@@ -22,6 +22,14 @@ Future<void> showHiderQuestionPopup(
         final secs = current.answerWaitRemainingSeconds;
         final mins = (secs ~/ 60).toString().padLeft(2, '0');
         final rem = (secs % 60).toString().padLeft(2, '0');
+        final liveLabel = controller.livePendingAnswerLabel(current);
+        final isMissingGps = current.isAwaitingHiderGps && liveLabel == null;
+        final costMultiplier =
+            controller.questionCostMultiplierById(current.id);
+        final costLabel = controller.formatQuestionCost(
+          current.type,
+          costMultiplier,
+        );
 
         return AlertDialog(
           title: const Row(
@@ -46,6 +54,14 @@ Future<void> showHiderQuestionPopup(
                       fontWeight: FontWeight.w700,
                     ),
               ),
+              const SizedBox(height: 2),
+              Text(
+                costLabel,
+                style: Theme.of(ctx).textTheme.labelMedium?.copyWith(
+                      color: const Color(0xFF0F766E),
+                      fontWeight: FontWeight.w700,
+                    ),
+              ),
               const SizedBox(height: 6),
               if (current.notes.trim().isNotEmpty) ...[
                 Text(
@@ -61,9 +77,13 @@ Future<void> showHiderQuestionPopup(
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
-                  current.isWaitingForAnswer
-                      ? 'Answer: ${current.answerLabel}  •  Sends in $mins:$rem'
-                      : 'Answer: ${current.answerLabel}',
+                  current.isHeldForMissingGps
+                      ? 'Held — waiting for Hider GPS'
+                      : isMissingGps
+                          ? 'Awaiting Hider GPS  •  Sends in $mins:$rem'
+                          : current.isWaitingForAnswer
+                              ? 'Answer: ${liveLabel ?? current.answerLabel}  •  Sends in $mins:$rem'
+                              : 'Answer: ${current.answerLabel}',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -73,7 +93,9 @@ Future<void> showHiderQuestionPopup(
               ),
               const SizedBox(height: 10),
               Text(
-                'Send the answer now or wait out the 5:00 timer.',
+                isMissingGps
+                    ? 'Enable GPS to evaluate & send this answer, or hold until GPS is available.'
+                    : 'Send the answer now or move during the 5:00 timer — it evaluates from your GPS when sent.',
                 style: Theme.of(ctx).textTheme.bodySmall,
               ),
             ],
@@ -81,15 +103,31 @@ Future<void> showHiderQuestionPopup(
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Wait 5:00'),
+              child: Text(current.isHeldForMissingGps ? 'Later' : 'Wait 5:00'),
             ),
             FilledButton.icon(
               onPressed: () async {
-                Navigator.of(ctx).pop();
-                await controller.answerQuestionEarly(current.id);
+                final ok = await controller.answerQuestionEarly(current.id);
+                if (!ctx.mounted) return;
+                if (ok) {
+                  Navigator.of(ctx).pop();
+                } else {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Hider GPS is still unavailable — enable GPS to send the answer.',
+                      ),
+                    ),
+                  );
+                }
               },
-              icon: const Icon(Icons.send, size: 16),
-              label: const Text('Send Answer'),
+              icon: Icon(
+                isMissingGps ? Icons.my_location : Icons.send,
+                size: 16,
+              ),
+              label: Text(
+                isMissingGps ? 'Enable GPS & Send' : 'Send Answer',
+              ),
             ),
           ],
         );

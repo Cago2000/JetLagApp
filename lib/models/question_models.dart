@@ -28,6 +28,15 @@ enum GameSize {
     hidingZoneRadiusMeters: 1000,
     radarPresetsMeters: [800, 1600, 5000, 16000, 40000, 80000, 160000],
     thermometerPresetsMeters: [5000, 10000, 25000, 50000, 100000],
+  ),
+  custom(
+    label: 'Custom',
+    scopeDescription: 'Custom hiding time & station zone',
+    estimatedDuration: 'Custom',
+    hidingPeriodMinutes: 60,
+    hidingZoneRadiusMeters: 500,
+    radarPresetsMeters: [400, 800, 1600, 3000, 5000, 8000, 16000, 40000],
+    thermometerPresetsMeters: [500, 1000, 2000, 5000, 10000, 25000],
   );
 
   const GameSize({
@@ -69,14 +78,27 @@ enum MeasuringCategory {
 }
 
 enum QuestionType {
-  radar('Radar', 'Draw 2, Keep 1'),
-  thermometer('Thermometer', 'Draw 2, Keep 1'),
-  measuring('Measuring', 'Draw 3, Keep 1'),
-  matching('Matching', 'Draw 3, Keep 1');
+  radar('Radar', baseDrawCount: 2, baseKeepCount: 1),
+  thermometer('Thermometer', baseDrawCount: 2, baseKeepCount: 1),
+  measuring('Measuring', baseDrawCount: 3, baseKeepCount: 1),
+  matching('Matching', baseDrawCount: 3, baseKeepCount: 1);
 
-  const QuestionType(this.label, this.cardDrawRule);
+  const QuestionType(
+    this.label, {
+    required this.baseDrawCount,
+    required this.baseKeepCount,
+  });
+
   final String label;
-  final String cardDrawRule;
+  final int baseDrawCount;
+  final int baseKeepCount;
+
+  String get cardDrawRule => cardDrawRuleForMultiplier(1);
+
+  String cardDrawRuleForMultiplier(int multiplier) {
+    final m = multiplier < 1 ? 1 : multiplier;
+    return 'Draw ${baseDrawCount * m}, Keep ${baseKeepCount * m}';
+  }
 }
 
 /// Base class for all map-trackable Jet Lag investigation questions.
@@ -87,6 +109,8 @@ sealed class TrackedQuestion {
     required this.isActive,
     this.notes = '',
     this.answerAvailableAtEpochMs,
+    this.isAwaitingHiderGps = false,
+    this.questionKey,
   });
 
   final String id;
@@ -98,6 +122,14 @@ sealed class TrackedQuestion {
   /// inside the 5-minute waiting window and excluded from map elimination.
   final int? answerAvailableAtEpochMs;
 
+  /// `true` when the question was sent before Hider GPS was available and is
+  /// waiting to be evaluated once Hider GPS arrives.
+  final bool isAwaitingHiderGps;
+
+  /// Optional explicit internal question ID used for duplicate-cost tracking
+  /// (e.g. `radar:custom`, `radar:400`, `thermometer:custom`).
+  final String? questionKey;
+
   QuestionType get type;
   String get title;
   String get answerLabel;
@@ -106,9 +138,39 @@ sealed class TrackedQuestion {
   bool get currentOutcome;
   String get summary;
 
+  /// Canonical key used to detect duplicate questions so repeat asks scale
+  /// their card draw cost (2x on 2nd ask, 3x on 3rd ask, etc.).
+  String get costKey;
+
+  static const String customRadarCostKey = 'radar:custom';
+  static const String customThermometerCostKey = 'thermometer:custom';
+
+  static String radarCostKey(double radiusMeters, {bool isCustom = false}) =>
+      isCustom ? customRadarCostKey : 'radar:${radiusMeters.round()}';
+
+  static String thermometerCostKey(
+    double? targetDistanceMeters, {
+    bool isCustom = false,
+  }) =>
+      (isCustom || targetDistanceMeters == null)
+          ? customThermometerCostKey
+          : 'thermometer:${targetDistanceMeters.round()}';
+
+  static String measuringCostKey(MeasuringCategory category) =>
+      'measuring:${category.name}';
+
+  static String landmarkMatchingCostKey(MeasuringCategory category) =>
+      'matching:${category.name}';
+
+  static String districtMatchingCostKey() => 'matching:district';
+
   bool get isWaitingForAnswer =>
-      answerAvailableAtEpochMs != null &&
-      DateTime.now().millisecondsSinceEpoch < answerAvailableAtEpochMs!;
+      isAwaitingHiderGps ||
+      (answerAvailableAtEpochMs != null &&
+          DateTime.now().millisecondsSinceEpoch < answerAvailableAtEpochMs!);
+
+  bool get isHeldForMissingGps =>
+      isAwaitingHiderGps && answerWaitRemainingSeconds <= 0;
 
   bool get isAnswerRevealed => !isWaitingForAnswer;
 
@@ -126,6 +188,7 @@ sealed class TrackedQuestion {
     bool? positiveOutcome,
     int? answerAvailableAtEpochMs,
     bool clearAnswerWait = false,
+    bool? isAwaitingHiderGps,
   });
 
   Map<String, dynamic> toJson();
@@ -153,6 +216,8 @@ class RadarQuestion extends TrackedQuestion {
     required this.isHit,
     super.notes,
     super.answerAvailableAtEpochMs,
+    super.isAwaitingHiderGps,
+    super.questionKey,
   });
 
   final GeoPoint center;
@@ -184,12 +249,18 @@ class RadarQuestion extends TrackedQuestion {
       'Within ${GeoMath.formatMeters(radiusMeters)} -> ${isHit ? 'Hit' : 'Miss'}';
 
   @override
+  String get costKey => (questionKey != null && questionKey!.isNotEmpty)
+      ? questionKey!
+      : TrackedQuestion.radarCostKey(radiusMeters);
+
+  @override
   RadarQuestion copyWith({
     bool? isActive,
     String? notes,
     bool? positiveOutcome,
     int? answerAvailableAtEpochMs,
     bool clearAnswerWait = false,
+    bool? isAwaitingHiderGps,
   }) =>
       RadarQuestion(
         id: id,
@@ -202,6 +273,8 @@ class RadarQuestion extends TrackedQuestion {
         answerAvailableAtEpochMs: clearAnswerWait
             ? null
             : (answerAvailableAtEpochMs ?? this.answerAvailableAtEpochMs),
+        isAwaitingHiderGps: isAwaitingHiderGps ?? this.isAwaitingHiderGps,
+        questionKey: questionKey,
       );
 
   @override
@@ -215,6 +288,8 @@ class RadarQuestion extends TrackedQuestion {
         'isHit': isHit,
         'notes': notes,
         'answerAvailableAtEpochMs': answerAvailableAtEpochMs,
+        'isAwaitingHiderGps': isAwaitingHiderGps,
+        if (questionKey != null) 'questionKey': questionKey,
       };
 
   factory RadarQuestion.fromJson(Map<String, dynamic> json) => RadarQuestion(
@@ -227,6 +302,8 @@ class RadarQuestion extends TrackedQuestion {
         notes: json['notes'] as String? ?? '',
         answerAvailableAtEpochMs:
             (json['answerAvailableAtEpochMs'] as num?)?.toInt(),
+        isAwaitingHiderGps: json['isAwaitingHiderGps'] as bool? ?? false,
+        questionKey: json['questionKey'] as String?,
       );
 }
 
@@ -242,6 +319,8 @@ class ThermometerQuestion extends TrackedQuestion {
     this.targetDistanceMeters,
     super.notes,
     super.answerAvailableAtEpochMs,
+    super.isAwaitingHiderGps,
+    super.questionKey,
   });
 
   final GeoPoint start;
@@ -279,12 +358,18 @@ class ThermometerQuestion extends TrackedQuestion {
       'Traveled ${GeoMath.formatMeters(actualDistanceMeters)} -> ${isHotter ? 'Hotter' : 'Colder'}';
 
   @override
+  String get costKey => (questionKey != null && questionKey!.isNotEmpty)
+      ? questionKey!
+      : TrackedQuestion.thermometerCostKey(targetDistanceMeters);
+
+  @override
   ThermometerQuestion copyWith({
     bool? isActive,
     String? notes,
     bool? positiveOutcome,
     int? answerAvailableAtEpochMs,
     bool clearAnswerWait = false,
+    bool? isAwaitingHiderGps,
   }) =>
       ThermometerQuestion(
         id: id,
@@ -298,6 +383,8 @@ class ThermometerQuestion extends TrackedQuestion {
         answerAvailableAtEpochMs: clearAnswerWait
             ? null
             : (answerAvailableAtEpochMs ?? this.answerAvailableAtEpochMs),
+        isAwaitingHiderGps: isAwaitingHiderGps ?? this.isAwaitingHiderGps,
+        questionKey: questionKey,
       );
 
   @override
@@ -312,6 +399,8 @@ class ThermometerQuestion extends TrackedQuestion {
         'targetDistanceMeters': targetDistanceMeters,
         'notes': notes,
         'answerAvailableAtEpochMs': answerAvailableAtEpochMs,
+        'isAwaitingHiderGps': isAwaitingHiderGps,
+        if (questionKey != null) 'questionKey': questionKey,
       };
 
   factory ThermometerQuestion.fromJson(Map<String, dynamic> json) =>
@@ -327,6 +416,8 @@ class ThermometerQuestion extends TrackedQuestion {
         notes: json['notes'] as String? ?? '',
         answerAvailableAtEpochMs:
             (json['answerAvailableAtEpochMs'] as num?)?.toInt(),
+        isAwaitingHiderGps: json['isAwaitingHiderGps'] as bool? ?? false,
+        questionKey: json['questionKey'] as String?,
       );
 }
 
@@ -343,6 +434,7 @@ class MeasuringQuestion extends TrackedQuestion {
     this.customLabel = '',
     super.notes,
     super.answerAvailableAtEpochMs,
+    super.isAwaitingHiderGps,
   });
 
   final GeoPoint seekerPosition;
@@ -394,12 +486,18 @@ class MeasuringQuestion extends TrackedQuestion {
       '$categoryDisplay (${GeoMath.formatMeters(seekerNearestDistanceMeters)}) -> ${isCloser ? 'Closer' : 'Further'}';
 
   @override
+  String get costKey => (questionKey != null && questionKey!.isNotEmpty)
+      ? questionKey!
+      : TrackedQuestion.measuringCostKey(category);
+
+  @override
   MeasuringQuestion copyWith({
     bool? isActive,
     String? notes,
     bool? positiveOutcome,
     int? answerAvailableAtEpochMs,
     bool clearAnswerWait = false,
+    bool? isAwaitingHiderGps,
   }) =>
       MeasuringQuestion(
         id: id,
@@ -414,6 +512,7 @@ class MeasuringQuestion extends TrackedQuestion {
         answerAvailableAtEpochMs: clearAnswerWait
             ? null
             : (answerAvailableAtEpochMs ?? this.answerAvailableAtEpochMs),
+        isAwaitingHiderGps: isAwaitingHiderGps ?? this.isAwaitingHiderGps,
       );
 
   @override
@@ -429,6 +528,7 @@ class MeasuringQuestion extends TrackedQuestion {
         'isCloser': isCloser,
         'notes': notes,
         'answerAvailableAtEpochMs': answerAvailableAtEpochMs,
+        'isAwaitingHiderGps': isAwaitingHiderGps,
       };
 
   factory MeasuringQuestion.fromJson(Map<String, dynamic> json) =>
@@ -450,6 +550,7 @@ class MeasuringQuestion extends TrackedQuestion {
         notes: json['notes'] as String? ?? '',
         answerAvailableAtEpochMs:
             (json['answerAvailableAtEpochMs'] as num?)?.toInt(),
+        isAwaitingHiderGps: json['isAwaitingHiderGps'] as bool? ?? false,
       );
 }
 
@@ -468,6 +569,7 @@ class MatchingQuestion extends TrackedQuestion {
     this.districtPolygon = const [],
     super.notes,
     super.answerAvailableAtEpochMs,
+    super.isAwaitingHiderGps,
   });
 
   final GeoPoint seekerPosition;
@@ -527,12 +629,20 @@ class MatchingQuestion extends TrackedQuestion {
       : 'Nearest $categoryDisplay -> ${isSame ? 'Same' : 'Different'}';
 
   @override
+  String get costKey => (questionKey != null && questionKey!.isNotEmpty)
+      ? questionKey!
+      : (isDistrictMatch
+          ? TrackedQuestion.districtMatchingCostKey()
+          : TrackedQuestion.landmarkMatchingCostKey(category));
+
+  @override
   MatchingQuestion copyWith({
     bool? isActive,
     String? notes,
     bool? positiveOutcome,
     int? answerAvailableAtEpochMs,
     bool clearAnswerWait = false,
+    bool? isAwaitingHiderGps,
   }) =>
       MatchingQuestion(
         id: id,
@@ -549,6 +659,7 @@ class MatchingQuestion extends TrackedQuestion {
         answerAvailableAtEpochMs: clearAnswerWait
             ? null
             : (answerAvailableAtEpochMs ?? this.answerAvailableAtEpochMs),
+        isAwaitingHiderGps: isAwaitingHiderGps ?? this.isAwaitingHiderGps,
       );
 
   @override
@@ -566,6 +677,7 @@ class MatchingQuestion extends TrackedQuestion {
         'isSame': isSame,
         'notes': notes,
         'answerAvailableAtEpochMs': answerAvailableAtEpochMs,
+        'isAwaitingHiderGps': isAwaitingHiderGps,
       };
 
   factory MatchingQuestion.fromJson(Map<String, dynamic> json) =>
@@ -592,5 +704,6 @@ class MatchingQuestion extends TrackedQuestion {
         notes: json['notes'] as String? ?? '',
         answerAvailableAtEpochMs:
             (json['answerAvailableAtEpochMs'] as num?)?.toInt(),
+        isAwaitingHiderGps: json['isAwaitingHiderGps'] as bool? ?? false,
       );
 }

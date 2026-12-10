@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../models/game_models.dart';
 import '../models/question_models.dart';
 import '../state/game_controller.dart';
+import 'game_transfer_dialogs.dart';
 
 /// User-facing visual settings tab.
 class SettingsTab extends StatelessWidget {
@@ -19,9 +21,87 @@ class SettingsTab extends StatelessWidget {
     return ListenableBuilder(
       listenable: controller,
       builder: (context, _) {
+        final game = controller.activeGame;
+        final canEndRound = game.role == PlayerRole.hider &&
+            game.phase == GamePhase.playing;
         return ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
           children: [
+            if (canEndRound) ...[
+              Card(
+                color: Colors.red.withValues(alpha: 0.06),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.flag, color: Colors.red.shade700),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Round ${game.roundNumber} Control',
+                            style: Theme.of(context)
+                                .textTheme
+                                .titleMedium
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'End this round when caught. Teams will rotate round-robin and everyone will return to the Lobby for Round ${game.roundNumber + 1}.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 12),
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.red.shade700,
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: () async {
+                          final confirmed = await showDialog<bool>(
+                            context: context,
+                            builder: (ctx) => AlertDialog(
+                              icon: Icon(
+                                Icons.warning_amber_rounded,
+                                color: Colors.red.shade700,
+                                size: 32,
+                              ),
+                              title: Text('End Round ${game.roundNumber}?'),
+                              content: Text(
+                                'Are you sure you want to mark Round ${game.roundNumber} as over?\n\n'
+                                'Current questions, curses, and the hiding zone will be cleared, teams will be rotated round-robin, and everyone will return to the Lobby for Round ${game.roundNumber + 1}.',
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () => Navigator.of(ctx).pop(false),
+                                  child: const Text('Cancel'),
+                                ),
+                                FilledButton(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: Colors.red.shade700,
+                                    foregroundColor: Colors.white,
+                                  ),
+                                  onPressed: () => Navigator.of(ctx).pop(true),
+                                  child: const Text('Confirm Round Over'),
+                                ),
+                              ],
+                            ),
+                          );
+                          if (confirmed == true) {
+                            await controller.endRoundAndPrepareNextRound();
+                          }
+                        },
+                        icon: const Icon(Icons.flag),
+                        label: const Text('Round Over'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(14),
@@ -68,6 +148,16 @@ class SettingsTab extends StatelessWidget {
                     ),
                     const SizedBox(height: 10),
                     OutlinedButton.icon(
+                      onPressed: () => showExportGameDialog(
+                        context,
+                        controller,
+                        defaultToSetupTemplate: true,
+                      ),
+                      icon: const Icon(Icons.ios_share),
+                      label: const Text('Export Game Setup / Backup (.json)'),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
                       onPressed: () async {
                         final confirmed = await showDialog<bool>(
                           context: context,
@@ -89,7 +179,7 @@ class SettingsTab extends StatelessWidget {
                           ),
                         );
                         if (confirmed == true) {
-                          (onReturnToHome ?? controller.reopenSetup)();
+                          onReturnToHome?.call();
                         }
                       },
                       icon: const Icon(Icons.home_outlined),

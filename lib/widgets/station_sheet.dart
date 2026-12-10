@@ -32,8 +32,9 @@ Future<void> showStationDetailSheet(
 ) {
   final hasArea = controller.activeGame.hasGameArea;
   final isValid = controller.isStationInValidRegion(station);
-  final radiusLabel =
-      GeoMath.formatMeters(controller.activeGame.size.hidingZoneRadiusMeters);
+  final radiusLabel = GeoMath.formatMeters(
+    controller.activeGame.effectiveHidingZoneRadiusMeters,
+  );
 
   return showModalBottomSheet<void>(
     context: context,
@@ -96,7 +97,8 @@ Future<void> showStationDetailSheet(
               ),
             const SizedBox(height: 8),
           ],
-          if (station.source == StationSource.custom) ...[
+          if (station.source == StationSource.custom &&
+              !controller.isSetupLocked) ...[
             const SizedBox(height: 6),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
@@ -173,8 +175,9 @@ class _StationsSheetState extends State<_StationsSheet> {
           };
         }).toList();
 
+        final isLocked = widget.controller.isSetupLocked;
         final radiusLabel =
-            GeoMath.formatMeters(game.size.hidingZoneRadiusMeters);
+            GeoMath.formatMeters(game.effectiveHidingZoneRadiusMeters);
 
         return DraggableScrollableSheet(
           expand: false,
@@ -219,32 +222,34 @@ class _StationsSheetState extends State<_StationsSheet> {
                   controller: scrollController,
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
                   children: [
-                    Text(
-                      'Station Source',
-                      style: Theme.of(context).textTheme.labelLarge,
-                    ),
-                    const SizedBox(height: 6),
-                    SegmentedButton<StationSourceMode>(
-                      segments: [
-                        for (final m in StationSourceMode.values)
-                          ButtonSegment(
-                            value: m,
-                            label: Text(
-                              m.label,
-                              overflow: TextOverflow.ellipsis,
+                    if (!isLocked) ...[
+                      Text(
+                        'Station Source',
+                        style: Theme.of(context).textTheme.labelLarge,
+                      ),
+                      const SizedBox(height: 6),
+                      SegmentedButton<StationSourceMode>(
+                        segments: [
+                          for (final m in StationSourceMode.values)
+                            ButtonSegment(
+                              value: m,
+                              label: Text(
+                                m.label,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
-                          ),
-                      ],
-                      selected: {mode},
-                      onSelectionChanged: (sel) =>
-                          widget.controller.setStationSourceMode(sel.first),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      mode.description,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: 10),
+                        ],
+                        selected: {mode},
+                        onSelectionChanged: (sel) =>
+                            widget.controller.setStationSourceMode(sel.first),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        mode.description,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 10),
+                    ],
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       dense: true,
@@ -263,7 +268,7 @@ class _StationsSheetState extends State<_StationsSheet> {
                     ),
 
                     // API Section
-                    if (mode != StationSourceMode.custom) ...[
+                    if (!isLocked && mode != StationSourceMode.custom) ...[
                       const Divider(height: 20),
                       Text(
                         'Region API (OpenStreetMap Overpass)',
@@ -352,7 +357,7 @@ class _StationsSheetState extends State<_StationsSheet> {
                     ],
 
                     // Custom Station List Section
-                    if (mode != StationSourceMode.api) ...[
+                    if (!isLocked && mode != StationSourceMode.api) ...[
                       const Divider(height: 20),
                       Row(
                         children: [
@@ -496,7 +501,8 @@ class _StationsSheetState extends State<_StationsSheet> {
                               station,
                             );
                           },
-                          onDelete: station.source == StationSource.custom
+                          onDelete: (!isLocked &&
+                                  station.source == StationSource.custom)
                               ? () => widget.controller
                                   .removeCustomStation(station.id)
                               : null,

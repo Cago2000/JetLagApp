@@ -155,5 +155,184 @@ void main() {
       );
       expect(missingFile.isSuccess, isFalse);
     });
+
+    test('v2 export supports districts, landmarks, lobby rules, selective options, and preview inspection',
+        () async {
+      final controller = GameController(locationService: _FakeLocationService());
+      await controller.initialize();
+
+      await controller.renameActiveGame('Zurich Full Setup');
+      await controller.setGameSize(GameSize.custom);
+      await controller.setCustomGameSizeSettings(
+        hidingMinutes: 42,
+        hidingZoneRadiusMeters: 650,
+      );
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        8000,
+      );
+      await controller.importCustomStationsFromText(
+        'Zurich HB, 47.3779, 8.5402\nZurich Oerlikon, 47.4115, 8.5441',
+      );
+      await controller.setStationSourceMode(StationSourceMode.custom);
+      await controller.updateLobbyConfig(
+        enabled: true,
+        isHost: true,
+        roomCode: 'JET-OLD1',
+        playerName: 'OldHost',
+        autoAnswerEnabled: false,
+        hideHiderPinFromSeeker: false,
+        debugModeEnabled: true,
+      );
+
+      // Seed districts and preloaded landmarks directly via JSON round-trip helper
+      final seededMap = controller.activeGame.toJson()
+        ..['districts'] = [
+          const DistrictBoundary(
+            id: 'd1',
+            name: 'Kreis 1',
+            points: [
+              GeoPoint(47.365, 8.535),
+              GeoPoint(47.365, 8.550),
+              GeoPoint(47.380, 8.550),
+              GeoPoint(47.380, 8.535),
+            ],
+          ).toJson(),
+        ]
+        ..['cachedLandmarks'] = {
+          MeasuringCategory.hospital.name: [
+            const LandmarkPin(
+              name: 'USZ',
+              location: GeoPoint(47.3765, 8.5495),
+            ).toJson(),
+          ],
+          MeasuringCategory.museum.name: [
+            const LandmarkPin(
+              name: 'Kunsthaus',
+              location: GeoPoint(47.3702, 8.5485),
+            ).toJson(),
+          ],
+        };
+      await controller.importGamesFromJson(jsonEncode(seededMap));
+      await controller.addRadarQuestion(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 2000,
+        isHit: true,
+      );
+
+      // 1. Export clean Setup Template (v2) including all setup data
+      final templateJson = controller.exportGameJson(
+        options: const GameExportOptions.setupTemplate(),
+      );
+      final envelope = jsonDecode(templateJson) as Map<String, dynamic>;
+      expect(envelope['version'], 2);
+      expect(envelope['settingsOnly'], isTrue);
+      expect((envelope['summary'] as Map<String, dynamic>)['districts'], 1);
+      expect((envelope['summary'] as Map<String, dynamic>)['landmarkPins'], 2);
+
+      // Inspect preview before importing
+      final preview = controller.inspectImportJson(templateJson);
+      expect(preview.isValid, isTrue);
+      expect(preview.formatVersion, 2);
+      expect(preview.isSetupTemplate, isTrue);
+      expect(preview.games.single.districtCount, 1);
+      expect(preview.games.single.landmarkPinCount, 2);
+      expect(preview.games.single.customStationCount, 2);
+      expect(preview.games.single.questionCount, 0);
+      expect(preview.games.single.debugModeEnabled, isTrue);
+      expect(preview.games.single.autoAnswerEnabled, isFalse);
+      expect(preview.games.single.size, GameSize.custom);
+      expect(preview.games.single.hidingPeriodMinutes, 42);
+      expect(preview.games.single.hidingZoneRadiusMeters, 650);
+
+      // Import into a host session preserving host lobby mode
+      SharedPreferences.setMockInitialValues({});
+      final host2 = GameController(locationService: _FakeLocationService());
+      await host2.initialize();
+      await host2.updateLobbyConfig(
+        enabled: true,
+        isHost: true,
+        playerName: 'NewHost',
+      );
+      final impRes = await host2.importGamesFromJson(
+        templateJson,
+        openInSetup: true,
+        stripRunProgress: true,
+        preserveHostLobbyMode: true,
+      );
+      expect(impRes.isSuccess, isTrue);
+      expect(host2.activeGame.phase, GamePhase.setup);
+      expect(host2.activeGame.isSetupComplete, isFalse);
+      expect(host2.activeGame.size, GameSize.custom);
+      expect(host2.activeGame.effectiveHidingPeriodMinutes, 42);
+      expect(host2.activeGame.effectiveHidingZoneRadiusMeters, 650);
+      expect(host2.activeGame.districts.length, 1);
+      expect(host2.activeGame.landmarksForCategory(MeasuringCategory.hospital).length, 1);
+      expect(host2.activeGame.landmarksForCategory(MeasuringCategory.museum).length, 1);
+      expect(host2.activeGame.lobby.isHost, isTrue);
+      expect(host2.activeGame.lobby.enabled, isTrue);
+      expect(host2.activeGame.lobby.roomCode, isEmpty);
+      expect(host2.activeGame.lobby.playerName, 'NewHost');
+      expect(host2.activeGame.lobby.debugModeEnabled, isTrue);
+      expect(host2.activeGame.lobby.autoAnswerEnabled, isFalse);
+
+      // 2. Selective export excluding districts, landmarks, stations & compact JSON
+      final compactMinimal = controller.exportGameJson(
+        options: const GameExportOptions.setupTemplate(
+          includeStations: false,
+          includeDistricts: false,
+          includeLandmarks: false,
+          includeLobbyRules: false,
+          prettyPrint: false,
+        ),
+      );
+      expect(compactMinimal.contains('\n'), isFalse);
+      final minPreview = controller.inspectImportJson(compactMinimal);
+      expect(minPreview.isValid, isTrue);
+      expect(minPreview.games.single.totalStationCount, 0);
+      expect(minPreview.games.single.districtCount, 0);
+      expect(minPreview.games.single.landmarkPinCount, 0);
+      expect(minPreview.games.single.debugModeEnabled, isFalse);
+      expect(minPreview.games.single.autoAnswerEnabled, isTrue);
+
+      controller.dispose();
+      host2.dispose();
+    });
+
+    test('remains backwards-compatible with legacy v1 JSON exports', () {
+      final svc = GameTransferService();
+      final legacyV1 = jsonEncode({
+        'format': GameTransferService.formatId,
+        'version': 1,
+        'settingsOnly': true,
+        'game': {
+          'id': 'legacy-1',
+          'name': 'Legacy Berlin',
+          'updatedAt': '2026-01-01T12:00:00.000Z',
+          'size': 'small',
+          'role': 'seeker',
+          'gameAreaPoints': [
+            {'lat': 52.50, 'lng': 13.35},
+            {'lat': 52.50, 'lng': 13.45},
+            {'lat': 52.55, 'lng': 13.40},
+          ],
+          'isSetupComplete': false,
+        },
+      });
+
+      final preview = svc.inspectJson(legacyV1);
+      expect(preview.isValid, isTrue);
+      expect(preview.formatVersion, 1);
+      expect(preview.isSetupTemplate, isTrue);
+      expect(preview.games.single.name, 'Legacy Berlin');
+      expect(preview.games.single.size, GameSize.small);
+      expect(preview.games.single.regionCount, 1);
+
+      final decoded = svc.decodeGames(legacyV1, idGenerator: () => 'new-id');
+      expect(decoded.isSuccess, isTrue);
+      expect(decoded.games.single.name, 'Legacy Berlin');
+      expect(decoded.games.single.phase, GamePhase.setup);
+      expect(decoded.games.single.roundNumber, 1);
+    });
   });
 }

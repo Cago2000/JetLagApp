@@ -162,8 +162,21 @@ class _RadarSheetState extends State<_RadarSheet> {
                 _SheetHeader(
                   icon: Icons.radar,
                   title: 'Radar Question',
-                  subtitle:
-                      'Are you within ${GeoMath.formatMeters(effectiveRadius)} of me? (${QuestionType.radar.cardDrawRule})',
+                  subtitle: () {
+                    final mult = (_useCustom || effectiveRadius > 0)
+                        ? widget.controller.nextQuestionCostMultiplier(
+                            TrackedQuestion.radarCostKey(
+                              effectiveRadius,
+                              isCustom: _useCustom,
+                            ),
+                          )
+                        : 1;
+                    final costText = widget.controller.formatQuestionCost(
+                      QuestionType.radar,
+                      mult,
+                    );
+                    return 'Are you within ${GeoMath.formatMeters(effectiveRadius)} of me? ($costText)';
+                  }(),
                 ),
                 const SizedBox(height: 12),
                 _PointSelectorRow(
@@ -195,7 +208,14 @@ class _RadarSheetState extends State<_RadarSheet> {
                   children: [
                     for (final r in presets)
                       ChoiceChip(
-                        label: Text(GeoMath.formatMeters(r)),
+                        label: () {
+                          final mult = widget.controller
+                              .nextQuestionCostMultiplier(
+                            TrackedQuestion.radarCostKey(r),
+                          );
+                          final base = GeoMath.formatMeters(r);
+                          return Text(mult > 1 ? '$base (${mult}x)' : base);
+                        }(),
                         selected: !_useCustom && _radiusMeters == r,
                         onSelected: (_) {
                           setState(() {
@@ -206,7 +226,13 @@ class _RadarSheetState extends State<_RadarSheet> {
                         },
                       ),
                     ChoiceChip(
-                      label: const Text('Custom'),
+                      label: () {
+                        final mult =
+                            widget.controller.nextQuestionCostMultiplier(
+                          TrackedQuestion.customRadarCostKey,
+                        );
+                        return Text(mult > 1 ? 'Custom (${mult}x)' : 'Custom');
+                      }(),
                       selected: _useCustom,
                       onSelected: (_) {
                         setState(() => _useCustom = true);
@@ -286,17 +312,18 @@ class _RadarSheetState extends State<_RadarSheet> {
                         center: center,
                         radiusMeters: effectiveRadius,
                         notes: _notesController.text,
+                        isCustomRadius: _useCustom,
                       );
                       if (!context.mounted) return;
-                      if (res != null) {
-                        final msg = widget.controller.debugDisableQuestionWait
-                            ? 'Radar: ${res.isHit ? 'YES (Inside)' : 'NO (Outside)'}'
-                            : 'Radar question sent.';
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text(msg)),
-                        );
-                        Navigator.of(context).pop();
-                      }
+                      final msg = res != null
+                          ? (widget.controller.debugDisableQuestionWait
+                              ? 'Radar: ${res.isHit ? 'YES (Inside)' : 'NO (Outside)'}'
+                              : 'Radar question sent.')
+                          : 'Radar question sent (waiting for Hider GPS).';
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(msg)),
+                      );
+                      Navigator.of(context).pop();
                     },
                   ),
                 ] else
@@ -316,6 +343,7 @@ class _RadarSheetState extends State<_RadarSheet> {
                                     radiusMeters: effectiveRadius,
                                     isHit: true,
                                     notes: _notesController.text,
+                                    isCustomRadius: _useCustom,
                                   );
                                   if (context.mounted) {
                                     Navigator.of(context).pop();
@@ -340,6 +368,7 @@ class _RadarSheetState extends State<_RadarSheet> {
                                     radiusMeters: effectiveRadius,
                                     isHit: false,
                                     notes: _notesController.text,
+                                    isCustomRadius: _useCustom,
                                   );
                                   if (context.mounted) {
                                     Navigator.of(context).pop();
@@ -479,8 +508,16 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
                 _SheetHeader(
                   icon: Icons.thermostat,
                   title: 'Thermometer Question',
-                  subtitle:
-                      'Move from A to B and mark Hotter or Colder (${QuestionType.thermometer.cardDrawRule})',
+                  subtitle: () {
+                    final mult = widget.controller.nextQuestionCostMultiplier(
+                      TrackedQuestion.thermometerCostKey(_targetDistanceMeters),
+                    );
+                    final costText = widget.controller.formatQuestionCost(
+                      QuestionType.thermometer,
+                      mult,
+                    );
+                    return 'Move from A to B and mark Hotter or Colder ($costText)';
+                  }(),
                 ),
                 const SizedBox(height: 12),
                 Text(
@@ -494,7 +531,14 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
                   children: [
                     for (final d in presets)
                       ChoiceChip(
-                        label: Text(GeoMath.formatMeters(d)),
+                        label: () {
+                          final mult = widget.controller
+                              .nextQuestionCostMultiplier(
+                            TrackedQuestion.thermometerCostKey(d),
+                          );
+                          final base = GeoMath.formatMeters(d);
+                          return Text(mult > 1 ? '$base (${mult}x)' : base);
+                        }(),
                         selected: _targetDistanceMeters == d,
                         onSelected: (_) {
                           setState(() => _targetDistanceMeters = d);
@@ -502,7 +546,13 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
                         },
                       ),
                     ChoiceChip(
-                      label: const Text('Free'),
+                      label: () {
+                        final mult =
+                            widget.controller.nextQuestionCostMultiplier(
+                          TrackedQuestion.customThermometerCostKey,
+                        );
+                        return Text(mult > 1 ? 'Free (${mult}x)' : 'Free');
+                      }(),
                       selected: _targetDistanceMeters == null,
                       onSelected: (_) {
                         setState(() => _targetDistanceMeters = null);
@@ -680,15 +730,15 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
                         notes: _notesController.text,
                       );
                       if (!context.mounted) return;
-                      if (res != null) {
-                        final msg = widget.controller.debugDisableQuestionWait
-                            ? 'Thermometer: ${res.isHotter ? 'HOTTER (Near B)' : 'COLDER (Near A)'}'
-                            : 'Thermometer question sent.';
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text(msg)),
-                        );
-                        Navigator.of(context).pop();
-                      }
+                      final msg = res != null
+                          ? (widget.controller.debugDisableQuestionWait
+                              ? 'Thermometer: ${res.isHotter ? 'HOTTER (Near B)' : 'COLDER (Near A)'}'
+                              : 'Thermometer question sent.')
+                          : 'Thermometer question sent (waiting for Hider GPS).';
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(msg)),
+                      );
+                      Navigator.of(context).pop();
                     },
                   ),
                 ] else
@@ -825,8 +875,16 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                 _SheetHeader(
                   icon: Icons.straighten,
                   title: 'Measuring Question',
-                  subtitle:
-                      'Compared to me, are you closer to or further from a landmark? (${QuestionType.measuring.cardDrawRule})',
+                  subtitle: () {
+                    final mult = widget.controller.nextQuestionCostMultiplier(
+                      TrackedQuestion.measuringCostKey(_category),
+                    );
+                    final costText = widget.controller.formatQuestionCost(
+                      QuestionType.measuring,
+                      mult,
+                    );
+                    return 'Compared to me, are you closer to or further from a landmark? ($costText)';
+                  }(),
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<MeasuringCategory>(
@@ -928,15 +986,6 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                       icon: const Icon(Icons.add_location_alt, size: 18),
                       label: const Text('Tap Map to Add'),
                     ),
-                    if (supportsApi && preloadedForCategory.isEmpty)
-                      OutlinedButton.icon(
-                        onPressed: () {
-                          Navigator.of(context).pop();
-                          widget.controller.reopenSetup();
-                        },
-                        icon: const Icon(Icons.tune, size: 18),
-                        label: const Text('Preload in Game Setup'),
-                      ),
                     if (landmarks.isNotEmpty)
                       OutlinedButton.icon(
                         onPressed: () => Navigator.of(context).pop(),
@@ -957,7 +1006,7 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                     landmarks.isEmpty) ...[
                   const SizedBox(height: 6),
                   Text(
-                    'Load ${_category.label.toLowerCase()}s from Game Setup at the top, or tap Map to add pins.',
+                    'No ${_category.label.toLowerCase()}s were preloaded during Game Setup. Tap Map to add pins manually.',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
@@ -1067,15 +1116,15 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                         notes: _notesController.text,
                       );
                       if (!context.mounted) return;
-                      if (res != null) {
-                        final msg = widget.controller.debugDisableQuestionWait
-                            ? 'Measuring: ${res.isCloser ? 'CLOSER' : 'FURTHER'}'
-                            : 'Measuring question sent.';
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text(msg)),
-                        );
-                        Navigator.of(context).pop();
-                      }
+                      final msg = res != null
+                          ? (widget.controller.debugDisableQuestionWait
+                              ? 'Measuring: ${res.isCloser ? 'CLOSER' : 'FURTHER'}'
+                              : 'Measuring question sent.')
+                          : 'Measuring question sent (waiting for Hider GPS).';
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(msg)),
+                      );
+                      Navigator.of(context).pop();
                     },
                   ),
                 ] else
@@ -1194,14 +1243,14 @@ class _SendLobbyQuestionButton extends StatelessWidget {
               borderRadius: BorderRadius.circular(8),
             ),
             child: const Text(
-              'Waiting for Hider GPS in Lobby.',
+              'Hider GPS not available yet — question will still be sent and held until Hider GPS arrives.',
               style: TextStyle(fontSize: 12),
             ),
           ),
           const SizedBox(height: 8),
         ],
         FilledButton.icon(
-          onPressed: (hasHiderGps && canRun) ? onSendQuestion : null,
+          onPressed: canRun ? onSendQuestion : null,
           icon: const Icon(Icons.send),
           label: const Text('Send Question'),
         ),
@@ -1482,8 +1531,6 @@ class _MatchingSheetState extends State<_MatchingSheet> {
         final preloaded =
             widget.controller.activeGame.landmarksForCategory(_landmarkCategory);
         final loadedStations = widget.controller.activeStations;
-        final supportsApi =
-            LandmarkSearchService.supportsApiLookup(_landmarkCategory);
         final canSubmit = seeker != null && landmarks.isNotEmpty;
 
         return Padding(
@@ -1506,12 +1553,23 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                           setState(() => _inLandmarksBuilder = false),
                       icon: const Icon(Icons.arrow_back),
                     ),
-                    const Expanded(
+                    Expanded(
                       child: _SheetHeader(
                         icon: Icons.place,
                         title: 'Matching: Landmarks',
-                        subtitle:
-                            'Is your nearest landmark the same as mine? (Draw 3, Keep 1)',
+                        subtitle: () {
+                          final mult =
+                              widget.controller.nextQuestionCostMultiplier(
+                            TrackedQuestion.landmarkMatchingCostKey(
+                              _landmarkCategory,
+                            ),
+                          );
+                          final costText = widget.controller.formatQuestionCost(
+                            QuestionType.matching,
+                            mult,
+                          );
+                          return 'Is your nearest landmark the same as mine? ($costText)';
+                        }(),
                       ),
                     ),
                   ],
@@ -1616,15 +1674,6 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                       icon: const Icon(Icons.add_location_alt, size: 18),
                       label: const Text('Tap Map to Add'),
                     ),
-                    if (supportsApi && preloaded.isEmpty)
-                      OutlinedButton.icon(
-                        onPressed: () {
-                          Navigator.of(context).pop();
-                          widget.controller.reopenSetup();
-                        },
-                        icon: const Icon(Icons.tune, size: 18),
-                        label: const Text('Preload in Game Setup'),
-                      ),
                   ],
                 ),
                 if (landmarks.isNotEmpty) ...[
@@ -1734,15 +1783,15 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                         notes: _notesController.text,
                       );
                       if (!context.mounted) return;
-                      if (res != null) {
-                        final msg = widget.controller.debugDisableQuestionWait
-                            ? 'Matching: ${res.isSame ? 'YES (Same)' : 'NO (Different)'}'
-                            : 'Matching question sent.';
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text(msg)),
-                        );
-                        Navigator.of(context).pop();
-                      }
+                      final msg = res != null
+                          ? (widget.controller.debugDisableQuestionWait
+                              ? 'Matching: ${res.isSame ? 'YES (Same)' : 'NO (Different)'}'
+                              : 'Matching question sent.')
+                          : 'Matching question sent (waiting for Hider GPS).';
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(msg)),
+                      );
+                      Navigator.of(context).pop();
                     },
                   )
                 else
@@ -1804,12 +1853,21 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                           setState(() => _inDistrictBuilder = false),
                       icon: const Icon(Icons.arrow_back),
                     ),
-                    const Expanded(
+                    Expanded(
                       child: _SheetHeader(
                         icon: Icons.account_balance,
                         title: 'Matching: District',
-                        subtitle:
-                            'Is your district the same as mine? (Draw 3, Keep 1)',
+                        subtitle: () {
+                          final mult =
+                              widget.controller.nextQuestionCostMultiplier(
+                            TrackedQuestion.districtMatchingCostKey(),
+                          );
+                          final costText = widget.controller.formatQuestionCost(
+                            QuestionType.matching,
+                            mult,
+                          );
+                          return 'Is your district the same as mine? ($costText)';
+                        }(),
                       ),
                     ),
                   ],
@@ -1837,21 +1895,9 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                   Text(
                     widget.controller.isFetchingDistricts
                         ? 'Loading districts from Game Setup...'
-                        : 'No districts loaded — load a city or fetch districts in Game Setup first.',
+                        : 'No districts were loaded during Game Setup.',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
-                  if (widget.controller.activeGame.hasGameArea &&
-                      !widget.controller.isFetchingDistricts) ...[
-                    const SizedBox(height: 8),
-                    OutlinedButton.icon(
-                      onPressed: () {
-                        Navigator.of(context).pop();
-                        widget.controller.reopenSetup();
-                      },
-                      icon: const Icon(Icons.tune, size: 18),
-                      label: const Text('Open Game Setup'),
-                    ),
-                  ],
                 ] else if (selectedDistrict == null && seeker != null) ...[
                   Text(
                     'Seeker position is not inside any loaded district.',
@@ -1913,15 +1959,15 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                         notes: _notesController.text,
                       );
                       if (!context.mounted) return;
-                      if (res != null) {
-                        final msg = widget.controller.debugDisableQuestionWait
-                            ? 'District: ${res.isSame ? 'YES (Same)' : 'NO (Different)'}'
-                            : 'District matching question sent.';
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text(msg)),
-                        );
-                        Navigator.of(context).pop();
-                      }
+                      final msg = res != null
+                          ? (widget.controller.debugDisableQuestionWait
+                              ? 'District: ${res.isSame ? 'YES (Same)' : 'NO (Different)'}'
+                              : 'District matching question sent.')
+                          : 'District matching question sent (waiting for Hider GPS).';
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(msg)),
+                      );
+                      Navigator.of(context).pop();
                     },
                   )
                 else

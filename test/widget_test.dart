@@ -42,6 +42,10 @@ void main() {
       const GeoPoint(47.3769, 8.5417),
       15000,
     );
+    await controller.setStationSourceMode(StationSourceMode.custom);
+    await controller.importCustomStationsFromText(
+      'Zurich HB, 47.3779, 8.5402\nOerlikon, 47.4115, 8.5441',
+    );
     await controller.completeSetup();
 
     await tester.pumpWidget(
@@ -128,7 +132,11 @@ void main() {
     await tester.tap(find.text('Curse of the Ransom Note'));
     await tester.pumpAndSettle();
     expect(find.text('Curse of the Ransom Note'), findsOneWidget);
+    // Hiders cannot clear curses; switch to Seeker to clear it
+    expect(find.text('Clear'), findsNothing);
 
+    await controller.setRole(PlayerRole.seeker);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Clear'));
     await tester.pumpAndSettle();
     expect(find.text('Curse of the Ransom Note'), findsNothing);
@@ -144,6 +152,10 @@ void main() {
     await controller.setPresetCircleGameArea(
       const GeoPoint(47.3769, 8.5417),
       15000,
+    );
+    await controller.setStationSourceMode(StationSourceMode.custom);
+    await controller.importCustomStationsFromText(
+      'Zurich HB, 47.3779, 8.5402\nOerlikon, 47.4115, 8.5441',
     );
     await controller.completeSetup();
 
@@ -210,7 +222,7 @@ void main() {
     expect(find.text('Saved Games'), findsNothing);
     expect(find.text('Stations'), findsNothing);
 
-    // Return to Map and open Stations sheet
+    // Return to Map and open Stations sheet (read-only once setup is locked)
     await tester.tap(find.text('Map'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Open Stations Sheet'));
@@ -223,24 +235,9 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.text('Fetch Train Stations in Region'), findsOneWidget);
-
-    // Switch to Custom List mode
-    await tester.tap(find.text('Custom List'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('Paste / Import GPS List'), findsOneWidget);
-
-    // Import two custom stations
-    await tester.tap(find.text('Paste / Import GPS List'));
-    await tester.pumpAndSettle();
-
-    await tester.enterText(
-      find.byType(TextField).last,
-      'Zurich HB, 47.3779, 8.5402\nOerlikon, 47.4115, 8.5441',
-    );
-    await tester.tap(find.text('Import'));
-    await tester.pumpAndSettle();
+    // Setup is locked so station source / API fetch / custom import controls are hidden
+    expect(find.text('Fetch Train Stations in Region'), findsNothing);
+    expect(find.text('Paste / Import GPS List'), findsNothing);
 
     expect(controller.activeStations.length, 2);
     await tester.scrollUntilVisible(
@@ -328,19 +325,21 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Starts on Solo / Lobby choice screen
-    expect(find.text('Choose Play Mode'), findsOneWidget);
-    expect(find.text('Solo'), findsOneWidget);
-    expect(find.text('Lobby'), findsOneWidget);
-    await tester.tap(find.text('Solo'));
+    // Starts directly on Host / Join Lobby choice screen (Solo removed)
+    expect(find.text('Host or Join a Lobby?'), findsOneWidget);
+    expect(find.text('Solo'), findsNothing);
+    expect(find.text('Host Lobby'), findsOneWidget);
+    expect(find.text('Join Lobby'), findsOneWidget);
+    await tester.tap(find.text('Host Lobby'));
     await tester.pumpAndSettle();
 
-    // Enters Game Setup Mode (role selection stays in Lobby, not Game Setup)
+    // Enters Game Setup Mode (role selection & Hiding Station are not in Game Setup)
     expect(find.text('Game Setup'), findsOneWidget);
     expect(find.text('Game Scale'), findsOneWidget);
     expect(find.text('Your Role'), findsNothing);
+    expect(find.text('Hiding Station (Optional)'), findsNothing);
     expect(find.text('Select Play Region'), findsOneWidget);
-    expect(find.text('Go To Map'), findsOneWidget);
+    expect(find.text('Lock Setup & Open Lobby'), findsOneWidget);
 
     // Switch to Radius mode and select a quick circle region during setup
     final radiusModeBtn = find.text('Radius');
@@ -366,7 +365,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(controller.activeGame.gameAreaPoints.length, greaterThanOrEqualTo(3));
-    expect(find.text('Go To Map'), findsOneWidget);
+    expect(find.text('Lock Setup & Open Lobby'), findsOneWidget);
 
     // Scroll to Train Stations section, switch to Custom List & import one station
     await tester.scrollUntilVisible(
@@ -406,18 +405,80 @@ void main() {
 
     expect(controller.activeStations.length, 1);
 
-    // Complete setup and enter the real map
-    await tester.tap(find.text('Go To Map'));
+    // Complete setup -> enters Lobby Waiting Room -> pick Hider -> Start Game opens map
+    await tester.tap(find.text('Lock Setup & Open Lobby'));
+    await tester.pumpAndSettle();
+    expect(controller.phase, GamePhase.lobby);
+    expect(controller.isSetupLocked, isTrue);
+    expect(find.text('Lobby (Host)'), findsOneWidget);
+    expect(find.text('Hider Team (0)'), findsOneWidget);
+    expect(find.text('Seeker Team (1)'), findsOneWidget);
+    expect(find.text('Start Game'), findsOneWidget);
+
+    await tester.tap(find.text('Join Hiders'));
+    await tester.pumpAndSettle();
+    expect(find.text('Hider Team (1)'), findsOneWidget);
+    expect(find.text('Zone Picker'), findsOneWidget);
+
+    await tester.tap(find.text('Start Game'));
+    await tester.pump();
+
+    // Enters full-screen Hiding Timer with Main Menu button, headline, countdown, and Skip? button
+    expect(controller.phase, GamePhase.hiding);
+    expect(controller.isTeamsLocked, isTrue);
+    expect(find.byTooltip('Main Menu'), findsOneWidget);
+    expect(find.text('Hiding Timer'), findsOneWidget);
+    expect(find.textContaining(':'), findsOneWidget);
+    expect(find.text('Skip?'), findsOneWidget);
+
+    // Skip? shows confirmation dialog; Cancel stays in hiding timer
+    await tester.tap(find.text('Skip?'));
+    await tester.pumpAndSettle();
+    expect(find.text('Skip Hiding Timer?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(controller.phase, GamePhase.hiding);
+
+    // Confirming Skip Timer advances to Hiding Zone selection step for 1st Hider
+    await tester.tap(find.text('Skip?'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Skip Timer'));
+    await tester.pumpAndSettle();
+    expect(controller.phase, GamePhase.selectingZone);
+    expect(controller.isTeamsLocked, isTrue);
+    expect(find.text('Select Hiding Zone'), findsOneWidget);
+    expect(find.text('Use Current GPS'), findsNothing);
+    final stationDropdown = find.text('Pick a train station');
+    await tester.scrollUntilVisible(
+      stationDropdown,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(stationDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(stationDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Zurich HB').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Confirm Hiding Zone'));
     await tester.pumpAndSettle();
 
+    expect(controller.phase, GamePhase.playing);
+    expect(controller.activeGame.hidingStation, isNotNull);
     expect(find.textContaining('km² area left'), findsOneWidget);
+    expect(find.text('Radar'), findsNothing); // Hider cannot ask questions
+
+    // Regular role change is blocked while locked; Debug override allows testing Seeker UI
+    await controller.setRole(PlayerRole.seeker);
+    expect(controller.activeGame.role, PlayerRole.hider);
+    await controller.setRole(PlayerRole.seeker, forceDebug: true);
+    await tester.pumpAndSettle();
     expect(find.text('Radar'), findsOneWidget);
 
-    // Reopen setup from AppBar tune icon and verify inline Lobby section is not duplicated there
-    await tester.tap(find.byTooltip('Game Setup (Region & Stations)'));
-    await tester.pumpAndSettle();
-    expect(find.text('Game Setup'), findsOneWidget);
-    expect(find.text('Multiplayer Lobby & 2-Group GPS'), findsNothing);
+    // Game Setup button is removed from the top-right AppBar once setup is locked
+    expect(find.byTooltip('Game Setup (Region & Stations)'), findsNothing);
+    expect(find.byIcon(Icons.tune), findsNothing);
+    expect(controller.isSetupLocked, isTrue);
 
     controller.dispose();
   });
@@ -517,7 +578,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Solo'));
+    await tester.tap(find.text('Host Lobby'));
     await tester.pumpAndSettle();
 
     final quickChip = find.widgetWithText(ActionChip, 'Zürich');
@@ -568,7 +629,7 @@ void main() {
     expect(controller.activeGame.selectedRegions.length, 2);
     expect(controller.analysis.validPolygons.length, 2);
     expect(find.text('Added Cities / Regions (2)'), findsOneWidget);
-    expect(find.text('Go To Map'), findsOneWidget);
+    expect(find.text('Lock Setup & Open Lobby'), findsOneWidget);
 
     // Go to Map and verify both individual city borders are rendered on the map
     var mapPolylineCount = 0;
@@ -638,30 +699,42 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Solo'));
+    await tester.tap(find.text('Host Lobby'));
     await tester.pumpAndSettle();
 
     // Open Export dialog from Setup AppBar
     await tester.tap(find.byTooltip('Export / Share Settings (.json)'));
     await tester.pumpAndSettle();
     expect(find.text('Export / Share Game'), findsOneWidget);
-    expect(find.text('Settings, regions & stations only'), findsOneWidget);
+    expect(find.text('Setup Template'), findsWidgets);
+    expect(find.text('Full Backup'), findsOneWidget);
+    expect(find.text('Lobby Rules & Options'), findsOneWidget);
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
 
-    // Open Import dialog from Setup AppBar and import pasted JSON
+    // Open Import dialog from Setup AppBar and import pasted JSON with live preview
     await tester.tap(find.byTooltip('Import Game (.json)'));
     await tester.pumpAndSettle();
     expect(find.text('Import Game (.json)'), findsOneWidget);
 
     await tester.enterText(find.byType(TextField).last, exportedJson);
     await tester.pumpAndSettle();
+    expect(find.textContaining('Import Preview'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Exportable Setup'),
+      ),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Import JSON'));
     await tester.pumpAndSettle();
 
     expect(controller.games.length, 2);
     expect(controller.activeGame.name, 'Exportable Setup');
     expect(controller.activeGame.customStations.length, 1);
+    expect(controller.activeGame.phase, GamePhase.setup);
+    expect(controller.activeGame.lobby.isHost, isTrue);
 
     controller.dispose();
   });
@@ -743,13 +816,17 @@ void main() {
     expect(find.textContaining('Universitätsspital Zürich'), findsWidgets);
     expect(find.textContaining('Stadtspital Triemli'), findsWidgets);
 
-    // Unpreloaded API category guides back to Game Setup instead of loading inline
+    // Unpreloaded API category does not offer reopening locked Game Setup
     await tester.tap(find.text('Hospital'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Museum').last);
     await tester.pumpAndSettle();
     expect(find.text('Load Museums via API'), findsNothing);
-    expect(find.text('Preload in Game Setup'), findsOneWidget);
+    expect(find.text('Preload in Game Setup'), findsNothing);
+    expect(
+      find.textContaining('No museums were preloaded during Game Setup'),
+      findsOneWidget,
+    );
 
     controller.dispose();
   });
@@ -786,6 +863,8 @@ void main() {
       const GeoPoint(47.3769, 8.5417),
       10000,
     );
+    await controller.setStationSourceMode(StationSourceMode.custom);
+    await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
 
     await tester.pumpWidget(
       JetLagApp(
@@ -810,7 +889,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Solo'));
+    await tester.tap(find.text('Host Lobby'));
     await tester.pumpAndSettle();
 
     // Deselect Museum and Library so only Hospital is fetched in test
@@ -843,8 +922,32 @@ void main() {
       1,
     );
 
-    // Go to Map -> open Measure -> switch to Hospital -> auto-fills cached landmark
-    await tester.tap(find.text('Go To Map'));
+    // Lock setup -> Lobby -> assign Hider -> Start Game -> Hiding Timer -> Select train station Hiding Zone -> switch to Seeker via debug
+    await tester.tap(find.text('Lock Setup & Open Lobby'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Join Hiders'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Start Game'));
+    await tester.pump();
+    expect(controller.phase, GamePhase.hiding);
+    await controller.completeHidingTimerNow();
+    await tester.pumpAndSettle();
+    expect(find.text('Use Current GPS'), findsNothing);
+    final stationDropdown = find.text('Pick a train station');
+    await tester.scrollUntilVisible(
+      stationDropdown,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(stationDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(stationDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Zurich HB').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Confirm Hiding Zone'));
+    await tester.pumpAndSettle();
+    await controller.setRole(PlayerRole.seeker, forceDebug: true);
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
 
@@ -856,7 +959,7 @@ void main() {
     await tester.tap(find.text('Hospital').last);
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('Universitätsspital Zürich'), findsOneWidget);
+    expect(find.textContaining('Universitätsspital Zürich'), findsWidgets);
     expect(find.textContaining('Outside City Hospital'), findsNothing);
 
     controller.dispose();
@@ -878,7 +981,7 @@ void main() {
 
     await controller.updateLobbyConfig(
       enabled: true,
-      roomCode: 'JET-7777',
+      roomCode: '7777',
       autoAnswerEnabled: true,
       hideHiderPinFromSeeker: true,
     );
@@ -918,42 +1021,27 @@ void main() {
     await tester.pumpAndSettle();
 
     // Lobby does not pop up automatically on the map; tapping the Lobby icon expands it
-    expect(find.textContaining('Lobby JET-7777'), findsNothing);
+    expect(find.textContaining('Lobby 7777'), findsNothing);
     expect(find.byTooltip('Lobby Controls'), findsOneWidget);
     await tester.tap(find.byTooltip('Lobby Controls'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Lobby JET-7777'), findsOneWidget);
+    expect(find.textContaining('Lobby 7777'), findsOneWidget);
 
-    // Team GPS options show Pick Map & GPS only (Use Mock hidden until enabled in Debug, no Set or Push My GPS)
-    // Role select lives directly inside Seeker/Hider Group GPS cards instead of a separate Your Role toggle
+    // During active gameplay, teams are locked and Lobby shows a single GPS button without role switches
     await tester.tap(find.text('Manage Lobby'));
     await tester.pumpAndSettle();
     expect(find.text('Seekers'), findsNothing);
     expect(find.text('Hiders'), findsNothing);
     expect(find.text('Pull Host Setup'), findsNothing);
-    expect(find.text('Your Role'), findsOneWidget);
-    expect(find.text('Select Role'), findsOneWidget);
-    await tester.ensureVisible(find.text('Select Role'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Select Role'));
-    await tester.pumpAndSettle();
-    expect(controller.activeGame.role, PlayerRole.hider);
-    await tester.ensureVisible(find.text('Select Role'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Select Role'));
-    await tester.pumpAndSettle();
-    expect(controller.activeGame.role, PlayerRole.seeker);
+    expect(find.text('Teams locked'), findsOneWidget);
+    expect(find.text('Your Role'), findsNothing);
+    expect(find.text('Select Role'), findsNothing);
+    expect(find.text('Join Hiders'), findsNothing);
+    expect(find.text('Seeker Group GPS'), findsNothing);
+    expect(find.text('Hider Group GPS'), findsNothing);
     expect(find.text('Push My GPS'), findsNothing);
-    expect(find.text('Pick Map'), findsNWidgets(2));
-    expect(find.text('GPS'), findsNWidgets(2));
-    expect(find.text('Use Mock'), findsNothing);
-    expect(find.text('Set'), findsNothing);
-    controller.setMockGpsEnabled(true);
-    await tester.pumpAndSettle();
-    expect(find.text('Use Mock'), findsNWidgets(2));
-    expect(find.text('Set'), findsNothing);
-    controller.setMockGpsEnabled(false);
-    Navigator.of(tester.element(find.text('Select Role'))).pop();
+    expect(find.text('Update GPS'), findsOneWidget);
+    Navigator.of(tester.element(find.text('Update GPS'))).pop();
     await tester.pumpAndSettle();
 
     // Seekers see Seeker group marker while Hider group marker stays hidden
@@ -1015,8 +1103,10 @@ void main() {
 
     await controller.updateLobbyConfig(
       enabled: true,
+      isHost: true,
       roomCode: 'JET-DBG1',
       hideHiderPinFromSeeker: true,
+      debugModeEnabled: true,
     );
     await controller.setRole(PlayerRole.seeker);
     await controller.setGroupGpsManual(
@@ -1065,6 +1155,13 @@ void main() {
     );
 
     // Open Debug Menu and toggle Reveal Hider GPS to Seekers
+    await controller.updateLobbyConfig(
+      enabled: true,
+      isHost: true,
+      debugModeEnabled: true,
+    );
+    await tester.pumpAndSettle();
+
     await tester.tap(find.byTooltip('Debug Menu'));
     await tester.pumpAndSettle();
     expect(find.text('Reveal Hider GPS to Seekers'), findsOneWidget);
@@ -1300,6 +1397,13 @@ void main() {
     expect(find.text('Lobby & Sync'), findsNothing);
     expect(find.text('Hide Hider Pin from Seekers'), findsNothing);
 
+    await controller.updateLobbyConfig(
+      enabled: true,
+      isHost: true,
+      debugModeEnabled: true,
+    );
+    await tester.pumpAndSettle();
+
     await tester.tap(find.byTooltip('Debug Menu'));
     await tester.pumpAndSettle();
     expect(find.text('Reveal Hider GPS to Seekers'), findsOneWidget);
@@ -1395,6 +1499,9 @@ void main() {
 
     await tester.tap(find.text('Questions'));
     await tester.pumpAndSettle();
+    // On Questions tab with a pending question, the redundant wait banner is hidden
+    expect(find.textContaining('Waiting for answer ('), findsNothing);
+    expect(find.text('Send Answer Now'), findsNothing);
     expect(
       find.text('Send Answer (YES (Inside))'),
       findsOneWidget,
@@ -1406,7 +1513,25 @@ void main() {
     expect(firstQ.isWaitingForAnswer, isFalse);
     expect(firstQ.isHit, isTrue);
 
-    // 2. Simulate second pending question -> send answer early directly from popup
+    // 2. While still in Questions tab, a new pending question does NOT trigger the modal popup
+    final futureMsInTab =
+        DateTime.now().add(const Duration(minutes: 5)).millisecondsSinceEpoch;
+    await controller.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 4000,
+      isHit: true,
+      answerAvailableAtEpochMs: futureMsInTab,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Incoming Question'), findsNothing);
+    expect(find.textContaining('Waiting for answer ('), findsNothing);
+    expect(find.text('Send Answer (YES (Inside))'), findsOneWidget);
+    await tester.tap(find.text('Send Answer (YES (Inside))'));
+    await tester.pumpAndSettle();
+
+    // 3. Switch back to Map tab -> incoming pending question DOES show the modal popup
+    await tester.tap(find.text('Map'));
+    await tester.pumpAndSettle();
     final futureMs2 =
         DateTime.now().add(const Duration(minutes: 5)).millisecondsSinceEpoch;
     await controller.addRadarQuestion(
@@ -1485,6 +1610,8 @@ void main() {
     await hider.addCardFromCatalog(CardCatalog.curses.first);
     expect(hider.activeGame.activeCurses.length, 1);
 
+    // Simulate separate phone storage for Seeker device
+    SharedPreferences.setMockInitialValues({});
     final seeker = GameController(
       locationService: _FakeLocationService(),
       transferService: _NoFileScanTransferService(),
@@ -1757,7 +1884,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.activeGame.questions.length, 1);
 
-    // Debug Menu uses the same styled Group GPS cards as Lobby settings
+    // Debug Menu is hidden until Host enables Debug Mode; once enabled it uses the styled Group GPS cards
+    expect(find.byTooltip('Debug Menu'), findsNothing);
+    await controller.updateLobbyConfig(
+      enabled: true,
+      isHost: true,
+      debugModeEnabled: true,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Debug Menu'));
     await tester.pumpAndSettle();
     expect(find.text('Team Group GPS Debug'), findsOneWidget);
@@ -1771,10 +1905,13 @@ void main() {
     expect(find.text('Mock -> Seeker'), findsNothing);
     expect(find.text('Pick Seeker Map'), findsNothing);
 
-    await tester.tap(find.text('Select Role'));
+    final debugSelectRole = find.text('Select Role');
+    await tester.ensureVisible(debugSelectRole);
+    await tester.pumpAndSettle();
+    await tester.tap(debugSelectRole);
     await tester.pumpAndSettle();
     expect(controller.activeGame.role, PlayerRole.hider);
-    await tester.tap(find.byIcon(Icons.close).last);
+    Navigator.of(tester.element(find.text('Team Group GPS Debug'))).pop();
     await tester.pumpAndSettle();
     expect(find.text('Radar'), findsNothing);
     expect(find.text('Thermo'), findsNothing);
@@ -1784,7 +1921,7 @@ void main() {
     controller.dispose();
   });
 
-  testWidgets('Lobby onboarding flow routes Solo vs Lobby -> Host/Join -> Lobby Setup -> Game Setup',
+  testWidgets('Lobby onboarding flow routes Host/Join -> Host Game Setup -> Lobby Room -> Start Game',
       (WidgetTester tester) async {
     final controller = GameController(
       locationService: _FakeLocationService(),
@@ -1811,19 +1948,13 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // 1. Starts with Solo vs Lobby choice
-    expect(find.text('Choose Play Mode'), findsOneWidget);
-    expect(find.text('Solo'), findsOneWidget);
-    expect(find.text('Lobby'), findsOneWidget);
-
-    // 2. Tapping Lobby asks Host or Join
-    await tester.tap(find.text('Lobby'));
-    await tester.pumpAndSettle();
+    // 1. Starts directly on Host or Join a Lobby (Solo removed)
     expect(find.text('Host or Join a Lobby?'), findsOneWidget);
+    expect(find.text('Solo'), findsNothing);
     expect(find.text('Host Lobby'), findsOneWidget);
     expect(find.text('Join Lobby'), findsOneWidget);
 
-    // 3. Tapping Join opens Join Lobby page, Back returns to Host/Join
+    // 2. Tapping Join opens Join Lobby page, Back returns to Host/Join
     await tester.tap(find.text('Join Lobby'));
     await tester.pumpAndSettle();
     expect(find.text('Join Lobby'), findsOneWidget);
@@ -1835,28 +1966,100 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Host or Join a Lobby?'), findsOneWidget);
 
-    // 4. Tapping Host opens Lobby Setup page with Enter Game Setup
+    // 3. Tapping Host opens Game Setup directly (before Lobby Waiting Room)
     await tester.tap(find.text('Host Lobby'));
-    await tester.pumpAndSettle();
-    expect(find.text('Lobby Setup'), findsOneWidget);
-    expect(find.text('Host & Publish'), findsOneWidget);
-    expect(find.text('Enter Game Setup'), findsOneWidget);
-    expect(controller.lobby.enabled, isTrue);
-    expect(controller.lobby.isHost, isTrue);
-
-    // 5. Enter Game Setup from Lobby Setup, then Back returns to Lobby Setup
-    await tester.tap(find.text('Enter Game Setup'));
     await tester.pumpAndSettle();
     expect(find.text('Game Setup'), findsOneWidget);
     expect(find.text('Select Play Region'), findsOneWidget);
+    expect(find.text('Lock Setup & Open Lobby'), findsOneWidget);
+    expect(controller.lobby.enabled, isTrue);
+    expect(controller.lobby.isHost, isTrue);
 
-    await tester.tap(find.byTooltip('Back'));
+    // Custom Game Size reveals Hiding Time (min) and Hiding Zone Radius (m) right below it
+    expect(find.text('Hiding Time'), findsNothing);
+    expect(find.text('Hiding Zone Radius'), findsNothing);
+    await tester.tap(find.text('Custom'));
     await tester.pumpAndSettle();
-    expect(find.text('Lobby Setup'), findsOneWidget);
-    expect(find.text('Enter Game Setup'), findsOneWidget);
+    expect(find.text('Hiding Time'), findsOneWidget);
+    expect(find.text('Hiding Zone Radius'), findsOneWidget);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Hiding Time'),
+      '45',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Hiding Zone Radius'),
+      '750',
+    );
+    await tester.pumpAndSettle();
+    expect(controller.activeGame.size, GameSize.custom);
+    expect(controller.activeGame.effectiveHidingPeriodMinutes, 45);
+    expect(controller.activeGame.effectiveHidingZoneRadiusMeters, 750);
 
-    // 6. Go To Map, then open Matching sheet next to Measure and check categories
-    await tester.tap(find.text('Go To Map'));
+    // Cannot lock setup & open lobby while 0 train stations are loaded
+    expect(find.textContaining('at least 1 train station'), findsOneWidget);
+    await tester.tap(find.text('Lock Setup & Open Lobby'));
+    await tester.pumpAndSettle();
+    expect(controller.phase, GamePhase.setup);
+    expect(controller.isSetupLocked, isFalse);
+
+    // Load a train station in Game Setup so Hider can pick a legal station zone
+    await controller.setStationSourceMode(StationSourceMode.custom);
+    await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+    await tester.pumpAndSettle();
+
+    // 4. Lock Setup & Open Lobby enters the Lobby Waiting Room with Team Roster
+    await tester.tap(find.text('Lock Setup & Open Lobby'));
+    await tester.pumpAndSettle();
+    expect(controller.isSetupLocked, isTrue);
+    expect(controller.phase, GamePhase.lobby);
+    expect(RegExp(r'^\d{4}$').hasMatch(controller.lobby.roomCode), isTrue);
+    expect(find.text('Lobby (Host)'), findsOneWidget);
+    expect(find.text('Locked Game Setup'), findsOneWidget);
+    expect(find.text('Multiplayer Lobby & 2-Group GPS'), findsNothing);
+    expect(find.text('Host & Publish'), findsNothing);
+    expect(find.text('Hider Team (0)'), findsOneWidget);
+    expect(find.text('Seeker Team (1)'), findsOneWidget);
+    expect(find.text('Start Game'), findsOneWidget);
+
+    // Pick Hider so at least 1 Hider is in the roster, then Start Game
+    await tester.tap(find.text('Join Hiders'));
+    await tester.pumpAndSettle();
+    expect(find.text('Hider Team (1)'), findsOneWidget);
+    expect(find.text('Zone Picker'), findsOneWidget);
+
+    // 5. Start Game -> Hiding Timer -> Hiding Zone selection (train stations only) -> Confirm -> live Map
+    await tester.tap(find.text('Start Game'));
+    await tester.pump();
+    expect(controller.phase, GamePhase.hiding);
+    expect(find.byTooltip('Main Menu'), findsOneWidget);
+    expect(find.text('Hiding Timer'), findsOneWidget);
+    expect(find.text('Skip?'), findsOneWidget);
+    expect(find.textContaining(':'), findsOneWidget);
+
+    await controller.completeHidingTimerNow();
+    await tester.pumpAndSettle();
+    expect(controller.phase, GamePhase.selectingZone);
+    expect(find.byTooltip('Main Menu'), findsOneWidget);
+    expect(find.text('Select Hiding Zone'), findsOneWidget);
+    expect(find.text('Use Current GPS'), findsNothing);
+    final stationDropdown = find.text('Pick a train station');
+    await tester.scrollUntilVisible(
+      stationDropdown,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(stationDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(stationDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Zurich HB').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Confirm Hiding Zone'));
+    await tester.pumpAndSettle();
+
+    expect(controller.phase, GamePhase.playing);
+    expect(find.byTooltip('Main Menu'), findsOneWidget);
+    await controller.setRole(PlayerRole.seeker, forceDebug: true);
     await tester.pumpAndSettle();
     expect(find.text('Radar'), findsOneWidget);
     expect(find.text('Measure'), findsOneWidget);
@@ -1885,8 +2088,7 @@ void main() {
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
 
-    // 7. Use Settings -> Return to Home Screen while keeping lobby persisted
-
+    // 6. Use Settings -> Return to Home Screen while keeping game locked & resumable
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
     final returnHomeBtn = find.text('Return to Home Screen');
@@ -1904,9 +2106,181 @@ void main() {
     await tester.tap(find.text('Return'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Choose Play Mode'), findsOneWidget);
+    expect(find.text('Host or Join a Lobby?'), findsOneWidget);
+    expect(find.textContaining('Resume:'), findsOneWidget);
+    expect(controller.isSetupLocked, isTrue);
     expect(controller.lobby.enabled, isTrue);
     expect(controller.lobby.isHost, isTrue);
+
+    controller.dispose();
+  });
+
+  testWidgets('Settings shows Round Over only for Hiders with confirmation dialog and returns to Round 2 Lobby',
+      (WidgetTester tester) async {
+    final controller = GameController(
+      locationService: _FakeLocationService(),
+      transferService: _NoFileScanTransferService(),
+    );
+    await controller.initialize();
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      10000,
+    );
+    await controller.setStationSourceMode(StationSourceMode.custom);
+    await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+    await controller.updateLobbyConfig(playerName: 'Alice');
+    await controller.setRole(PlayerRole.hider);
+    await controller.finishHostSetupAndOpenLobby(
+      roomCode: 'JET-RND1',
+      publishSetup: false,
+    );
+    await controller.startGameFromLobby();
+    await controller.completeHidingTimerNow();
+    await controller.confirmHidingZoneAndStartPlaying(
+      station: const GeoPoint(47.3779, 8.5402),
+    );
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) =>
+            const SizedBox.shrink(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Seekers do not see Round Over in Settings
+    await controller.setRole(PlayerRole.seeker, forceDebug: true);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Round Over'), findsNothing);
+
+    // Hiders see Round Over in Settings with confirmation dialog
+    await controller.setRole(PlayerRole.hider, forceDebug: true);
+    await tester.pumpAndSettle();
+    expect(find.text('Round Over'), findsOneWidget);
+
+    // Tapping Round Over -> Cancel prevents accidental round end
+    await tester.tap(find.text('Round Over'));
+    await tester.pumpAndSettle();
+    expect(find.text('End Round 1?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(controller.phase, GamePhase.playing);
+    expect(controller.roundNumber, 1);
+
+    // Tapping Round Over -> Confirm Round Over moves to Round 2 Lobby & unlocks teams
+    await tester.tap(find.text('Round Over'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Confirm Round Over'));
+    await tester.pumpAndSettle();
+
+    expect(controller.phase, GamePhase.lobby);
+    expect(controller.roundNumber, 2);
+    expect(controller.isSetupLocked, isTrue);
+    expect(controller.isTeamsLocked, isFalse);
+    expect(controller.activeGame.hidingStation, isNull);
+    expect(find.text('Start Round 2'), findsOneWidget);
+
+    controller.dispose();
+  });
+
+  testWidgets('Hiders cannot clear curses and Debug Mode is a Host-only lobby option',
+      (WidgetTester tester) async {
+    final controller = GameController(
+      locationService: _FakeLocationService(),
+      transferService: _NoFileScanTransferService(),
+    );
+    await controller.initialize();
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      10000,
+    );
+    await controller.setStationSourceMode(StationSourceMode.custom);
+    await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+    await controller.setRole(PlayerRole.hider);
+    await controller.finishHostSetupAndOpenLobby(
+      roomCode: 'JET-CDBG',
+      publishSetup: false,
+    );
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) =>
+            const SizedBox.shrink(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Debug Menu is hidden by default; Host sees Debug Mode switch in Lobby
+    expect(find.byTooltip('Debug Menu'), findsNothing);
+    final debugSwitch = find.text('Debug Mode');
+    await tester.scrollUntilVisible(
+      debugSwitch,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(debugSwitch);
+    await tester.pumpAndSettle();
+    expect(debugSwitch, findsOneWidget);
+
+    // Turning Debug Mode ON reveals Debug Menu for everyone
+    await tester.tap(debugSwitch);
+    await tester.pumpAndSettle();
+    expect(controller.isDebugModeEnabled, isTrue);
+    expect(find.byTooltip('Debug Menu'), findsOneWidget);
+
+    // Non-host guest does not see the Debug Mode toggle, but still sees Debug Menu when enabled
+    await controller.updateLobbyConfig(isHost: false);
+    await tester.pumpAndSettle();
+    expect(find.text('Debug Mode'), findsNothing);
+    expect(find.byTooltip('Debug Menu'), findsOneWidget);
+
+    // Enter playing phase as Hider and add a curse -> Hider sees no Clear button
+    await controller.updateLobbyConfig(isHost: true);
+    await controller.startGameFromLobby();
+    await controller.completeHidingTimerNow();
+    await controller.confirmHidingZoneAndStartPlaying(
+      station: const GeoPoint(47.3779, 8.5402),
+    );
+    await controller.addCardFromCatalog(CardCatalog.curses.first);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Curses'));
+    await tester.pumpAndSettle();
+    expect(find.text('Curse of the Ransom Note'), findsOneWidget);
+    expect(find.text('Clear'), findsNothing);
+    expect(find.text('Only Seekers can clear active curses.'), findsOneWidget);
+
+    // Seeker sees Clear button and can clear the curse
+    await controller.setRole(PlayerRole.seeker, forceDebug: true);
+    await tester.pumpAndSettle();
+    expect(find.text('Clear'), findsOneWidget);
+    await tester.tap(find.text('Clear'));
+    await tester.pumpAndSettle();
+    expect(controller.activeGame.activeCurses, isEmpty);
 
     controller.dispose();
   });
