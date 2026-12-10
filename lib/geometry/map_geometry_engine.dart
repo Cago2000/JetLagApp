@@ -391,6 +391,7 @@ class MapGeometryEngine {
         ),
       MatchingQuestion q => _applyMatching(currentValid, gameGeom, q, origin),
       TentacleQuestion q => _applyTentacles(currentValid, gameGeom, q, origin),
+      PhotoQuestion _ => currentValid,
     };
   }
 

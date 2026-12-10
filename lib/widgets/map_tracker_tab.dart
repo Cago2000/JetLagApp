@@ -539,6 +539,9 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
               );
             }
           }
+        case PhotoQuestion _:
+          // Photo questions are for tracking/timers only and do not draw map overlays.
+          break;
       }
     }
 
@@ -1192,12 +1195,20 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
       ),
       child: icon != null
           ? Icon(icon, color: Colors.white, size: 17)
-          : Text(
-              label ?? '',
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
+          : Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label ?? '',
+                  maxLines: 1,
+                  softWrap: false,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
               ),
             ),
     );
@@ -1356,10 +1367,6 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                     onTapMapToMoveMock: () {
                       widget.controller.setActiveTool(MapPlacementTool.mockGps);
                     },
-                    lobbyEnabled: game.lobby.enabled,
-                    isSyncingLobby: widget.controller.isSyncingLobby,
-                    onSyncLobbyNow: () =>
-                        widget.controller.syncLobbyNow(forcePoll: true),
                   ),
                   if ((widget.controller.isQuestionWaitActive ||
                           widget.controller.hasQuestionHeldForGps) &&
@@ -1471,6 +1478,19 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                 ),
                               ),
                             ),
+                          if (game.hasAnyEnabledQuestion(
+                            QuestionType.photo,
+                          ))
+                            Expanded(
+                              child: _ActionButton(
+                                icon: Icons.photo_camera,
+                                label: 'Photo',
+                                onPressed: () => showPhotoSheet(
+                                  context,
+                                  widget.controller,
+                                ),
+                              ),
+                            ),
                           if (game.enabledQuestionCount == 0)
                             const Expanded(
                               child: Padding(
@@ -1512,9 +1532,6 @@ class _AreaStatusCard extends StatelessWidget {
     required this.mockGpsExpanded,
     required this.onToggleMockGpsExpanded,
     required this.onTapMapToMoveMock,
-    required this.lobbyEnabled,
-    required this.isSyncingLobby,
-    required this.onSyncLobbyNow,
   });
 
   final bool gameAreaDefined;
@@ -1532,9 +1549,6 @@ class _AreaStatusCard extends StatelessWidget {
   final bool mockGpsExpanded;
   final VoidCallback onToggleMockGpsExpanded;
   final VoidCallback onTapMapToMoveMock;
-  final bool lobbyEnabled;
-  final bool isSyncingLobby;
-  final VoidCallback onSyncLobbyNow;
 
   @override
   Widget build(BuildContext context) {
@@ -1560,12 +1574,18 @@ class _AreaStatusCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        gameAreaDefined
-                            ? '${analysis.remainingAreaSqKm.toStringAsFixed(1)} km² area left (${analysis.remainingPercent.toStringAsFixed(1)}%)'
-                            : 'No Game Area Set',
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          gameAreaDefined
+                              ? '${analysis.remainingAreaSqKm.toStringAsFixed(1)} km² area left (${analysis.remainingPercent.toStringAsFixed(1)}%)'
+                              : 'No Game Area Set',
+                          maxLines: 1,
+                          softWrap: false,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 2),
@@ -1573,13 +1593,22 @@ class _AreaStatusCard extends StatelessWidget {
                         gameAreaDefined
                             ? '$activeQuestionCount filters$stationSummary'
                             : 'Configure region in Game Setup$stationSummary',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall,
                       ),
                     ],
                   ),
                 ),
+                const SizedBox(width: 4),
                 IconButton(
                   tooltip: 'Point North',
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 36,
+                    height: 36,
+                  ),
+                  padding: EdgeInsets.zero,
                   onPressed: onResetNorth,
                   icon: Transform.rotate(
                     angle: mapRotationDegrees * math.pi / 180.0,
@@ -1595,6 +1624,12 @@ class _AreaStatusCard extends StatelessWidget {
                 if (!useMockGps)
                   IconButton(
                     tooltip: 'Center on GPS',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 36,
+                      height: 36,
+                    ),
+                    padding: EdgeInsets.zero,
                     onPressed: isLocating ? null : onCenterGps,
                     icon: isLocating
                         ? const SizedBox(
@@ -1607,6 +1642,12 @@ class _AreaStatusCard extends StatelessWidget {
                 if (useMockGps)
                   IconButton(
                     tooltip: 'Mock GPS Controls',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 36,
+                      height: 36,
+                    ),
+                    padding: EdgeInsets.zero,
                     onPressed: onToggleMockGpsExpanded,
                     icon: Icon(
                       Icons.bug_report,
@@ -1620,21 +1661,6 @@ class _AreaStatusCard extends StatelessWidget {
                                 Colors.amber.withValues(alpha: 0.22),
                           )
                         : null,
-                  ),
-                if (lobbyEnabled)
-                  IconButton(
-                    tooltip: 'Sync Lobby',
-                    onPressed: isSyncingLobby ? null : onSyncLobbyNow,
-                    icon: isSyncingLobby
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(
-                            Icons.sync,
-                            color: Color(0xFF0F766E),
-                          ),
                   ),
               ],
             ),
@@ -1962,17 +1988,20 @@ class _ActionButton extends StatelessWidget {
       onTap: onPressed,
       borderRadius: BorderRadius.circular(10),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(icon, size: 22),
             const SizedBox(height: 2),
-            Text(
-              label,
-              style: Theme.of(context).textTheme.labelSmall,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                label,
+                style: Theme.of(context).textTheme.labelSmall,
+                maxLines: 1,
+                softWrap: false,
+              ),
             ),
           ],
         ),
@@ -1994,6 +2023,10 @@ class _QuestionWaitBanner extends StatelessWidget {
     final mins = (secs ~/ 60).toString().padLeft(2, '0');
     final rem = (secs % 60).toString().padLeft(2, '0');
     final canReveal = controller.activeGame.role == PlayerRole.hider;
+    final pendingQuestion = controller.activeGame.questions
+        .where((q) => q.isWaitingForAnswer)
+        .firstOrNull;
+    final isPhotoWait = pendingQuestion is PhotoQuestion;
     final isHeldForGpsOnly =
         secs <= 0 && controller.hasQuestionHeldForGps;
 
@@ -2005,7 +2038,9 @@ class _QuestionWaitBanner extends StatelessWidget {
         child: Row(
           children: [
             Icon(
-              isHeldForGpsOnly ? Icons.gps_off : Icons.hourglass_top,
+              isHeldForGpsOnly
+                  ? Icons.gps_off
+                  : (isPhotoWait ? Icons.photo_camera : Icons.hourglass_top),
               size: 18,
               color: Colors.amber.shade900,
             ),
@@ -2014,13 +2049,16 @@ class _QuestionWaitBanner extends StatelessWidget {
               child: Text(
                 isHeldForGpsOnly
                     ? 'Question held — waiting for Hider GPS'
-                    : 'Waiting for answer: $mins:$rem',
+                    : (isPhotoWait
+                        ? 'Photo timer: $mins:$rem'
+                        : 'Waiting for answer: $mins:$rem'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
                   color: Colors.amber.shade900,
                 ),
-                overflow: TextOverflow.ellipsis,
               ),
             ),
             if (canReveal && controller.hasPendingQuestionAnswer)
@@ -2028,18 +2066,24 @@ class _QuestionWaitBanner extends StatelessWidget {
                 style: TextButton.styleFrom(
                   padding: const EdgeInsets.symmetric(horizontal: 6),
                   minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
                 onPressed: () {
-                  final pending = controller.activeGame.questions
-                      .where((q) => q.isWaitingForAnswer)
-                      .firstOrNull;
-                  if (pending != null) {
-                    showHiderQuestionPopup(context, controller, pending);
+                  if (pendingQuestion != null) {
+                    showHiderQuestionPopup(
+                      context,
+                      controller,
+                      pendingQuestion,
+                    );
                   } else {
                     controller.revealPendingQuestionAnswersNow();
                   }
                 },
-                child: const Text('Answer'),
+                child: const Text(
+                  'Answer',
+                  maxLines: 1,
+                  softWrap: false,
+                ),
               ),
           ],
         ),

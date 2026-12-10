@@ -18,6 +18,7 @@ class CustomQuestionsScreen extends StatelessWidget {
         QuestionType.measuring => Icons.straighten,
         QuestionType.matching => Icons.compare_arrows,
         QuestionType.tentacles => Icons.hub,
+        QuestionType.photo => Icons.photo_camera,
       };
 
   @override
@@ -35,10 +36,17 @@ class CustomQuestionsScreen extends StatelessWidget {
             title: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Configure Questions', style: TextStyle(fontSize: 18)),
+                const Text(
+                  'Configure Questions',
+                  style: TextStyle(fontSize: 18),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
                 Text(
                   '$enabledCount / $totalCount enabled',
                   style: const TextStyle(fontSize: 12),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
@@ -158,12 +166,16 @@ class CustomQuestionsScreen extends StatelessWidget {
                       children: [
                         Text(
                           type.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.titleMedium?.copyWith(
                             fontWeight: FontWeight.w700,
                           ),
                         ),
                         Text(
                           '$enabledInType / ${items.length} enabled • ${type.cardDrawRule}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodySmall,
                         ),
                       ],

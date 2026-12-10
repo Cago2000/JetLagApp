@@ -38,12 +38,16 @@ class SettingsTab extends StatelessWidget {
                         children: [
                           Icon(Icons.flag, color: Colors.red.shade700),
                           const SizedBox(width: 8),
-                          Text(
-                            'Round ${game.roundNumber} Control',
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleMedium
-                                ?.copyWith(fontWeight: FontWeight.w700),
+                          Expanded(
+                            child: Text(
+                              'Round ${game.roundNumber} Control',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
                           ),
                         ],
                       ),
@@ -83,7 +87,11 @@ class SettingsTab extends StatelessWidget {
                                     foregroundColor: Colors.white,
                                   ),
                                   onPressed: () => Navigator.of(ctx).pop(true),
-                                  child: const Text('Confirm Round Over'),
+                                  child: const Text(
+                                    'Confirm Round Over',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                  ),
                                 ),
                               ],
                             ),
@@ -111,12 +119,16 @@ class SettingsTab extends StatelessWidget {
                       children: [
                         const Icon(Icons.layers, color: Color(0xFF0F766E)),
                         const SizedBox(width: 8),
-                        Text(
-                          'Map Visuals & Previews',
-                          style: Theme.of(context)
-                              .textTheme
-                              .titleMedium
-                              ?.copyWith(fontWeight: FontWeight.w700),
+                        Expanded(
+                          child: Text(
+                            'Map Visuals & Previews',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context)
+                                .textTheme
+                                .titleMedium
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
                         ),
                       ],
                     ),
@@ -234,7 +246,13 @@ class MapVisualSettingsSection extends StatelessWidget {
               ),
               for (final entry in cachedCats)
                 ChoiceChip(
-                  label: Text('${entry.category.label} (${entry.count})'),
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  label: Text(
+                    '${entry.category.label} (${entry.count})',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                   selected: controller.previewLandmarkCategory == entry.category,
                   onSelected: (_) =>
                       controller.setPreviewLandmarkCategory(entry.category),

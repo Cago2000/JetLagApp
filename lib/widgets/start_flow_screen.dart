@@ -1,4 +1,3 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/game_models.dart';
@@ -448,13 +447,16 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
             title: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  isHost ? 'Lobby (Host)' : 'Lobby',
-                  style: const TextStyle(fontSize: 18),
+                const Text(
+                  'Lobby',
+                  style: TextStyle(fontSize: 18),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
                 Text(
                   'Round ${game.roundNumber} • ${game.name}',
                   style: Theme.of(context).textTheme.bodySmall,
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
               ],
@@ -482,6 +484,8 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                           Expanded(
                             child: Text(
                               'Locked Game Setup',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: Theme.of(context)
                                   .textTheme
                                   .titleSmall
@@ -489,26 +493,18 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                             ),
                           ),
                           if (lobby.roomCode.trim().isNotEmpty)
-                            ActionChip(
-                              avatar: const Icon(Icons.copy, size: 15),
+                            Chip(
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
                               label: Text(
                                 lobby.roomCode,
+                                maxLines: 1,
+                                softWrap: false,
                                 style: const TextStyle(
                                   fontWeight: FontWeight.w700,
                                 ),
                               ),
-                              onPressed: () {
-                                Clipboard.setData(
-                                  ClipboardData(text: lobby.roomCode.trim()),
-                                );
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      'Copied room code ${lobby.roomCode}.',
-                                    ),
-                                  ),
-                                );
-                              },
                             ),
                         ],
                       ),
@@ -569,7 +565,14 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                     FilledButton.icon(
                       onPressed: null,
                       icon: const Icon(Icons.hourglass_top),
-                      label: const Text('Waiting for host to start game'),
+                      label: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          'Waiting for host to start game',
+                          maxLines: 1,
+                          softWrap: false,
+                        ),
+                      ),
                     ),
                 ],
               ),
@@ -618,6 +621,8 @@ class _ModeChoiceCard extends StatelessWidget {
                   children: [
                     Text(
                       title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.titleMedium?.copyWith(
                             fontWeight: FontWeight.w700,
                           ),

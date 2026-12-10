@@ -503,11 +503,14 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
                   Text(
                     game.name,
                     style: const TextStyle(fontSize: 17),
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
                   Text(
                     'Round ${game.roundNumber} • ${game.size.label} • ${game.role.label}',
                     style: Theme.of(context).textTheme.bodySmall,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ],
               ),
@@ -523,6 +526,23 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
                       backgroundColor: Colors.amber.shade800,
                       child: const Icon(Icons.bug_report),
                     ),
+                  ),
+                if (_controller.lobby.enabled)
+                  IconButton(
+                    tooltip: 'Sync Lobby',
+                    onPressed: _controller.isSyncingLobby
+                        ? null
+                        : () => _controller.syncLobbyNow(forcePoll: true),
+                    icon: _controller.isSyncingLobby
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(
+                            Icons.sync,
+                            color: Color(0xFF0F766E),
+                          ),
                   ),
                 IconButton(
                   tooltip: 'Lobby & Group GPS',
@@ -695,10 +715,14 @@ class _AppLoadingScreenState extends State<_AppLoadingScreen>
                 },
               ),
               const SizedBox(height: 16),
-              Text(
-                'Jet Lag: Hide & Seek',
-                style: theme.textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.w800,
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  'Jet Lag: Hide & Seek',
+                  maxLines: 1,
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
               const SizedBox(height: 6),

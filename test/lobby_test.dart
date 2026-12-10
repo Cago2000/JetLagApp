@@ -643,6 +643,11 @@ void main() {
         const GeoPoint(47.3765, 8.5495),
         label: 'Universitätsspital Zürich',
       );
+      // All Landmark Icons defaults to OFF
+      expect(controller.showLandmarkPreviewsOnMap, isFalse);
+      expect(controller.previewLandmarksForMap, isEmpty);
+
+      controller.setShowLandmarkPreviewsOnMap(true);
       expect(controller.previewLandmarksForMap.length, 1);
       expect(
         controller.previewLandmarksForMap.single.name,
