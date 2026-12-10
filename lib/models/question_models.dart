@@ -8,8 +8,18 @@ enum GameSize {
     estimatedDuration: '4–8 hours',
     hidingPeriodMinutes: 30,
     hidingZoneRadiusMeters: 500,
-    radarPresetsMeters: [400, 800, 1600, 3000, 5000, 8000, 16000],
-    thermometerPresetsMeters: [500, 1000, 2000, 5000],
+    radarPresetsMeters: [
+      400,
+      800,
+      1600,
+      5000,
+      8000,
+      16000,
+      40000,
+      80000,
+      160000,
+    ],
+    thermometerPresetsMeters: [800, 5000],
   ),
   medium(
     label: 'Medium',
@@ -17,8 +27,18 @@ enum GameSize {
     estimatedDuration: '~1 day',
     hidingPeriodMinutes: 60,
     hidingZoneRadiusMeters: 500,
-    radarPresetsMeters: [400, 800, 1600, 5000, 8000, 16000, 40000],
-    thermometerPresetsMeters: [1000, 3500, 5000, 10000, 15000],
+    radarPresetsMeters: [
+      400,
+      800,
+      1600,
+      5000,
+      8000,
+      16000,
+      40000,
+      80000,
+      160000,
+    ],
+    thermometerPresetsMeters: [800, 5000, 16000],
   ),
   large(
     label: 'Large',
@@ -26,17 +46,37 @@ enum GameSize {
     estimatedDuration: '2–4 days',
     hidingPeriodMinutes: 180,
     hidingZoneRadiusMeters: 1000,
-    radarPresetsMeters: [800, 1600, 5000, 16000, 40000, 80000, 160000],
-    thermometerPresetsMeters: [5000, 10000, 25000, 50000, 100000],
+    radarPresetsMeters: [
+      400,
+      800,
+      1600,
+      5000,
+      8000,
+      16000,
+      40000,
+      80000,
+      160000,
+    ],
+    thermometerPresetsMeters: [800, 5000, 16000, 80000],
   ),
   custom(
     label: 'Custom',
-    scopeDescription: 'Custom hiding time & station zone',
+    scopeDescription: 'Custom hiding time, zone & questions',
     estimatedDuration: 'Custom',
     hidingPeriodMinutes: 60,
     hidingZoneRadiusMeters: 500,
-    radarPresetsMeters: [400, 800, 1600, 3000, 5000, 8000, 16000, 40000],
-    thermometerPresetsMeters: [500, 1000, 2000, 5000, 10000, 25000],
+    radarPresetsMeters: [
+      400,
+      800,
+      1600,
+      5000,
+      8000,
+      16000,
+      40000,
+      80000,
+      160000,
+    ],
+    thermometerPresetsMeters: [800, 5000, 16000, 80000],
   );
 
   const GameSize({
@@ -58,30 +98,104 @@ enum GameSize {
   final List<double> thermometerPresetsMeters;
 }
 
-/// Standard Measuring question landmark categories from the Investigation Book.
+/// Standard landmark categories from the Investigation Book.
 enum MeasuringCategory {
   commercialAirport('Commercial Airport'),
   highSpeedTrainLine('High-Speed Train Line'),
   railStation('Rail Station'),
-  border('Country / Cantonal / State Border'),
+  border('City Border'),
   coastlineOrWater('Coastline / Major Body of Water'),
+  seaLevel('Sea Level'),
   mountainOrPeak('Mountain / Peak'),
   park('National / Regional Park'),
   hospital('Hospital'),
   museum('Museum'),
   library('Library'),
-  zooOrThemePark('Zoo / Amusement Park'),
+  movieTheater('Movie Theater'),
+  zoo('Zoo'),
+  aquarium('Aquarium'),
+  amusementPark('Amusement Park'),
   custom('Custom Landmark');
 
   const MeasuringCategory(this.label);
   final String label;
+
+  static MeasuringCategory fromNameOrLegacy(String? raw) {
+    if (raw == 'zooOrThemePark') return MeasuringCategory.zoo;
+    return MeasuringCategory.values.firstWhere(
+      (c) => c.name == raw,
+      orElse: () => MeasuringCategory.custom,
+    );
+  }
+}
+
+/// Tentacle question categories from the Investigation Book (lifack.ch).
+///
+/// Small games have no Tentacle questions. Medium games unlock 1-mile (~1.6 km)
+/// categories; Large games add 15-mile (~24 km) categories.
+enum TentacleCategory {
+  museums(
+    label: 'Museums',
+    landmarkCategory: MeasuringCategory.museum,
+    radiusMeters: 1600,
+    minGameSize: GameSize.medium,
+  ),
+  libraries(
+    label: 'Libraries',
+    landmarkCategory: MeasuringCategory.library,
+    radiusMeters: 1600,
+    minGameSize: GameSize.medium,
+  ),
+  movieTheaters(
+    label: 'Movie Theaters',
+    landmarkCategory: MeasuringCategory.movieTheater,
+    radiusMeters: 1600,
+    minGameSize: GameSize.medium,
+  ),
+  hospitals(
+    label: 'Hospitals',
+    landmarkCategory: MeasuringCategory.hospital,
+    radiusMeters: 1600,
+    minGameSize: GameSize.medium,
+  ),
+  zoos(
+    label: 'Zoos',
+    landmarkCategory: MeasuringCategory.zoo,
+    radiusMeters: 24000,
+    minGameSize: GameSize.large,
+  ),
+  aquariums(
+    label: 'Aquariums',
+    landmarkCategory: MeasuringCategory.aquarium,
+    radiusMeters: 24000,
+    minGameSize: GameSize.large,
+  ),
+  amusementParks(
+    label: 'Amusement Parks',
+    landmarkCategory: MeasuringCategory.amusementPark,
+    radiusMeters: 24000,
+    minGameSize: GameSize.large,
+  );
+
+  const TentacleCategory({
+    required this.label,
+    required this.landmarkCategory,
+    required this.radiusMeters,
+    required this.minGameSize,
+  });
+
+  final String label;
+  final MeasuringCategory landmarkCategory;
+  final double radiusMeters;
+  final GameSize minGameSize;
 }
 
 enum QuestionType {
   radar('Radar', baseDrawCount: 2, baseKeepCount: 1),
   thermometer('Thermometer', baseDrawCount: 2, baseKeepCount: 1),
   measuring('Measuring', baseDrawCount: 3, baseKeepCount: 1),
-  matching('Matching', baseDrawCount: 3, baseKeepCount: 1);
+  matching('Matching', baseDrawCount: 3, baseKeepCount: 1),
+  tentacles('Tentacles', baseDrawCount: 4, baseKeepCount: 2);
 
   const QuestionType(
     this.label, {
@@ -99,6 +213,292 @@ enum QuestionType {
     final m = multiplier < 1 ? 1 : multiplier;
     return 'Draw ${baseDrawCount * m}, Keep ${baseKeepCount * m}';
   }
+}
+
+/// Metadata for a single configurable question in [QuestionCatalog].
+class QuestionCatalogItem {
+  const QuestionCatalogItem({
+    required this.key,
+    required this.type,
+    required this.label,
+    required this.groupLabel,
+    required this.minGameSize,
+    this.distanceMeters,
+    this.measuringCategory,
+  });
+
+  final String key;
+  final QuestionType type;
+  final String label;
+  final String groupLabel;
+  final GameSize minGameSize;
+  final double? distanceMeters;
+  final MeasuringCategory? measuringCategory;
+
+  /// Human-readable size availability tag matching lifack.ch rules.
+  String get sizeAvailabilityLabel => switch (minGameSize) {
+        GameSize.small => 'All Games',
+        GameSize.medium => 'Medium & Large',
+        GameSize.large => 'Large Only',
+        GameSize.custom => 'Custom',
+      };
+
+  /// Whether this question is included by default in the preset [size].
+  bool isAvailableInPreset(GameSize size) => switch (size) {
+        GameSize.small => minGameSize == GameSize.small,
+        GameSize.medium =>
+          minGameSize == GameSize.small || minGameSize == GameSize.medium,
+        GameSize.large => true,
+        GameSize.custom => true,
+      };
+}
+
+/// Canonical catalog of all implemented Jet Lag investigation questions,
+/// their lifack.ch preset size availability, and per-game toggle helpers.
+class QuestionCatalog {
+  static const List<double> allRadarDistancesMeters = [
+    400,
+    800,
+    1600,
+    5000,
+    8000,
+    16000,
+    40000,
+    80000,
+    160000,
+  ];
+
+  static const List<double> allThermometerDistancesMeters = [
+    800,
+    5000,
+    16000,
+    80000,
+  ];
+
+  /// Landmark categories available in Matching → Landmarks (preloaded or loaded
+  /// from Game Setup; Commercial Airport is grouped under Matching → Transit).
+  static const List<MeasuringCategory> matchingLandmarkCategories = [
+    MeasuringCategory.railStation,
+    MeasuringCategory.mountainOrPeak,
+    MeasuringCategory.park,
+    MeasuringCategory.hospital,
+    MeasuringCategory.museum,
+    MeasuringCategory.library,
+    MeasuringCategory.movieTheater,
+    MeasuringCategory.zoo,
+    MeasuringCategory.aquarium,
+    MeasuringCategory.amusementPark,
+  ];
+
+  static final List<QuestionCatalogItem> items = List.unmodifiable([
+    // Radar (All Games per lifack.ch)
+    const QuestionCatalogItem(
+      key: 'radar:400',
+      type: QuestionType.radar,
+      label: '400 m (¼ mi)',
+      groupLabel: 'Radar',
+      minGameSize: GameSize.small,
+      distanceMeters: 400,
+    ),
+    const QuestionCatalogItem(
+      key: 'radar:800',
+      type: QuestionType.radar,
+      label: '800 m (½ mi)',
+      groupLabel: 'Radar',
+      minGameSize: GameSize.small,
+      distanceMeters: 800,
+    ),
+    const QuestionCatalogItem(
+      key: 'radar:1600',
+      type: QuestionType.radar,
+      label: '1.60 km (1 mi)',
+      groupLabel: 'Radar',
+      minGameSize: GameSize.small,
+      distanceMeters: 1600,
+    ),
+    const QuestionCatalogItem(
+      key: 'radar:5000',
+      type: QuestionType.radar,
+      label: '5.00 km (3 mi)',
+      groupLabel: 'Radar',
+      minGameSize: GameSize.small,
+      distanceMeters: 5000,
+    ),
+    const QuestionCatalogItem(
+      key: 'radar:8000',
+      type: QuestionType.radar,
+      label: '8.00 km (5 mi)',
+      groupLabel: 'Radar',
+      minGameSize: GameSize.small,
+      distanceMeters: 8000,
+    ),
+    const QuestionCatalogItem(
+      key: 'radar:16000',
+      type: QuestionType.radar,
+      label: '16.0 km (10 mi)',
+      groupLabel: 'Radar',
+      minGameSize: GameSize.small,
+      distanceMeters: 16000,
+    ),
+    const QuestionCatalogItem(
+      key: 'radar:40000',
+      type: QuestionType.radar,
+      label: '40.0 km (25 mi)',
+      groupLabel: 'Radar',
+      minGameSize: GameSize.small,
+      distanceMeters: 40000,
+    ),
+    const QuestionCatalogItem(
+      key: 'radar:80000',
+      type: QuestionType.radar,
+      label: '80.0 km (50 mi)',
+      groupLabel: 'Radar',
+      minGameSize: GameSize.small,
+      distanceMeters: 80000,
+    ),
+    const QuestionCatalogItem(
+      key: 'radar:160000',
+      type: QuestionType.radar,
+      label: '160 km (100 mi)',
+      groupLabel: 'Radar',
+      minGameSize: GameSize.small,
+      distanceMeters: 160000,
+    ),
+    const QuestionCatalogItem(
+      key: TrackedQuestion.customRadarCostKey,
+      type: QuestionType.radar,
+      label: 'Custom Distance (Choose)',
+      groupLabel: 'Radar',
+      minGameSize: GameSize.small,
+    ),
+
+    // Thermometer (Small: ½ mi, 3 mi | Medium: +10 mi | Large: +50 mi)
+    const QuestionCatalogItem(
+      key: 'thermometer:800',
+      type: QuestionType.thermometer,
+      label: '800 m (½ mi)',
+      groupLabel: 'Thermometer',
+      minGameSize: GameSize.small,
+      distanceMeters: 800,
+    ),
+    const QuestionCatalogItem(
+      key: 'thermometer:5000',
+      type: QuestionType.thermometer,
+      label: '5.00 km (3 mi)',
+      groupLabel: 'Thermometer',
+      minGameSize: GameSize.small,
+      distanceMeters: 5000,
+    ),
+    const QuestionCatalogItem(
+      key: 'thermometer:16000',
+      type: QuestionType.thermometer,
+      label: '16.0 km (10 mi)',
+      groupLabel: 'Thermometer',
+      minGameSize: GameSize.medium,
+      distanceMeters: 16000,
+    ),
+    const QuestionCatalogItem(
+      key: 'thermometer:80000',
+      type: QuestionType.thermometer,
+      label: '80.0 km (50 mi)',
+      groupLabel: 'Thermometer',
+      minGameSize: GameSize.large,
+      distanceMeters: 80000,
+    ),
+
+    // Measuring (All Games per lifack.ch)
+    for (final c in MeasuringCategory.values)
+      if (c != MeasuringCategory.custom)
+        QuestionCatalogItem(
+          key: TrackedQuestion.measuringCostKey(c),
+          type: QuestionType.measuring,
+          label: c.label,
+          groupLabel: 'Measuring',
+          minGameSize: GameSize.small,
+          measuringCategory: c,
+        ),
+
+    // Matching — Transit (Commercial Airport & Station Name Length)
+    QuestionCatalogItem(
+      key: TrackedQuestion.landmarkMatchingCostKey(
+        MeasuringCategory.commercialAirport,
+      ),
+      type: QuestionType.matching,
+      label: 'Commercial Airport',
+      groupLabel: 'Transit',
+      minGameSize: GameSize.small,
+      measuringCategory: MeasuringCategory.commercialAirport,
+    ),
+    QuestionCatalogItem(
+      key: TrackedQuestion.stationNameLengthMatchingCostKey(),
+      type: QuestionType.matching,
+      label: 'Station Name Length',
+      groupLabel: 'Transit',
+      minGameSize: GameSize.small,
+    ),
+
+    // Matching — District
+    QuestionCatalogItem(
+      key: TrackedQuestion.districtMatchingCostKey(),
+      type: QuestionType.matching,
+      label: 'District',
+      groupLabel: 'District',
+      minGameSize: GameSize.small,
+    ),
+
+    // Matching — Landmarks
+    for (final c in matchingLandmarkCategories)
+      QuestionCatalogItem(
+        key: TrackedQuestion.landmarkMatchingCostKey(c),
+        type: QuestionType.matching,
+        label: c.label,
+        groupLabel: 'Landmarks',
+        minGameSize: GameSize.small,
+        measuringCategory: c,
+      ),
+
+    // Tentacles (Medium & Large: 1.60 km | Large Only: 24.0 km)
+    for (final t in TentacleCategory.values)
+      QuestionCatalogItem(
+        key: TrackedQuestion.tentacleCostKey(t),
+        type: QuestionType.tentacles,
+        label: '${t.label} (${GeoMath.formatMeters(t.radiusMeters)})',
+        groupLabel: t.minGameSize == GameSize.large
+            ? 'Large Only (${GeoMath.formatMeters(t.radiusMeters)})'
+            : 'Medium & Large (${GeoMath.formatMeters(t.radiusMeters)})',
+        minGameSize: t.minGameSize,
+        distanceMeters: t.radiusMeters,
+        measuringCategory: t.landmarkCategory,
+      ),
+  ]);
+
+  static final Map<String, QuestionCatalogItem> _byKey = {
+    for (final item in items) item.key: item,
+  };
+
+  static QuestionCatalogItem? byKey(String key) => _byKey[key];
+
+  static List<QuestionCatalogItem> itemsForType(QuestionType type) =>
+      items.where((i) => i.type == type).toList();
+
+  static bool isKeyEnabledForSize(
+    String key,
+    GameSize size, {
+    Set<String> disabledKeys = const {},
+  }) {
+    if (size == GameSize.custom) {
+      return !disabledKeys.contains(key);
+    }
+    final item = _byKey[key];
+    if (item == null) return true;
+    return item.isAvailableInPreset(size);
+  }
+
+  /// Returns the set of disabled keys corresponding to a preset [size].
+  static Set<String> disabledKeysForPreset(GameSize size) => {
+        for (final item in items)
+          if (!item.isAvailableInPreset(size)) item.key,
+      };
 }
 
 /// Base class for all map-trackable Jet Lag investigation questions.
@@ -164,6 +564,12 @@ sealed class TrackedQuestion {
 
   static String districtMatchingCostKey() => 'matching:district';
 
+  static String stationNameLengthMatchingCostKey() =>
+      'matching:stationNameLength';
+
+  static String tentacleCostKey(TentacleCategory category) =>
+      'tentacles:${category.name}';
+
   bool get isWaitingForAnswer =>
       isAwaitingHiderGps ||
       (answerAvailableAtEpochMs != null &&
@@ -200,6 +606,7 @@ sealed class TrackedQuestion {
       'thermometer' => ThermometerQuestion.fromJson(json),
       'measuring' => MeasuringQuestion.fromJson(json),
       'matching' => MatchingQuestion.fromJson(json),
+      'tentacles' => TentacleQuestion.fromJson(json),
       _ => throw ArgumentError('Unknown question type: $kind'),
     };
   }
@@ -432,6 +839,11 @@ class MeasuringQuestion extends TrackedQuestion {
     required this.category,
     required this.isCloser,
     this.customLabel = '',
+    this.borderPolygons = const [],
+    this.waterPolylines = const [],
+    this.seekerElevationMeters,
+    this.elevationGrid,
+    this.seaLevelPolygons = const [],
     super.notes,
     super.answerAvailableAtEpochMs,
     super.isAwaitingHiderGps,
@@ -441,19 +853,67 @@ class MeasuringQuestion extends TrackedQuestion {
 
   /// One or more nearest target landmarks marked on the map.
   final List<GeoPoint> landmarks;
+
+  /// Optional closed city border rings used when [category] is
+  /// [MeasuringCategory.border].
+  final List<List<GeoPoint>> borderPolygons;
+
+  /// Optional coastline / river / lake polylines used when [category] is
+  /// [MeasuringCategory.coastlineOrWater].
+  final List<List<GeoPoint>> waterPolylines;
+
+  /// Exact Seeker elevation in meters above sea level when [category] is
+  /// [MeasuringCategory.seaLevel].
+  final double? seekerElevationMeters;
+
+  /// Optional compact elevation grid snapshot for map contour clipping when
+  /// [category] is [MeasuringCategory.seaLevel].
+  final ElevationGrid? elevationGrid;
+
+  /// Pre-traced, smoothed contour polygons where `elevation <= seekerElevation`
+  /// for [MeasuringCategory.seaLevel] (fast rendering & compact lobby sync).
+  final List<GeoPolygon> seaLevelPolygons;
   final MeasuringCategory category;
   final String customLabel;
 
   /// `true` = Closer to the landmark(s) than seeker; `false` = Further.
   final bool isCloser;
 
+  bool get isBorderMeasuring =>
+      category == MeasuringCategory.border && borderPolygons.isNotEmpty;
+
+  bool get isWaterMeasuring =>
+      category == MeasuringCategory.coastlineOrWater &&
+      waterPolylines.isNotEmpty;
+
+  bool get isSeaLevelMeasuring =>
+      category == MeasuringCategory.seaLevel && seekerElevationMeters != null;
+
   String get categoryDisplay =>
       category == MeasuringCategory.custom && customLabel.trim().isNotEmpty
           ? customLabel.trim()
           : category.label;
 
-  /// Seeker's minimum distance to any of [landmarks].
+  /// Seeker's minimum distance to sea level, the city border, water body, or any of [landmarks].
   double get seekerNearestDistanceMeters {
+    if (isSeaLevelMeasuring) {
+      return seekerElevationMeters!.abs();
+    }
+    if (borderPolygons.isNotEmpty) {
+      return GeoMath.nearestPointOnPolygonsBoundary(
+            seekerPosition,
+            borderPolygons,
+          )?.distanceMeters ??
+          0;
+    }
+    if (waterPolylines.isNotEmpty) {
+      return GeoMath.nearestPointOnPolylines(
+            seekerPosition,
+            waterPolylines,
+            closed: false,
+          )?.distanceMeters ??
+          0;
+    }
     if (landmarks.isEmpty) return 0;
     var minDist = double.infinity;
     for (final landmark in landmarks) {
@@ -473,17 +933,24 @@ class MeasuringQuestion extends TrackedQuestion {
   String get answerLabel => isCloser ? positiveAnswerLabel : negativeAnswerLabel;
 
   @override
-  String get positiveAnswerLabel => 'CLOSER';
+  String get positiveAnswerLabel =>
+      isSeaLevelMeasuring ? 'LOWER' : 'CLOSER';
 
   @override
-  String get negativeAnswerLabel => 'FURTHER';
+  String get negativeAnswerLabel =>
+      isSeaLevelMeasuring ? 'HIGHER' : 'FURTHER';
 
   @override
   bool get currentOutcome => isCloser;
 
   @override
-  String get summary =>
-      '$categoryDisplay (${GeoMath.formatMeters(seekerNearestDistanceMeters)}) -> ${isCloser ? 'Closer' : 'Further'}';
+  String get summary {
+    if (isSeaLevelMeasuring) {
+      final elev = seekerElevationMeters!.round();
+      return '$categoryDisplay (${elev}m) -> ${isCloser ? 'Lower' : 'Higher'}';
+    }
+    return '$categoryDisplay (${GeoMath.formatMeters(seekerNearestDistanceMeters)}) -> ${isCloser ? 'Closer' : 'Further'}';
+  }
 
   @override
   String get costKey => (questionKey != null && questionKey!.isNotEmpty)
@@ -505,6 +972,11 @@ class MeasuringQuestion extends TrackedQuestion {
         isActive: isActive ?? this.isActive,
         seekerPosition: seekerPosition,
         landmarks: landmarks,
+        borderPolygons: borderPolygons,
+        waterPolylines: waterPolylines,
+        seekerElevationMeters: seekerElevationMeters,
+        elevationGrid: elevationGrid,
+        seaLevelPolygons: seaLevelPolygons,
         category: category,
         isCloser: positiveOutcome ?? isCloser,
         customLabel: customLabel,
@@ -523,6 +995,22 @@ class MeasuringQuestion extends TrackedQuestion {
         'isActive': isActive,
         'seekerPosition': seekerPosition.toJson(),
         'landmarks': landmarks.map((l) => l.toJson()).toList(),
+        if (borderPolygons.isNotEmpty)
+          'borderPolygons': borderPolygons
+              .map((ring) => ring.map((p) => p.toJson()).toList())
+              .toList(),
+        if (waterPolylines.isNotEmpty)
+          'waterPolylines': waterPolylines
+              .map((line) => line.map((p) => p.toJson()).toList())
+              .toList(),
+        if (seekerElevationMeters != null)
+          'seekerElevationMeters': seekerElevationMeters,
+        if (elevationGrid != null &&
+            elevationGrid!.isValid &&
+            seaLevelPolygons.isEmpty)
+          'elevationGrid': elevationGrid!.toJson(),
+        if (seaLevelPolygons.isNotEmpty)
+          'seaLevelPolygons': seaLevelPolygons.map((p) => p.toJson()).toList(),
         'category': category.name,
         'customLabel': customLabel,
         'isCloser': isCloser,
@@ -538,12 +1026,42 @@ class MeasuringQuestion extends TrackedQuestion {
         isActive: json['isActive'] as bool? ?? true,
         seekerPosition:
             GeoPoint.fromJson(json['seekerPosition'] as Map<String, dynamic>),
-        landmarks: (json['landmarks'] as List<dynamic>)
+        landmarks: (json['landmarks'] as List<dynamic>? ?? const [])
             .map((e) => GeoPoint.fromJson(e as Map<String, dynamic>))
             .toList(),
-        category: MeasuringCategory.values.firstWhere(
-          (c) => c.name == json['category'],
-          orElse: () => MeasuringCategory.custom,
+        borderPolygons: (json['borderPolygons'] as List<dynamic>? ?? const [])
+            .whereType<List<dynamic>>()
+            .map(
+              (ring) => ring
+                  .whereType<Map<String, dynamic>>()
+                  .map(GeoPoint.fromJson)
+                  .toList(),
+            )
+            .where((ring) => ring.length >= 2)
+            .toList(),
+        waterPolylines: (json['waterPolylines'] as List<dynamic>? ?? const [])
+            .whereType<List<dynamic>>()
+            .map(
+              (line) => line
+                  .whereType<Map<String, dynamic>>()
+                  .map(GeoPoint.fromJson)
+                  .toList(),
+            )
+            .where((line) => line.length >= 2)
+            .toList(),
+        seekerElevationMeters:
+            (json['seekerElevationMeters'] as num?)?.toDouble(),
+        elevationGrid: ElevationGrid.fromJson(
+          json['elevationGrid'] as Map<String, dynamic>?,
+        ),
+        seaLevelPolygons:
+            (json['seaLevelPolygons'] as List<dynamic>? ?? const [])
+                .whereType<Map<String, dynamic>>()
+                .map(GeoPolygon.fromJson)
+                .where((p) => p.outer.length >= 3)
+                .toList(),
+        category: MeasuringCategory.fromNameOrLegacy(
+          json['category'] as String?,
         ),
         customLabel: json['customLabel'] as String? ?? '',
         isCloser: json['isCloser'] as bool,
@@ -554,7 +1072,7 @@ class MeasuringQuestion extends TrackedQuestion {
       );
 }
 
-/// Matching question: "Is your nearest [category] or [district] the same as mine?"
+/// Matching question: "Is your nearest [category], [district], or [station name length] the same as mine?"
 class MatchingQuestion extends TrackedQuestion {
   const MatchingQuestion({
     required super.id,
@@ -567,9 +1085,12 @@ class MatchingQuestion extends TrackedQuestion {
     this.customLabel = '',
     this.districtName = '',
     this.districtPolygon = const [],
+    this.landmarkNames = const [],
+    this.isStationNameLength = false,
     super.notes,
     super.answerAvailableAtEpochMs,
     super.isAwaitingHiderGps,
+    super.questionKey,
   });
 
   final GeoPoint seekerPosition;
@@ -578,9 +1099,15 @@ class MatchingQuestion extends TrackedQuestion {
   final String customLabel;
   final String districtName;
   final List<GeoPoint> districtPolygon;
+  final List<String> landmarkNames;
+  final bool isStationNameLength;
 
-  /// `true` = Yes (same nearest landmark/district as seeker); `false` = No.
+  /// `true` = Yes (same nearest landmark/district/station name length as seeker); `false` = No.
   final bool isSame;
+
+  /// Character count of a station name per Jet Lag / lifack.ch rules
+  /// (counts all characters in the trimmed name, including spaces and hyphens).
+  static int stationNameLength(String name) => name.trim().runes.length;
 
   bool get isDistrictMatch =>
       districtPolygon.length >= 3 || districtName.trim().isNotEmpty;
@@ -590,26 +1117,52 @@ class MatchingQuestion extends TrackedQuestion {
           ? customLabel.trim()
           : category.label;
 
-  GeoPoint? get seekerNearestLandmark {
+  int? get seekerNearestLandmarkIndex {
     if (landmarks.isEmpty) return null;
-    var best = landmarks.first;
-    var bestDist = GeoMath.haversineMeters(seekerPosition, best);
-    for (final lm in landmarks.skip(1)) {
-      final d = GeoMath.haversineMeters(seekerPosition, lm);
+    var bestIdx = 0;
+    var bestDist = GeoMath.haversineMeters(seekerPosition, landmarks.first);
+    for (var i = 1; i < landmarks.length; i++) {
+      final d = GeoMath.haversineMeters(seekerPosition, landmarks[i]);
       if (d < bestDist) {
         bestDist = d;
-        best = lm;
+        bestIdx = i;
       }
     }
-    return best;
+    return bestIdx;
+  }
+
+  GeoPoint? get seekerNearestLandmark {
+    final idx = seekerNearestLandmarkIndex;
+    return idx == null ? null : landmarks[idx];
+  }
+
+  String? get seekerNearestLandmarkName {
+    final idx = seekerNearestLandmarkIndex;
+    if (idx == null || idx >= landmarkNames.length) return null;
+    return landmarkNames[idx];
+  }
+
+  int? get targetStationNameLength {
+    if (!isStationNameLength) return null;
+    final name = seekerNearestLandmarkName;
+    if (name == null) return null;
+    return stationNameLength(name);
   }
 
   @override
   QuestionType get type => QuestionType.matching;
 
   @override
-  String get title =>
-      isDistrictMatch ? 'Matching: District' : 'Matching: $categoryDisplay';
+  String get title {
+    if (isDistrictMatch) return 'Matching: District';
+    if (isStationNameLength) {
+      final len = targetStationNameLength;
+      return len != null
+          ? 'Matching: Station Name Length ($len)'
+          : 'Matching: Station Name Length';
+    }
+    return 'Matching: $categoryDisplay';
+  }
 
   @override
   String get answerLabel => isSame ? positiveAnswerLabel : negativeAnswerLabel;
@@ -624,16 +1177,29 @@ class MatchingQuestion extends TrackedQuestion {
   bool get currentOutcome => isSame;
 
   @override
-  String get summary => isDistrictMatch
-      ? 'District${districtName.trim().isNotEmpty ? ' ($districtName)' : ''} -> ${isSame ? 'Same' : 'Different'}'
-      : 'Nearest $categoryDisplay -> ${isSame ? 'Same' : 'Different'}';
+  String get summary {
+    if (isDistrictMatch) {
+      return 'District${districtName.trim().isNotEmpty ? ' ($districtName)' : ''} -> ${isSame ? 'Same' : 'Different'}';
+    }
+    if (isStationNameLength) {
+      final name = seekerNearestLandmarkName;
+      final len = targetStationNameLength;
+      final detail = (name != null && len != null)
+          ? '$name ($len)'
+          : (len != null ? '$len letters' : 'Station Name Length');
+      return 'Station Name Length: $detail -> ${isSame ? 'Same' : 'Different'}';
+    }
+    return 'Nearest $categoryDisplay -> ${isSame ? 'Same' : 'Different'}';
+  }
 
   @override
   String get costKey => (questionKey != null && questionKey!.isNotEmpty)
       ? questionKey!
       : (isDistrictMatch
           ? TrackedQuestion.districtMatchingCostKey()
-          : TrackedQuestion.landmarkMatchingCostKey(category));
+          : isStationNameLength
+              ? TrackedQuestion.stationNameLengthMatchingCostKey()
+              : TrackedQuestion.landmarkMatchingCostKey(category));
 
   @override
   MatchingQuestion copyWith({
@@ -655,11 +1221,14 @@ class MatchingQuestion extends TrackedQuestion {
         customLabel: customLabel,
         districtName: districtName,
         districtPolygon: districtPolygon,
+        landmarkNames: landmarkNames,
+        isStationNameLength: isStationNameLength,
         notes: notes ?? this.notes,
         answerAvailableAtEpochMs: clearAnswerWait
             ? null
             : (answerAvailableAtEpochMs ?? this.answerAvailableAtEpochMs),
         isAwaitingHiderGps: isAwaitingHiderGps ?? this.isAwaitingHiderGps,
+        questionKey: questionKey,
       );
 
   @override
@@ -674,10 +1243,13 @@ class MatchingQuestion extends TrackedQuestion {
         'customLabel': customLabel,
         'districtName': districtName,
         'districtPolygon': districtPolygon.map((p) => p.toJson()).toList(),
+        if (landmarkNames.isNotEmpty) 'landmarkNames': landmarkNames,
+        if (isStationNameLength) 'isStationNameLength': isStationNameLength,
         'isSame': isSame,
         'notes': notes,
         'answerAvailableAtEpochMs': answerAvailableAtEpochMs,
         'isAwaitingHiderGps': isAwaitingHiderGps,
+        if (questionKey != null) 'questionKey': questionKey,
       };
 
   factory MatchingQuestion.fromJson(Map<String, dynamic> json) =>
@@ -690,9 +1262,8 @@ class MatchingQuestion extends TrackedQuestion {
         landmarks: (json['landmarks'] as List<dynamic>? ?? const [])
             .map((e) => GeoPoint.fromJson(e as Map<String, dynamic>))
             .toList(),
-        category: MeasuringCategory.values.firstWhere(
-          (c) => c.name == json['category'],
-          orElse: () => MeasuringCategory.custom,
+        category: MeasuringCategory.fromNameOrLegacy(
+          json['category'] as String?,
         ),
         customLabel: json['customLabel'] as String? ?? '',
         districtName: json['districtName'] as String? ?? '',
@@ -700,10 +1271,180 @@ class MatchingQuestion extends TrackedQuestion {
             (json['districtPolygon'] as List<dynamic>? ?? const [])
                 .map((e) => GeoPoint.fromJson(e as Map<String, dynamic>))
                 .toList(),
+        landmarkNames: (json['landmarkNames'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+        isStationNameLength: json['isStationNameLength'] as bool? ?? false,
         isSame: json['isSame'] as bool,
         notes: json['notes'] as String? ?? '',
         answerAvailableAtEpochMs:
             (json['answerAvailableAtEpochMs'] as num?)?.toInt(),
         isAwaitingHiderGps: json['isAwaitingHiderGps'] as bool? ?? false,
+        questionKey: json['questionKey'] as String?,
+      );
+}
+
+/// Tentacles question: "Of all the [category] within [radiusMeters] of me,
+/// which are you closest to? (You must also be within [radiusMeters].)"
+///
+/// Answer is either the matched place's name or `"Not in range"`.
+class TentacleQuestion extends TrackedQuestion {
+  const TentacleQuestion({
+    required super.id,
+    required super.createdAt,
+    required super.isActive,
+    required this.seekerPosition,
+    required this.radiusMeters,
+    required this.category,
+    required this.candidateLocations,
+    required this.candidateNames,
+    this.matchedCandidateIndex,
+    super.notes,
+    super.answerAvailableAtEpochMs,
+    super.isAwaitingHiderGps,
+    super.questionKey,
+  });
+
+  final GeoPoint seekerPosition;
+  final double radiusMeters;
+  final TentacleCategory category;
+
+  /// Places of [category] located within [radiusMeters] of [seekerPosition].
+  final List<GeoPoint> candidateLocations;
+  final List<String> candidateNames;
+
+  /// Index into [candidateLocations]/[candidateNames] when Hider is in range,
+  /// or `null` when the answer is `"Not in range"`.
+  final int? matchedCandidateIndex;
+
+  bool get isInRange =>
+      matchedCandidateIndex != null &&
+      matchedCandidateIndex! >= 0 &&
+      matchedCandidateIndex! < candidateLocations.length;
+
+  String? get matchedPlaceName =>
+      (isInRange && matchedCandidateIndex! < candidateNames.length)
+          ? candidateNames[matchedCandidateIndex!]
+          : null;
+
+  GeoPoint? get matchedPlaceLocation =>
+      isInRange ? candidateLocations[matchedCandidateIndex!] : null;
+
+  @override
+  QuestionType get type => QuestionType.tentacles;
+
+  @override
+  String get title =>
+      'Tentacles: ${category.label} (${GeoMath.formatMeters(radiusMeters)})';
+
+  @override
+  String get answerLabel =>
+      isInRange ? (matchedPlaceName ?? 'In range') : negativeAnswerLabel;
+
+  @override
+  String get positiveAnswerLabel => matchedPlaceName ?? 'In range';
+
+  @override
+  String get negativeAnswerLabel => 'Not in range';
+
+  @override
+  bool get currentOutcome => isInRange;
+
+  @override
+  String get summary =>
+      '${category.label} (${GeoMath.formatMeters(radiusMeters)}) -> $answerLabel';
+
+  @override
+  String get costKey => (questionKey != null && questionKey!.isNotEmpty)
+      ? questionKey!
+      : TrackedQuestion.tentacleCostKey(category);
+
+  @override
+  TentacleQuestion copyWith({
+    bool? isActive,
+    String? notes,
+    bool? positiveOutcome,
+    int? matchedCandidateIndex,
+    bool clearMatchedCandidate = false,
+    int? answerAvailableAtEpochMs,
+    bool clearAnswerWait = false,
+    bool? isAwaitingHiderGps,
+  }) {
+    int? nextMatched = this.matchedCandidateIndex;
+    if (clearMatchedCandidate) {
+      nextMatched = null;
+    } else if (matchedCandidateIndex != null) {
+      nextMatched = matchedCandidateIndex;
+    } else if (positiveOutcome != null) {
+      if (!positiveOutcome) {
+        nextMatched = null;
+      } else if (nextMatched == null && candidateLocations.isNotEmpty) {
+        nextMatched = 0;
+      }
+    }
+    return TentacleQuestion(
+      id: id,
+      createdAt: createdAt,
+      isActive: isActive ?? this.isActive,
+      seekerPosition: seekerPosition,
+      radiusMeters: radiusMeters,
+      category: category,
+      candidateLocations: candidateLocations,
+      candidateNames: candidateNames,
+      matchedCandidateIndex: nextMatched,
+      notes: notes ?? this.notes,
+      answerAvailableAtEpochMs: clearAnswerWait
+          ? null
+          : (answerAvailableAtEpochMs ?? this.answerAvailableAtEpochMs),
+      isAwaitingHiderGps: isAwaitingHiderGps ?? this.isAwaitingHiderGps,
+      questionKey: questionKey,
+    );
+  }
+
+  @override
+  Map<String, dynamic> toJson() => {
+        'type': 'tentacles',
+        'id': id,
+        'createdAt': createdAt.toIso8601String(),
+        'isActive': isActive,
+        'seekerPosition': seekerPosition.toJson(),
+        'radiusMeters': radiusMeters,
+        'category': category.name,
+        'candidateLocations':
+            candidateLocations.map((l) => l.toJson()).toList(),
+        'candidateNames': candidateNames,
+        'matchedCandidateIndex': matchedCandidateIndex,
+        'notes': notes,
+        'answerAvailableAtEpochMs': answerAvailableAtEpochMs,
+        'isAwaitingHiderGps': isAwaitingHiderGps,
+        if (questionKey != null) 'questionKey': questionKey,
+      };
+
+  factory TentacleQuestion.fromJson(Map<String, dynamic> json) =>
+      TentacleQuestion(
+        id: json['id'] as String,
+        createdAt: DateTime.parse(json['createdAt'] as String),
+        isActive: json['isActive'] as bool? ?? true,
+        seekerPosition:
+            GeoPoint.fromJson(json['seekerPosition'] as Map<String, dynamic>),
+        radiusMeters: (json['radiusMeters'] as num).toDouble(),
+        category: TentacleCategory.values.firstWhere(
+          (c) => c.name == json['category'],
+          orElse: () => TentacleCategory.museums,
+        ),
+        candidateLocations:
+            (json['candidateLocations'] as List<dynamic>? ?? const [])
+                .map((e) => GeoPoint.fromJson(e as Map<String, dynamic>))
+                .toList(),
+        candidateNames: (json['candidateNames'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+        matchedCandidateIndex:
+            (json['matchedCandidateIndex'] as num?)?.toInt(),
+        notes: json['notes'] as String? ?? '',
+        answerAvailableAtEpochMs:
+            (json['answerAvailableAtEpochMs'] as num?)?.toInt(),
+        isAwaitingHiderGps: json['isAwaitingHiderGps'] as bool? ?? false,
+        questionKey: json['questionKey'] as String?,
       );
 }

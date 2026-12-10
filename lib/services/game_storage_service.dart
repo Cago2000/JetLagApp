@@ -8,6 +8,24 @@ import '../models/game_models.dart';
 class GameStorageService {
   static const String _gamesKey = 'jetlag_saved_games_v1';
   static const String _activeGameIdKey = 'jetlag_active_game_id_v1';
+  static const String _defaultRelayUrlKey = 'jetlag_default_relay_url_v1';
+
+  Future<String?> loadDefaultRelayUrl() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_defaultRelayUrlKey)?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    return raw;
+  }
+
+  Future<void> saveDefaultRelayUrl(String url) async {
+    final prefs = await SharedPreferences.getInstance();
+    final clean = url.trim();
+    if (clean.isEmpty) {
+      await prefs.remove(_defaultRelayUrlKey);
+    } else {
+      await prefs.setString(_defaultRelayUrlKey, clean);
+    }
+  }
 
   Future<({List<JetLagGame> games, String? activeGameId})> loadAll() async {
     final prefs = await SharedPreferences.getInstance();

@@ -6,6 +6,12 @@ import '../models/question_models.dart';
 import '../services/landmark_search_service.dart';
 import '../state/game_controller.dart';
 
+double _sheetBottomPadding(BuildContext context, {double extra = 16}) {
+  final mq = MediaQuery.of(context);
+  final systemBottom = mq.viewInsets.bottom > 0 ? 0.0 : mq.viewPadding.bottom;
+  return mq.viewInsets.bottom + systemBottom + extra;
+}
+
 /// Shows the Radar question builder bottom sheet.
 Future<void> showRadarSheet(
   BuildContext context,
@@ -53,7 +59,7 @@ enum MatchingCategoryGroup {
   transit(
     'Transit',
     Icons.train,
-    'Compare commercial airports, transit lines, station name lengths, or streets.',
+    'Compare nearest commercial airport or station name length.',
   ),
   district(
     'District',
@@ -72,6 +78,15 @@ enum MatchingCategoryGroup {
   final String description;
 }
 
+enum TransitMatchingOption {
+  commercialAirport('Commercial Airport', Icons.flight),
+  stationNameLength('Station Name Length', Icons.text_fields);
+
+  const TransitMatchingOption(this.label, this.icon);
+  final String label;
+  final IconData icon;
+}
+
 /// Shows the Matching question category selector bottom sheet.
 Future<void> showMatchingSheet(
   BuildContext context,
@@ -82,6 +97,19 @@ Future<void> showMatchingSheet(
     isScrollControlled: true,
     useSafeArea: true,
     builder: (ctx) => _MatchingSheet(controller: controller),
+  );
+}
+
+/// Shows the Tentacles question builder bottom sheet.
+Future<void> showTentaclesSheet(
+  BuildContext context,
+  GameController controller,
+) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (ctx) => _TentaclesSheet(controller: controller),
   );
 }
 
@@ -109,9 +137,20 @@ class _RadarSheetState extends State<_RadarSheet> {
   @override
   void initState() {
     super.initState();
-    final presets = widget.controller.activeGame.size.radarPresetsMeters;
-    _radiusMeters = widget.controller.draftRadarRadiusMeters ??
-        (presets.length > 2 ? presets[2] : presets.first);
+    final game = widget.controller.activeGame;
+    final presets = game.enabledRadarPresetsMeters;
+    final customEnabled = game.isCustomRadarEnabled;
+    if (presets.isEmpty && customEnabled) {
+      _useCustom = true;
+      _radiusMeters = 0;
+    } else if (presets.isNotEmpty) {
+      final draft = widget.controller.draftRadarRadiusMeters;
+      _radiusMeters = (draft != null && presets.contains(draft))
+          ? draft
+          : (presets.length > 2 ? presets[2] : presets.first);
+    } else {
+      _radiusMeters = 0;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         widget.controller.setDraftRadarRadius(_effectiveRadiusMeters);
@@ -139,12 +178,22 @@ class _RadarSheetState extends State<_RadarSheet> {
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
+        final game = widget.controller.activeGame;
         final center = widget.controller.draftRadarCenter ??
             widget.controller.effectiveSeekerGroupLocation ??
             widget.controller.currentLocation ??
             widget.fallbackCenter;
         final hasExplicitCenter = widget.controller.draftRadarCenter != null;
-        final presets = widget.controller.activeGame.size.radarPresetsMeters;
+        final presets = game.enabledRadarPresetsMeters;
+        final customEnabled = game.isCustomRadarEnabled;
+        if (_useCustom && !customEnabled && presets.isNotEmpty) {
+          _useCustom = false;
+          _radiusMeters = presets.first;
+        } else if (!_useCustom &&
+            presets.isNotEmpty &&
+            !presets.contains(_radiusMeters)) {
+          _radiusMeters = presets.first;
+        }
         final effectiveRadius = _effectiveRadiusMeters;
 
         return Padding(
@@ -152,7 +201,7 @@ class _RadarSheetState extends State<_RadarSheet> {
             left: 16,
             right: 16,
             top: 16,
-            bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+            bottom: _sheetBottomPadding(context),
           ),
           child: SingleChildScrollView(
             child: Column(
@@ -225,24 +274,27 @@ class _RadarSheetState extends State<_RadarSheet> {
                           widget.controller.setDraftRadarRadius(r);
                         },
                       ),
-                    ChoiceChip(
-                      label: () {
-                        final mult =
-                            widget.controller.nextQuestionCostMultiplier(
-                          TrackedQuestion.customRadarCostKey,
-                        );
-                        return Text(mult > 1 ? 'Custom (${mult}x)' : 'Custom');
-                      }(),
-                      selected: _useCustom,
-                      onSelected: (_) {
-                        setState(() => _useCustom = true);
-                        widget.controller
-                            .setDraftRadarRadius(_effectiveRadiusMeters);
-                      },
-                    ),
+                    if (customEnabled)
+                      ChoiceChip(
+                        label: () {
+                          final mult =
+                              widget.controller.nextQuestionCostMultiplier(
+                            TrackedQuestion.customRadarCostKey,
+                          );
+                          return Text(
+                            mult > 1 ? 'Custom (${mult}x)' : 'Custom',
+                          );
+                        }(),
+                        selected: _useCustom,
+                        onSelected: (_) {
+                          setState(() => _useCustom = true);
+                          widget.controller
+                              .setDraftRadarRadius(_effectiveRadiusMeters);
+                        },
+                      ),
                   ],
                 ),
-                if (_useCustom) ...[
+                if (_useCustom && customEnabled) ...[
                   const SizedBox(height: 10),
                   Row(
                     children: [
@@ -462,9 +514,16 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
   @override
   void initState() {
     super.initState();
-    final presets = widget.controller.activeGame.size.thermometerPresetsMeters;
-    _targetDistanceMeters = widget.controller.draftThermoTargetMeters ??
-        (presets.isNotEmpty ? presets.first : null);
+    final game = widget.controller.activeGame;
+    final presets = game.enabledThermometerPresetsMeters;
+    final draft = widget.controller.draftThermoTargetMeters;
+    if (draft != null) {
+      _targetDistanceMeters = draft;
+    } else if (presets.isNotEmpty) {
+      _targetDistanceMeters = presets.first;
+    } else {
+      _targetDistanceMeters = null;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         widget.controller.setDraftThermoTargetMeters(_targetDistanceMeters);
@@ -483,22 +542,27 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
+        final game = widget.controller.activeGame;
         final start = widget.controller.draftThermoStart;
         final end = widget.controller.draftThermoEnd;
-        final presets =
-            widget.controller.activeGame.size.thermometerPresetsMeters;
+        final presets = game.enabledThermometerPresetsMeters;
+        if (_targetDistanceMeters == null && presets.isNotEmpty) {
+          _targetDistanceMeters = presets.first;
+        }
         final actualDist = (start != null && end != null)
             ? GeoMath.haversineMeters(start, end)
             : null;
-        final canSubmit =
-            start != null && end != null && (actualDist ?? 0) >= 5.0;
+        final canSubmit = presets.isNotEmpty &&
+            start != null &&
+            end != null &&
+            (actualDist ?? 0) >= 5.0;
 
         return Padding(
           padding: EdgeInsets.only(
             left: 16,
             right: 16,
             top: 16,
-            bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+            bottom: _sheetBottomPadding(context),
           ),
           child: SingleChildScrollView(
             child: Column(
@@ -545,20 +609,6 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
                           widget.controller.setDraftThermoTargetMeters(d);
                         },
                       ),
-                    ChoiceChip(
-                      label: () {
-                        final mult =
-                            widget.controller.nextQuestionCostMultiplier(
-                          TrackedQuestion.customThermometerCostKey,
-                        );
-                        return Text(mult > 1 ? 'Free (${mult}x)' : 'Free');
-                      }(),
-                      selected: _targetDistanceMeters == null,
-                      onSelected: (_) {
-                        setState(() => _targetDistanceMeters = null);
-                        widget.controller.setDraftThermoTargetMeters(null);
-                      },
-                    ),
                   ],
                 ),
                 const SizedBox(height: 12),
@@ -815,12 +865,16 @@ class _MeasuringSheet extends StatefulWidget {
 
 class _MeasuringSheetState extends State<_MeasuringSheet> {
   MeasuringCategory _category = MeasuringCategory.railStation;
-  final TextEditingController _customLabelController = TextEditingController();
   final TextEditingController _notesController = TextEditingController();
+  bool _isSubmittingSeaLevel = false;
 
   @override
   void initState() {
     super.initState();
+    final enabled = widget.controller.activeGame.enabledMeasuringCategories;
+    if (enabled.isNotEmpty && !enabled.contains(_category)) {
+      _category = enabled.first;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       widget.controller.setPreviewLandmarkCategory(_category);
@@ -832,7 +886,6 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
 
   @override
   void dispose() {
-    _customLabelController.dispose();
     _notesController.dispose();
     super.dispose();
   }
@@ -842,30 +895,89 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
+        final enabledCategories =
+            widget.controller.activeGame.enabledMeasuringCategories;
+        if (enabledCategories.isNotEmpty &&
+            !enabledCategories.contains(_category)) {
+          _category = enabledCategories.first;
+        }
         final seeker = widget.controller.draftMeasuringSeeker ??
             widget.controller.effectiveSeekerGroupLocation;
-        final landmarks = widget.controller.draftMeasuringLandmarks;
+        final isBorder = _category == MeasuringCategory.border;
+        final isWater = _category == MeasuringCategory.coastlineOrWater;
+        final isSeaLevel = _category == MeasuringCategory.seaLevel;
+        final borderPolygons = isBorder
+            ? widget.controller.activeGame.effectiveRegionPolygons
+            : const <List<GeoPoint>>[];
+        final waterFeatures = isWater
+            ? widget.controller.activeGame.waterFeatures
+            : const <WaterFeature>[];
+        final waterPolylines = isWater
+            ? widget.controller.activeGame.allWaterPolylines
+            : const <List<GeoPoint>>[];
+        final elevationGrid =
+            isSeaLevel ? widget.controller.activeGame.elevationGrid : null;
+        final landmarks = (isBorder || isWater || isSeaLevel)
+            ? const <GeoPoint>[]
+            : widget.controller.draftMeasuringLandmarks;
         final landmarkNames = widget.controller.draftMeasuringLandmarkNames;
         final supportsApi = LandmarkSearchService.supportsApiLookup(_category);
-        final loadedStations = widget.controller.activeStations;
         final preloadedForCategory =
             widget.controller.activeGame.landmarksForCategory(_category);
 
         double? nearestMeters;
-        if (seeker != null && landmarks.isNotEmpty) {
+        String? nearestWaterName;
+        double? seekerElevationMeters;
+        if (seeker != null && isSeaLevel) {
+          seekerElevationMeters = elevationGrid?.sampleMeters(seeker);
+          if (seekerElevationMeters != null) {
+            nearestMeters = seekerElevationMeters.abs();
+          }
+        } else if (seeker != null && isBorder && borderPolygons.isNotEmpty) {
+          nearestMeters = GeoMath.nearestPointOnPolygonsBoundary(
+            seeker,
+            borderPolygons,
+          )?.distanceMeters;
+        } else if (seeker != null && isWater && waterFeatures.isNotEmpty) {
+          var bestDist = double.infinity;
+          for (final wf in waterFeatures) {
+            final res = GeoMath.nearestPointOnPolylines(
+              seeker,
+              wf.polylines,
+              closed: false,
+            );
+            if (res != null && res.distanceMeters < bestDist) {
+              bestDist = res.distanceMeters;
+              nearestWaterName = wf.name;
+            }
+          }
+          if (bestDist.isFinite) {
+            nearestMeters = bestDist;
+          }
+        } else if (seeker != null && landmarks.isNotEmpty) {
           nearestMeters = landmarks
               .map((l) => GeoMath.haversineMeters(seeker, l))
               .reduce((a, b) => a < b ? a : b);
         }
-        final canSubmit =
-            seeker != null && landmarks.isNotEmpty && (nearestMeters ?? 0) > 1;
+        final hasTargets = isBorder
+            ? borderPolygons.isNotEmpty
+            : (isWater
+                ? waterPolylines.isNotEmpty
+                : (isSeaLevel
+                    ? widget.controller.activeGame.hasGameArea
+                    : landmarks.isNotEmpty));
+        final canSubmit = enabledCategories.isNotEmpty &&
+            seeker != null &&
+            hasTargets &&
+            !_isSubmittingSeaLevel &&
+            (isSeaLevel || (nearestMeters ?? 0) > 1);
 
         return Padding(
           padding: EdgeInsets.only(
             left: 16,
             right: 16,
             top: 16,
-            bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+            bottom: _sheetBottomPadding(context),
           ),
           child: SingleChildScrollView(
             child: Column(
@@ -883,41 +995,39 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                       QuestionType.measuring,
                       mult,
                     );
-                    return 'Compared to me, are you closer to or further from a landmark? ($costText)';
+                    return isSeaLevel
+                        ? 'Compared to me, are you lower or higher in elevation? ($costText)'
+                        : 'Compared to me, are you closer to or further from a landmark? ($costText)';
                   }(),
                 ),
                 const SizedBox(height: 12),
-                DropdownButtonFormField<MeasuringCategory>(
-                  initialValue: _category,
-                  decoration: const InputDecoration(
-                    labelText: 'Landmark Category',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  items: [
-                    for (final c in MeasuringCategory.values)
-                      DropdownMenuItem(value: c, child: Text(c.label)),
-                  ],
-                  onChanged: (val) {
-                    if (val != null) {
-                      setState(() => _category = val);
-                      widget.controller.clearDraftMeasuringLandmarks();
-                      widget.controller
-                          .applyCachedLandmarksToMeasuringDraft(val);
-                    }
-                  },
-                ),
-                if (_category == MeasuringCategory.custom) ...[
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: _customLabelController,
+                if (enabledCategories.isNotEmpty)
+                  DropdownButtonFormField<MeasuringCategory>(
+                    key: ValueKey('measuring_cat_${_category.name}'),
+                    initialValue: _category,
                     decoration: const InputDecoration(
-                      labelText: 'Custom landmark name',
+                      labelText: 'Landmark Category',
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
+                    items: [
+                      for (final c in enabledCategories)
+                        DropdownMenuItem(value: c, child: Text(c.label)),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) {
+                        setState(() => _category = val);
+                        widget.controller.clearDraftMeasuringLandmarks();
+                        widget.controller
+                            .applyCachedLandmarksToMeasuringDraft(val);
+                      }
+                    },
+                  )
+                else
+                  Text(
+                    'No measuring categories are enabled for this game.',
+                    style: Theme.of(context).textTheme.bodySmall,
                   ),
-                ],
                 const SizedBox(height: 12),
                 _PointSelectorRow(
                   label: 'Seeker Position',
@@ -937,118 +1047,149 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                   },
                 ),
                 const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Nearest Landmarks (${landmarks.length})',
-                        style: Theme.of(context).textTheme.labelLarge,
-                      ),
-                    ),
-                    if (landmarks.isNotEmpty)
-                      TextButton(
-                        onPressed:
-                            widget.controller.clearDraftMeasuringLandmarks,
-                        child: const Text('Clear'),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    if (preloadedForCategory.isNotEmpty)
-                      FilledButton.tonalIcon(
-                        onPressed: () => widget.controller
-                            .applyCachedLandmarksToMeasuringDraft(_category),
-                        icon: const Icon(Icons.offline_pin, size: 18),
-                        label: Text(
-                          'Use Preloaded (${preloadedForCategory.length})',
-                        ),
-                      ),
-                    if (_category == MeasuringCategory.railStation &&
-                        loadedStations.isNotEmpty)
-                      OutlinedButton.icon(
-                        onPressed: widget
-                            .controller.useLoadedStationsAsMeasuringLandmarks,
-                        icon: const Icon(Icons.train, size: 18),
-                        label: Text(
-                          'Use Loaded Stations (${loadedStations.length})',
-                        ),
-                      ),
-                    OutlinedButton.icon(
-                      onPressed: () {
-                        widget.controller
-                            .setActiveTool(MapPlacementTool.measuringLandmark);
-                        Navigator.of(context).pop();
-                      },
-                      icon: const Icon(Icons.add_location_alt, size: 18),
-                      label: const Text('Tap Map to Add'),
-                    ),
-                    if (landmarks.isNotEmpty)
-                      OutlinedButton.icon(
-                        onPressed: () => Navigator.of(context).pop(),
-                        icon: const Icon(Icons.map, size: 18),
-                        label: Text('Preview on Map (${landmarks.length})'),
-                      ),
-                  ],
-                ),
-                if (!supportsApi) ...[
-                  const SizedBox(height: 6),
+                if (isBorder) ...[
                   Text(
-                    'Tip: Tap Map to mark the closest point(s) along the ${_category.label.toLowerCase()}.',
-                    style: Theme.of(context).textTheme.bodySmall,
+                    borderPolygons.isEmpty
+                        ? 'No city or play region border loaded during Game Setup.'
+                        : () {
+                            final regions =
+                                widget.controller.activeGame.selectedRegions;
+                            if (regions.isNotEmpty) {
+                              final names =
+                                  regions.map((r) => r.name).join(', ');
+                              return 'Loaded City Border (${regions.length}): $names';
+                            }
+                            return 'Loaded City Border (${borderPolygons.length})';
+                          }(),
+                    style: borderPolygons.isEmpty
+                        ? Theme.of(context).textTheme.bodySmall
+                        : Theme.of(context).textTheme.labelLarge,
                   ),
-                ],
-                if (supportsApi &&
-                    preloadedForCategory.isEmpty &&
-                    landmarks.isEmpty) ...[
-                  const SizedBox(height: 6),
+                ] else if (isSeaLevel) ...[
+                  if (elevationGrid == null || !elevationGrid.isValid)
+                    Text(
+                      'Elevation data will load automatically when you send this question.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                ] else if (isWater) ...[
                   Text(
-                    'No ${_category.label.toLowerCase()}s were preloaded during Game Setup. Tap Map to add pins manually.',
-                    style: Theme.of(context).textTheme.bodySmall,
+                    'Loaded ${_category.label} (${waterFeatures.length})',
+                    style: Theme.of(context).textTheme.labelLarge,
                   ),
-                ],
-                if (landmarks.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 150),
-                    child: SingleChildScrollView(
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          for (var i = 0; i < landmarks.length; i++)
-                            InputChip(
-                              label: Text(
-                                '${i < landmarkNames.length ? landmarkNames[i] : 'Pin ${i + 1}'}'
-                                '${seeker == null ? '' : ' (${GeoMath.formatMeters(GeoMath.haversineMeters(seeker, landmarks[i]))})'}',
+                  if (waterFeatures.isEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'No bodies of water were preloaded during Game Setup.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ] else ...[
+                    const SizedBox(height: 8),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 150),
+                      child: SingleChildScrollView(
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            for (final wf in waterFeatures)
+                              Chip(
+                                label: Text(() {
+                                  if (seeker == null) return wf.name;
+                                  final d = GeoMath.nearestPointOnPolylines(
+                                    seeker,
+                                    wf.polylines,
+                                    closed: false,
+                                  )?.distanceMeters;
+                                  return d == null
+                                      ? wf.name
+                                      : '${wf.name} (${GeoMath.formatMeters(d)})';
+                                }()),
                               ),
-                              onDeleted: () => widget.controller
-                                  .removeDraftMeasuringLandmark(i),
-                            ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
+                  ],
+                ] else ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Loaded ${_category.label} (${landmarks.length})',
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
+                      ),
+                      if (landmarks.isNotEmpty)
+                        TextButton.icon(
+                          onPressed: () => Navigator.of(context).pop(),
+                          icon: const Icon(Icons.map, size: 16),
+                          label: const Text('Preview on Map'),
+                        ),
+                    ],
                   ),
+                  if (supportsApi &&
+                      preloadedForCategory.isEmpty &&
+                      landmarks.isEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'No ${_category.label.toLowerCase()}s were preloaded during Game Setup.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                  if (landmarks.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 150),
+                      child: SingleChildScrollView(
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            for (var i = 0; i < landmarks.length; i++)
+                              Chip(
+                                label: Text(
+                                  '${i < landmarkNames.length ? landmarkNames[i] : 'Pin ${i + 1}'}'
+                                  '${seeker == null ? '' : ' (${GeoMath.formatMeters(GeoMath.haversineMeters(seeker, landmarks[i]))})'}',
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
                 if (nearestMeters != null) ...[
                   const SizedBox(height: 8),
                   Builder(
                     builder: (context) {
-                      var nearestIdx = 0;
-                      var best = GeoMath.haversineMeters(seeker!, landmarks.first);
-                      for (var i = 1; i < landmarks.length; i++) {
-                        final d = GeoMath.haversineMeters(seeker, landmarks[i]);
-                        if (d < best) {
-                          best = d;
-                          nearestIdx = i;
+                      String nearestText;
+                      if (isSeaLevel) {
+                        nearestText =
+                            'Seeker elevation: ~${seekerElevationMeters!.round()} m';
+                      } else if (isBorder) {
+                        nearestText =
+                            'Seeker distance to City Border: ${GeoMath.formatMeters(nearestMeters!)}';
+                      } else if (isWater) {
+                        nearestText =
+                            'Seeker nearest water: ${nearestWaterName ?? 'Body of Water'} (${GeoMath.formatMeters(nearestMeters!)})';
+                      } else {
+                        var nearestIdx = 0;
+                        var best =
+                            GeoMath.haversineMeters(seeker!, landmarks.first);
+                        for (var i = 1; i < landmarks.length; i++) {
+                          final d =
+                              GeoMath.haversineMeters(seeker, landmarks[i]);
+                          if (d < best) {
+                            best = d;
+                            nearestIdx = i;
+                          }
                         }
+                        final nearestName = nearestIdx < landmarkNames.length
+                            ? landmarkNames[nearestIdx]
+                            : 'Pin ${nearestIdx + 1}';
+                        nearestText =
+                            'Seeker nearest ${_category.label}: $nearestName (${GeoMath.formatMeters(nearestMeters!)})';
                       }
-                      final nearestName = nearestIdx < landmarkNames.length
-                          ? landmarkNames[nearestIdx]
-                          : 'Pin ${nearestIdx + 1}';
                       final visibleHider =
                           widget.controller.shouldShowHiderGroupPinOnMap
                               ? widget.controller.effectiveHiderGroupLocation
@@ -1056,9 +1197,13 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                       final eval = visibleHider == null
                           ? null
                           : AutoAnswerEngine.evaluateMeasuring(
-                              seekerPosition: seeker,
+                              seekerPosition: seeker!,
                               hiderPosition: visibleHider,
                               landmarks: landmarks,
+                              borderPolygons: borderPolygons,
+                              waterPolylines: waterPolylines,
+                              seekerElevationMeters: seekerElevationMeters,
+                              elevationGrid: elevationGrid,
                             );
                       return Container(
                         padding: const EdgeInsets.all(10),
@@ -1070,12 +1215,14 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'Seeker nearest ${_category.label}: $nearestName (${GeoMath.formatMeters(nearestMeters!)})',
+                              nearestText,
                               style: Theme.of(context).textTheme.bodyMedium,
                             ),
                             if (eval != null)
                               Text(
-                                'Hider nearest: ${GeoMath.formatMeters(eval.hiderMinMeters)} → ${eval.isCloser ? 'CLOSER' : 'FURTHER'}',
+                                isSeaLevel
+                                    ? 'Hider elevation: ~${eval.hiderMinMeters.round()} m → ${eval.isCloser ? 'LOWER' : 'HIGHER'}'
+                                    : 'Hider nearest: ${GeoMath.formatMeters(eval.hiderMinMeters)} → ${eval.isCloser ? 'CLOSER' : 'FURTHER'}',
                                 style: Theme.of(context).textTheme.bodySmall,
                               ),
                           ],
@@ -1108,23 +1255,48 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                     canRun:
                         canSubmit && !widget.controller.isQuestionWaitActive,
                     onSendQuestion: () async {
-                      final res = await widget.controller.autoAnswerMeasuring(
-                        seekerPosition: seeker!,
-                        landmarks: landmarks,
-                        category: _category,
-                        customLabel: _customLabelController.text,
-                        notes: _notesController.text,
-                      );
-                      if (!context.mounted) return;
-                      final msg = res != null
-                          ? (widget.controller.debugDisableQuestionWait
-                              ? 'Measuring: ${res.isCloser ? 'CLOSER' : 'FURTHER'}'
-                              : 'Measuring question sent.')
-                          : 'Measuring question sent (waiting for Hider GPS).';
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(msg)),
-                      );
-                      Navigator.of(context).pop();
+                      if (isSeaLevel) {
+                        setState(() => _isSubmittingSeaLevel = true);
+                      }
+                      try {
+                        final beforeCount =
+                            widget.controller.activeGame.questions.length;
+                        final res = await widget.controller.autoAnswerMeasuring(
+                          seekerPosition: seeker!,
+                          landmarks: landmarks,
+                          borderPolygons: borderPolygons,
+                          waterPolylines: waterPolylines,
+                          category: _category,
+                          notes: _notesController.text,
+                        );
+                        if (!context.mounted) return;
+                        final added =
+                            widget.controller.activeGame.questions.length >
+                                beforeCount;
+                        if (!added && res == null) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Could not load elevation data. Check your internet connection.',
+                              ),
+                            ),
+                          );
+                          return;
+                        }
+                        final msg = res != null
+                            ? (widget.controller.debugDisableQuestionWait
+                                ? 'Measuring: ${isSeaLevel ? (res.isCloser ? 'LOWER' : 'HIGHER') : (res.isCloser ? 'CLOSER' : 'FURTHER')}'
+                                : 'Measuring question sent.')
+                            : 'Measuring question sent (waiting for Hider GPS).';
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text(msg)),
+                        );
+                        Navigator.of(context).pop();
+                      } finally {
+                        if (mounted && _isSubmittingSeaLevel) {
+                          setState(() => _isSubmittingSeaLevel = false);
+                        }
+                      }
                     },
                   ),
                 ] else
@@ -1139,20 +1311,56 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                                   widget.controller.isQuestionWaitActive
                               ? null
                               : () async {
+                                  double? sElev;
+                                  ElevationGrid? grid;
+                                  if (isSeaLevel) {
+                                    setState(() => _isSubmittingSeaLevel = true);
+                                    try {
+                                      grid = await widget.controller
+                                          .ensureElevationGridLoaded();
+                                      sElev = await widget.controller
+                                          .fetchElevationMeters(seeker);
+                                    } finally {
+                                      if (mounted) {
+                                        setState(
+                                            () => _isSubmittingSeaLevel = false);
+                                      }
+                                    }
+                                    if (sElev == null || grid == null) {
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          const SnackBar(
+                                            content: Text(
+                                              'Could not load elevation data. Check your internet connection.',
+                                            ),
+                                          ),
+                                        );
+                                      }
+                                      return;
+                                    }
+                                  }
                                   await widget.controller.addMeasuringQuestion(
                                     seekerPosition: seeker,
                                     landmarks: landmarks,
+                                    borderPolygons: borderPolygons,
+                                    waterPolylines: waterPolylines,
+                                    seekerElevationMeters: sElev,
+                                    elevationGrid: grid,
                                     category: _category,
                                     isCloser: true,
-                                    customLabel: _customLabelController.text,
                                     notes: _notesController.text,
                                   );
                                   if (context.mounted) {
                                     Navigator.of(context).pop();
                                   }
                                 },
-                          icon: const Icon(Icons.my_location),
-                          label: const Text('CLOSER'),
+                          icon: Icon(
+                            isSeaLevel
+                                ? Icons.arrow_downward
+                                : Icons.my_location,
+                          ),
+                          label: Text(isSeaLevel ? 'LOWER' : 'CLOSER'),
                         ),
                       ),
                       const SizedBox(width: 12),
@@ -1165,20 +1373,54 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                                   widget.controller.isQuestionWaitActive
                               ? null
                               : () async {
+                                  double? sElev;
+                                  ElevationGrid? grid;
+                                  if (isSeaLevel) {
+                                    setState(() => _isSubmittingSeaLevel = true);
+                                    try {
+                                      grid = await widget.controller
+                                          .ensureElevationGridLoaded();
+                                      sElev = await widget.controller
+                                          .fetchElevationMeters(seeker);
+                                    } finally {
+                                      if (mounted) {
+                                        setState(
+                                            () => _isSubmittingSeaLevel = false);
+                                      }
+                                    }
+                                    if (sElev == null || grid == null) {
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          const SnackBar(
+                                            content: Text(
+                                              'Could not load elevation data. Check your internet connection.',
+                                            ),
+                                          ),
+                                        );
+                                      }
+                                      return;
+                                    }
+                                  }
                                   await widget.controller.addMeasuringQuestion(
                                     seekerPosition: seeker,
                                     landmarks: landmarks,
+                                    borderPolygons: borderPolygons,
+                                    waterPolylines: waterPolylines,
+                                    seekerElevationMeters: sElev,
+                                    elevationGrid: grid,
                                     category: _category,
                                     isCloser: false,
-                                    customLabel: _customLabelController.text,
                                     notes: _notesController.text,
                                   );
                                   if (context.mounted) {
                                     Navigator.of(context).pop();
                                   }
                                 },
-                          icon: const Icon(Icons.public),
-                          label: const Text('FURTHER'),
+                          icon: Icon(
+                            isSeaLevel ? Icons.arrow_upward : Icons.public,
+                          ),
+                          label: Text(isSeaLevel ? 'HIGHER' : 'FURTHER'),
                         ),
                       ),
                     ],
@@ -1292,6 +1534,12 @@ class _SheetHeader extends StatelessWidget {
             ],
           ),
         ),
+        IconButton(
+          tooltip: 'Close',
+          visualDensity: VisualDensity.compact,
+          onPressed: () => Navigator.of(context).pop(),
+          icon: const Icon(Icons.close, size: 20),
+        ),
       ],
     );
   }
@@ -1377,21 +1625,25 @@ class _MatchingSheet extends StatefulWidget {
 
 class _MatchingSheetState extends State<_MatchingSheet> {
   MatchingCategoryGroup? _selectedCategory;
+  bool _inTransitBuilder = false;
   bool _inLandmarksBuilder = false;
   bool _inDistrictBuilder = false;
+  TransitMatchingOption _transitOption = TransitMatchingOption.commercialAirport;
+  bool _confirmedOffTransitAtStation = false;
   MeasuringCategory _landmarkCategory = MeasuringCategory.hospital;
-  final TextEditingController _customLabelController = TextEditingController();
   final TextEditingController _notesController = TextEditingController();
 
   @override
   void dispose() {
-    _customLabelController.dispose();
     _notesController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_inTransitBuilder) {
+      return _buildTransitBuilder(context);
+    }
     if (_inLandmarksBuilder) {
       return _buildLandmarksBuilder(context);
     }
@@ -1403,12 +1655,21 @@ class _MatchingSheetState extends State<_MatchingSheet> {
 
   Widget _buildCategorySelector(BuildContext context) {
     final theme = Theme.of(context);
+    final game = widget.controller.activeGame;
+    final enabledGroups = [
+      if (game.isCommercialAirportMatchingEnabled ||
+          game.isStationNameLengthMatchingEnabled)
+        MatchingCategoryGroup.transit,
+      if (game.isDistrictMatchingEnabled) MatchingCategoryGroup.district,
+      if (game.enabledMatchingLandmarkCategories.isNotEmpty)
+        MatchingCategoryGroup.landmarks,
+    ];
     return Padding(
       padding: EdgeInsets.only(
         left: 16,
         right: 16,
         top: 16,
-        bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+        bottom: _sheetBottomPadding(context),
       ),
       child: SingleChildScrollView(
         child: Column(
@@ -1427,7 +1688,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
               style: theme.textTheme.labelLarge,
             ),
             const SizedBox(height: 8),
-            for (final group in MatchingCategoryGroup.values) ...[
+            for (final group in enabledGroups) ...[
               Card(
                 margin: const EdgeInsets.only(bottom: 8),
                 shape: RoundedRectangleBorder(
@@ -1446,12 +1707,30 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                 child: InkWell(
                   onTap: () {
                     if (group == MatchingCategoryGroup.landmarks) {
-                      widget.controller
-                          .applyCachedLandmarksToMeasuringDraft(_landmarkCategory);
+                      final enabledLandmarks =
+                          game.enabledMatchingLandmarkCategories;
+                      if (enabledLandmarks.isNotEmpty &&
+                          !enabledLandmarks.contains(_landmarkCategory)) {
+                        _landmarkCategory = enabledLandmarks.first;
+                      }
+                    } else if (group == MatchingCategoryGroup.transit) {
+                      final enabledTransit = [
+                        if (game.isCommercialAirportMatchingEnabled)
+                          TransitMatchingOption.commercialAirport,
+                        if (game.isStationNameLengthMatchingEnabled)
+                          TransitMatchingOption.stationNameLength,
+                      ];
+                      if (enabledTransit.isNotEmpty &&
+                          !enabledTransit.contains(_transitOption)) {
+                        _transitOption = enabledTransit.first;
+                      }
+                      _confirmedOffTransitAtStation = false;
                     }
                     setState(() {
                       _selectedCategory = group;
-                      if (group == MatchingCategoryGroup.landmarks) {
+                      if (group == MatchingCategoryGroup.transit) {
+                        _inTransitBuilder = true;
+                      } else if (group == MatchingCategoryGroup.landmarks) {
                         _inLandmarksBuilder = true;
                       } else if (group == MatchingCategoryGroup.district) {
                         _inDistrictBuilder = true;
@@ -1494,17 +1773,6 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                 ),
               ),
             ],
-            if (_selectedCategory != null &&
-                _selectedCategory == MatchingCategoryGroup.transit)
-              Padding(
-                padding: const EdgeInsets.only(top: 4, bottom: 4),
-                child: Text(
-                  '${_selectedCategory!.label} matching coming next — select District or Landmarks.',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ),
             const SizedBox(height: 4),
             Align(
               alignment: Alignment.centerRight,
@@ -1519,26 +1787,406 @@ class _MatchingSheetState extends State<_MatchingSheet> {
     );
   }
 
-  Widget _buildLandmarksBuilder(BuildContext context) {
+  Widget _buildTransitBuilder(BuildContext context) {
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
+        final game = widget.controller.activeGame;
+        final enabledOptions = [
+          if (game.isCommercialAirportMatchingEnabled)
+            TransitMatchingOption.commercialAirport,
+          if (game.isStationNameLengthMatchingEnabled)
+            TransitMatchingOption.stationNameLength,
+        ];
+        if (enabledOptions.isNotEmpty &&
+            !enabledOptions.contains(_transitOption)) {
+          _transitOption = enabledOptions.first;
+        }
         final seeker = widget.controller.draftMeasuringSeeker ??
             widget.controller.effectiveSeekerGroupLocation ??
             widget.controller.currentLocation;
-        final landmarks = widget.controller.draftMeasuringLandmarks;
-        final landmarkNames = widget.controller.draftMeasuringLandmarkNames;
-        final preloaded =
-            widget.controller.activeGame.landmarksForCategory(_landmarkCategory);
-        final loadedStations = widget.controller.activeStations;
-        final canSubmit = seeker != null && landmarks.isNotEmpty;
+        final visibleHider = widget.controller.shouldShowHiderGroupPinOnMap
+            ? widget.controller.effectiveHiderGroupLocation
+            : null;
+        final isAirport =
+            _transitOption == TransitMatchingOption.commercialAirport;
+
+        final preloadedAirports =
+            game.landmarksForCategory(MeasuringCategory.commercialAirport);
+        final airportPoints =
+            preloadedAirports.map((p) => p.location).toList();
+        final airportNames = preloadedAirports.map((p) => p.name).toList();
+
+        final stations = widget.controller.activeStations;
+        final nearestStation = seeker == null
+            ? null
+            : widget.controller.findNearestStation(seeker, stations);
+        final nearestStationDist = (seeker != null && nearestStation != null)
+            ? GeoMath.haversineMeters(seeker, nearestStation.location)
+            : null;
+
+        final canSubmit = enabledOptions.isNotEmpty &&
+            (isAirport
+                ? (seeker != null && preloadedAirports.isNotEmpty)
+                : (seeker != null &&
+                    nearestStation != null &&
+                    _confirmedOffTransitAtStation));
+
+        final costKey = isAirport
+            ? TrackedQuestion.landmarkMatchingCostKey(
+                MeasuringCategory.commercialAirport,
+              )
+            : TrackedQuestion.stationNameLengthMatchingCostKey();
+        final mult = widget.controller.nextQuestionCostMultiplier(costKey);
+        final costText = widget.controller.formatQuestionCost(
+          QuestionType.matching,
+          mult,
+        );
 
         return Padding(
           padding: EdgeInsets.only(
             left: 16,
             right: 16,
             top: 16,
-            bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+            bottom: _sheetBottomPadding(context),
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    IconButton(
+                      tooltip: 'Back to Categories',
+                      onPressed: () =>
+                          setState(() => _inTransitBuilder = false),
+                      icon: const Icon(Icons.arrow_back),
+                    ),
+                    Expanded(
+                      child: _SheetHeader(
+                        icon: Icons.train,
+                        title: 'Matching: Transit',
+                        subtitle: isAirport
+                            ? 'Is your nearest commercial airport the same as mine? ($costText)'
+                            : 'Does your nearest station have the same name length as mine? ($costText)',
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                if (enabledOptions.isNotEmpty)
+                  DropdownButtonFormField<TransitMatchingOption>(
+                    key: ValueKey('matching_transit_${_transitOption.name}'),
+                    initialValue: _transitOption,
+                    decoration: const InputDecoration(
+                      labelText: 'Transit Category',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    items: [
+                      for (final opt in enabledOptions)
+                        DropdownMenuItem(
+                          value: opt,
+                          child: Text(() {
+                            final optKey =
+                                opt == TransitMatchingOption.commercialAirport
+                                    ? TrackedQuestion.landmarkMatchingCostKey(
+                                        MeasuringCategory.commercialAirport,
+                                      )
+                                    : TrackedQuestion
+                                        .stationNameLengthMatchingCostKey();
+                            final optMult = widget.controller
+                                .nextQuestionCostMultiplier(optKey);
+                            return optMult > 1
+                                ? '${opt.label} (${optMult}x)'
+                                : opt.label;
+                          }()),
+                        ),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) {
+                        setState(() {
+                          _transitOption = val;
+                          _confirmedOffTransitAtStation = false;
+                        });
+                      }
+                    },
+                  )
+                else
+                  Text(
+                    'No transit matching categories are enabled for this game.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                const SizedBox(height: 12),
+                _PointSelectorRow(
+                  label: 'Seeker Position',
+                  point: seeker,
+                  isDraftSet: seeker != null,
+                  isLocating: widget.controller.isLocating,
+                  onUseGps: () async {
+                    final gps = await widget.controller.fetchCurrentLocation();
+                    if (gps != null) {
+                      widget.controller.setDraftMeasuringSeeker(gps);
+                    }
+                  },
+                  onPickOnMap: () {
+                    widget.controller
+                        .setActiveTool(MapPlacementTool.measuringSeeker);
+                    Navigator.of(context).pop();
+                  },
+                ),
+                const SizedBox(height: 12),
+                if (isAirport) ...[
+                  if (preloadedAirports.isEmpty)
+                    Text(
+                      'No commercial airports were loaded during Game Setup.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    )
+                  else if (seeker != null)
+                    Builder(
+                      builder: (context) {
+                        var nearestIdx = 0;
+                        var best = GeoMath.haversineMeters(
+                          seeker,
+                          airportPoints.first,
+                        );
+                        for (var i = 1; i < airportPoints.length; i++) {
+                          final d = GeoMath.haversineMeters(
+                            seeker,
+                            airportPoints[i],
+                          );
+                          if (d < best) {
+                            best = d;
+                            nearestIdx = i;
+                          }
+                        }
+                        final nearestName = airportNames[nearestIdx];
+                        final eval = visibleHider == null
+                            ? null
+                            : AutoAnswerEngine.evaluateMatchingLandmark(
+                                seekerPosition: seeker,
+                                hiderPosition: visibleHider,
+                                landmarks: airportPoints,
+                              );
+                        return Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.teal.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Seeker nearest Commercial Airport: $nearestName (${GeoMath.formatMeters(best)})',
+                                style: Theme.of(context).textTheme.bodyMedium,
+                              ),
+                              if (eval != null)
+                                Text(
+                                  'Hider nearest: ${airportNames[eval.hiderNearestIndex]} → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                ] else ...[
+                  if (stations.isEmpty)
+                    Text(
+                      'No train stations were loaded during Game Setup.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    )
+                  else if (seeker == null)
+                    Text(
+                      'Set Seeker Position to see your nearest station and its name length.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    )
+                  else if (nearestStation != null &&
+                      nearestStationDist != null) ...[
+                    Builder(
+                      builder: (context) {
+                        final len = MatchingQuestion.stationNameLength(
+                          nearestStation.name,
+                        );
+                        final matchingCount = stations
+                            .where(
+                              (s) =>
+                                  MatchingQuestion.stationNameLength(s.name) ==
+                                  len,
+                            )
+                            .length;
+                        final eval = visibleHider == null
+                            ? null
+                            : AutoAnswerEngine.evaluateMatchingStationNameLength(
+                                seekerPosition: seeker,
+                                hiderPosition: visibleHider,
+                                stationLocations:
+                                    stations.map((s) => s.location).toList(),
+                                stationNames:
+                                    stations.map((s) => s.name).toList(),
+                              );
+                        return Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.teal.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Your nearest station: ${nearestStation.name} (${GeoMath.formatMeters(nearestStationDist)})',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodyMedium
+                                    ?.copyWith(fontWeight: FontWeight.w600),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Name length: $len ${len == 1 ? 'letter' : 'letters'} (spaces & hyphens count)',
+                                style: Theme.of(context).textTheme.bodyMedium,
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '$matchingCount of ${stations.length} stations have $len ${len == 1 ? 'letter' : 'letters'}',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                              if (eval != null) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  'Hider nearest: ${eval.hiderStationName} (${eval.hiderLength} ${eval.hiderLength == 1 ? 'letter' : 'letters'}) → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              ],
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      title: Text(
+                        'I am at ${nearestStation.name} and off transit',
+                      ),
+                      subtitle: const Text(
+                        'Only ask while at the station and off transit.',
+                      ),
+                      value: _confirmedOffTransitAtStation,
+                      onChanged: (val) => setState(
+                        () => _confirmedOffTransitAtStation = val ?? false,
+                      ),
+                    ),
+                  ],
+                ],
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _notesController,
+                  decoration: const InputDecoration(
+                    labelText: 'Optional note',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                if (widget.controller.isQuestionWaitActive) ...[
+                  _QuestionWaitLockBanner(
+                    remainingSeconds:
+                        widget.controller.questionWaitRemainingSeconds,
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                if (widget.controller.lobby.enabled)
+                  _SendLobbyQuestionButton(
+                    hasHiderGps:
+                        widget.controller.effectiveHiderGroupLocation != null,
+                    canRun:
+                        canSubmit && !widget.controller.isQuestionWaitActive,
+                    onSendQuestion: () async {
+                      if (isAirport) {
+                        final res = await widget.controller.autoAnswerMatching(
+                          seekerPosition: seeker!,
+                          landmarks: airportPoints,
+                          category: MeasuringCategory.commercialAirport,
+                          notes: _notesController.text,
+                        );
+                        if (!context.mounted) return;
+                        final msg = res != null
+                            ? (widget.controller.debugDisableQuestionWait
+                                ? 'Commercial Airport: ${res.isSame ? 'YES (Same)' : 'NO (Different)'}'
+                                : 'Commercial Airport matching question sent.')
+                            : 'Commercial Airport matching question sent (waiting for Hider GPS).';
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text(msg)),
+                        );
+                      } else {
+                        final res = await widget.controller
+                            .autoAnswerStationNameLengthMatching(
+                          seekerPosition: seeker!,
+                          stations: stations,
+                          notes: _notesController.text,
+                        );
+                        if (!context.mounted) return;
+                        final msg = res != null
+                            ? (widget.controller.debugDisableQuestionWait
+                                ? 'Station Name Length (${res.seekerLength}): ${res.isSame ? 'YES (Same)' : 'NO (Different)'}'
+                                : 'Station Name Length question sent.')
+                            : 'Station Name Length question sent (waiting for Hider GPS).';
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text(msg)),
+                        );
+                      }
+                      Navigator.of(context).pop();
+                    },
+                  )
+                else
+                  Text(
+                    'Enable a Lobby to send & auto-evaluate Transit Matching questions.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildLandmarksBuilder(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final game = widget.controller.activeGame;
+        final enabledCategories = game.enabledMatchingLandmarkCategories;
+        if (enabledCategories.isNotEmpty &&
+            !enabledCategories.contains(_landmarkCategory)) {
+          _landmarkCategory = enabledCategories.first;
+        }
+        final seeker = widget.controller.draftMeasuringSeeker ??
+            widget.controller.effectiveSeekerGroupLocation ??
+            widget.controller.currentLocation;
+        final candidatePins = _landmarkCategory == MeasuringCategory.railStation
+            ? [
+                for (final s in widget.controller.activeStations)
+                  LandmarkPin(name: s.name, location: s.location),
+              ]
+            : game.landmarksForCategory(_landmarkCategory);
+        final landmarks = candidatePins.map((p) => p.location).toList();
+        final landmarkNames = candidatePins.map((p) => p.name).toList();
+        final canSubmit = enabledCategories.isNotEmpty &&
+            seeker != null &&
+            landmarks.isNotEmpty;
+
+        return Padding(
+          padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            top: 16,
+            bottom: _sheetBottomPadding(context),
           ),
           child: SingleChildScrollView(
             child: Column(
@@ -1575,37 +2223,39 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                   ],
                 ),
                 const SizedBox(height: 12),
-                DropdownButtonFormField<MeasuringCategory>(
-                  initialValue: _landmarkCategory,
-                  decoration: const InputDecoration(
-                    labelText: 'Landmark Category',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  items: [
-                    for (final c in MeasuringCategory.values)
-                      DropdownMenuItem(value: c, child: Text(c.label)),
-                  ],
-                  onChanged: (val) {
-                    if (val != null) {
-                      setState(() => _landmarkCategory = val);
-                      widget.controller.clearDraftMeasuringLandmarks();
-                      widget.controller
-                          .applyCachedLandmarksToMeasuringDraft(val);
-                    }
-                  },
-                ),
-                if (_landmarkCategory == MeasuringCategory.custom) ...[
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: _customLabelController,
+                if (enabledCategories.isNotEmpty)
+                  DropdownButtonFormField<MeasuringCategory>(
+                    key: ValueKey('matching_lm_${_landmarkCategory.name}'),
+                    initialValue: _landmarkCategory,
                     decoration: const InputDecoration(
-                      labelText: 'Custom landmark name',
+                      labelText: 'Landmark Category',
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
+                    items: [
+                      for (final c in enabledCategories)
+                        DropdownMenuItem(
+                          value: c,
+                          child: Text(() {
+                            final mult = widget.controller
+                                .nextQuestionCostMultiplier(
+                              TrackedQuestion.landmarkMatchingCostKey(c),
+                            );
+                            return mult > 1 ? '${c.label} (${mult}x)' : c.label;
+                          }()),
+                        ),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) {
+                        setState(() => _landmarkCategory = val);
+                      }
+                    },
+                  )
+                else
+                  Text(
+                    'No landmark matching categories are enabled for this game.',
+                    style: Theme.of(context).textTheme.bodySmall,
                   ),
-                ],
                 const SizedBox(height: 12),
                 _PointSelectorRow(
                   label: 'Seeker Position',
@@ -1624,83 +2274,13 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                     Navigator.of(context).pop();
                   },
                 ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Candidate Landmarks (${landmarks.length})',
-                        style: Theme.of(context).textTheme.labelLarge,
-                      ),
-                    ),
-                    if (landmarks.isNotEmpty)
-                      TextButton(
-                        onPressed:
-                            widget.controller.clearDraftMeasuringLandmarks,
-                        child: const Text('Clear'),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    if (preloaded.isNotEmpty)
-                      FilledButton.tonalIcon(
-                        onPressed: () => widget.controller
-                            .applyCachedLandmarksToMeasuringDraft(
-                          _landmarkCategory,
-                        ),
-                        icon: const Icon(Icons.offline_pin, size: 18),
-                        label: Text('Use Preloaded (${preloaded.length})'),
-                      ),
-                    if (_landmarkCategory == MeasuringCategory.railStation &&
-                        loadedStations.isNotEmpty)
-                      OutlinedButton.icon(
-                        onPressed: widget
-                            .controller.useLoadedStationsAsMeasuringLandmarks,
-                        icon: const Icon(Icons.train, size: 18),
-                        label: Text(
-                          'Use Loaded Stations (${loadedStations.length})',
-                        ),
-                      ),
-                    OutlinedButton.icon(
-                      onPressed: () {
-                        widget.controller
-                            .setActiveTool(MapPlacementTool.measuringLandmark);
-                        Navigator.of(context).pop();
-                      },
-                      icon: const Icon(Icons.add_location_alt, size: 18),
-                      label: const Text('Tap Map to Add'),
-                    ),
-                  ],
-                ),
-                if (landmarks.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 140),
-                    child: SingleChildScrollView(
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          for (var i = 0; i < landmarks.length; i++)
-                            InputChip(
-                              label: Text(
-                                '${i < landmarkNames.length ? landmarkNames[i] : 'Pin ${i + 1}'}'
-                                '${seeker == null ? '' : ' (${GeoMath.formatMeters(GeoMath.haversineMeters(seeker, landmarks[i]))})'}',
-                              ),
-                              onDeleted: () => widget.controller
-                                  .removeDraftMeasuringLandmark(i),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-                if (seeker != null && landmarks.isNotEmpty) ...[
-                  const SizedBox(height: 8),
+                const SizedBox(height: 12),
+                if (landmarks.isEmpty)
+                  Text(
+                    'No ${_landmarkCategory.label.toLowerCase()}s were loaded during Game Setup.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  )
+                else if (seeker != null)
                   Builder(
                     builder: (context) {
                       var nearestIdx = 0;
@@ -1713,9 +2293,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                           nearestIdx = i;
                         }
                       }
-                      final nearestName = nearestIdx < landmarkNames.length
-                          ? landmarkNames[nearestIdx]
-                          : 'Pin ${nearestIdx + 1}';
+                      final nearestName = landmarkNames[nearestIdx];
                       final visibleHider =
                           widget.controller.shouldShowHiderGroupPinOnMap
                               ? widget.controller.effectiveHiderGroupLocation
@@ -1742,7 +2320,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                             ),
                             if (eval != null)
                               Text(
-                                'Hider nearest: ${eval.hiderNearestIndex < landmarkNames.length ? landmarkNames[eval.hiderNearestIndex] : 'Pin ${eval.hiderNearestIndex + 1}'} → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
+                                'Hider nearest: ${landmarkNames[eval.hiderNearestIndex]} → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
                                 style: Theme.of(context).textTheme.bodySmall,
                               ),
                           ],
@@ -1750,7 +2328,6 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                       );
                     },
                   ),
-                ],
                 const SizedBox(height: 12),
                 TextField(
                   controller: _notesController,
@@ -1779,7 +2356,6 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                         seekerPosition: seeker!,
                         landmarks: landmarks,
                         category: _landmarkCategory,
-                        customLabel: _customLabelController.text,
                         notes: _notesController.text,
                       );
                       if (!context.mounted) return;
@@ -1838,7 +2414,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
             left: 16,
             right: 16,
             top: 16,
-            bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+            bottom: _sheetBottomPadding(context),
           ),
           child: SingleChildScrollView(
             child: Column(
@@ -1973,6 +2549,261 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                 else
                   Text(
                     'Enable a Lobby to send & auto-evaluate District Matching questions.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _TentaclesSheet extends StatefulWidget {
+  const _TentaclesSheet({required this.controller});
+
+  final GameController controller;
+
+  @override
+  State<_TentaclesSheet> createState() => _TentaclesSheetState();
+}
+
+class _TentaclesSheetState extends State<_TentaclesSheet> {
+  TentacleCategory _category = TentacleCategory.museums;
+  final TextEditingController _notesController = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    final enabled = widget.controller.activeGame.enabledTentacleCategories;
+    if (enabled.isNotEmpty && !enabled.contains(_category)) {
+      _category = enabled.first;
+    }
+  }
+
+  @override
+  void dispose() {
+    _notesController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final game = widget.controller.activeGame;
+        final enabledCategories = game.enabledTentacleCategories;
+        if (enabledCategories.isNotEmpty &&
+            !enabledCategories.contains(_category)) {
+          _category = enabledCategories.first;
+        }
+        final seeker = widget.controller.draftMeasuringSeeker ??
+            widget.controller.effectiveSeekerGroupLocation ??
+            widget.controller.currentLocation;
+        final visibleHider = widget.controller.shouldShowHiderGroupPinOnMap
+            ? widget.controller.effectiveHiderGroupLocation
+            : null;
+        final allPreloaded =
+            game.landmarksForCategory(_category.landmarkCategory);
+        final inRange = seeker == null
+            ? const <LandmarkPin>[]
+            : widget.controller.tentacleCandidatesInRange(
+                seekerPosition: seeker,
+                category: _category,
+              );
+        final eval = (seeker != null && visibleHider != null)
+            ? AutoAnswerEngine.evaluateTentacles(
+                seekerPosition: seeker,
+                hiderPosition: visibleHider,
+                radiusMeters: _category.radiusMeters,
+                candidateLocations: inRange.map((p) => p.location).toList(),
+                candidateNames: inRange.map((p) => p.name).toList(),
+              )
+            : null;
+        final canSubmit = enabledCategories.isNotEmpty &&
+            seeker != null &&
+            inRange.isNotEmpty;
+
+        final mult = widget.controller.nextQuestionCostMultiplier(
+          TrackedQuestion.tentacleCostKey(_category),
+        );
+        final costText = widget.controller.formatQuestionCost(
+          QuestionType.tentacles,
+          mult,
+        );
+
+        return Padding(
+          padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            top: 16,
+            bottom: _sheetBottomPadding(context),
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _SheetHeader(
+                  icon: Icons.hub,
+                  title: 'Tentacles Question',
+                  subtitle:
+                      'Of all ${_category.label.toLowerCase()} within ${GeoMath.formatMeters(_category.radiusMeters)}, which are you closest to? ($costText)',
+                ),
+                const SizedBox(height: 12),
+                if (enabledCategories.isNotEmpty)
+                  DropdownButtonFormField<TentacleCategory>(
+                    key: ValueKey('tentacles_cat_${_category.name}'),
+                    initialValue: _category,
+                    decoration: const InputDecoration(
+                      labelText: 'Tentacle Category',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    items: [
+                      for (final c in enabledCategories)
+                        DropdownMenuItem(
+                          value: c,
+                          child: Text(() {
+                            final m = widget.controller
+                                .nextQuestionCostMultiplier(
+                              TrackedQuestion.tentacleCostKey(c),
+                            );
+                            final base =
+                                '${c.label} (${GeoMath.formatMeters(c.radiusMeters)})';
+                            return m > 1 ? '$base (${m}x)' : base;
+                          }()),
+                        ),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) {
+                        setState(() => _category = val);
+                      }
+                    },
+                  )
+                else
+                  Text(
+                    'No tentacle categories are enabled for this game.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                const SizedBox(height: 12),
+                _PointSelectorRow(
+                  label: 'Seeker Position',
+                  point: seeker,
+                  isDraftSet: seeker != null,
+                  isLocating: widget.controller.isLocating,
+                  onUseGps: () async {
+                    final gps = await widget.controller.fetchCurrentLocation();
+                    if (gps != null) {
+                      widget.controller.setDraftMeasuringSeeker(gps);
+                    }
+                  },
+                  onPickOnMap: () {
+                    widget.controller
+                        .setActiveTool(MapPlacementTool.measuringSeeker);
+                    Navigator.of(context).pop();
+                  },
+                ),
+                const SizedBox(height: 12),
+                if (allPreloaded.isEmpty)
+                  Text(
+                    'No ${_category.label.toLowerCase()} were loaded during Game Setup.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  )
+                else if (seeker == null)
+                  Text(
+                    'Set Seeker Position to check ${_category.label.toLowerCase()} within ${GeoMath.formatMeters(_category.radiusMeters)}.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  )
+                else if (inRange.isEmpty)
+                  Text(
+                    'No ${_category.label.toLowerCase()} within ${GeoMath.formatMeters(_category.radiusMeters)} of Seeker position (${allPreloaded.length} loaded in region).',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  )
+                else
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.teal.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${inRange.length} ${_category.label.toLowerCase()} within ${GeoMath.formatMeters(_category.radiusMeters)}',
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          inRange.take(5).map((p) => p.name).join(', ') +
+                              (inRange.length > 5
+                                  ? ' +${inRange.length - 5} more'
+                                  : ''),
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        if (eval != null) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            eval.isInRange
+                                ? 'Hider: ${eval.matchedName} (${GeoMath.formatMeters(eval.hiderToMatchedMeters ?? 0)})'
+                                : 'Hider: Not in range (${GeoMath.formatMeters(eval.seekerToHiderMeters)} away)',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _notesController,
+                  decoration: const InputDecoration(
+                    labelText: 'Optional note',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                if (widget.controller.isQuestionWaitActive) ...[
+                  _QuestionWaitLockBanner(
+                    remainingSeconds:
+                        widget.controller.questionWaitRemainingSeconds,
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                if (widget.controller.lobby.enabled)
+                  _SendLobbyQuestionButton(
+                    hasHiderGps:
+                        widget.controller.effectiveHiderGroupLocation != null,
+                    canRun:
+                        canSubmit && !widget.controller.isQuestionWaitActive,
+                    onSendQuestion: () async {
+                      final res = await widget.controller.autoAnswerTentacles(
+                        seekerPosition: seeker!,
+                        category: _category,
+                        inRangeCandidates: inRange,
+                        notes: _notesController.text,
+                      );
+                      if (!context.mounted) return;
+                      final msg = res != null
+                          ? (widget.controller.debugDisableQuestionWait
+                              ? 'Tentacles: ${res.isInRange ? res.matchedName : 'Not in range'}'
+                              : 'Tentacles question sent.')
+                          : 'Tentacles question sent (waiting for Hider GPS).';
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(msg)),
+                      );
+                      Navigator.of(context).pop();
+                    },
+                  )
+                else
+                  Text(
+                    'Enable a Lobby to send & auto-evaluate Tentacles questions.',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
               ],

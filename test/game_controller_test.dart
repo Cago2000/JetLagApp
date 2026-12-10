@@ -380,4 +380,92 @@ void main() {
 
     controller.dispose();
   });
+
+  test(
+      'GameSize presets adjust available Thermometer questions and Custom toggles persist & export',
+      () async {
+    final controller = GameController(locationService: _FakeLocationService());
+    await controller.initialize();
+
+    // Small: only 800 m & 5 km Thermometer (no 16 km, no 80 km) and no Tentacles
+    await controller.setGameSize(GameSize.small);
+    expect(controller.activeGame.enabledThermometerPresetsMeters, [800, 5000]);
+    expect(controller.activeGame.enabledTentacleCategories, isEmpty);
+    expect(
+      controller.activeGame.hasAnyEnabledQuestion(QuestionType.tentacles),
+      isFalse,
+    );
+
+    // Medium: adds 16 km Thermometer and 4 Medium (1.6 km) Tentacles
+    await controller.setGameSize(GameSize.medium);
+    expect(
+      controller.activeGame.enabledThermometerPresetsMeters,
+      [800, 5000, 16000],
+    );
+    expect(controller.activeGame.enabledTentacleCategories, [
+      TentacleCategory.museums,
+      TentacleCategory.libraries,
+      TentacleCategory.movieTheaters,
+      TentacleCategory.hospitals,
+    ]);
+
+    // Large: adds 80 km Thermometer and 3 Large (24 km) Tentacles
+    await controller.setGameSize(GameSize.large);
+    expect(
+      controller.activeGame.enabledThermometerPresetsMeters,
+      [800, 5000, 16000, 80000],
+    );
+    expect(
+      controller.activeGame.enabledTentacleCategories,
+      TentacleCategory.values,
+    );
+
+    // Custom: all questions enabled by default & individually toggleable
+    await controller.setGameSize(GameSize.custom);
+    expect(
+      controller.activeGame.enabledQuestionCount,
+      QuestionCatalog.items.length,
+    );
+
+    await controller.setCustomQuestionEnabled('thermometer:80000', false);
+    await controller.setCustomQuestionTypeEnabled(QuestionType.measuring, false);
+    expect(
+      controller.activeGame.enabledThermometerPresetsMeters,
+      [800, 5000, 16000],
+    );
+    expect(
+      controller.activeGame.hasAnyEnabledQuestion(QuestionType.measuring),
+      isFalse,
+    );
+
+    // Persists across reload
+    final reloaded = GameController(locationService: _FakeLocationService());
+    await reloaded.initialize();
+    expect(reloaded.activeGame.size, GameSize.custom);
+    expect(
+      reloaded.activeGame.enabledThermometerPresetsMeters,
+      [800, 5000, 16000],
+    );
+    expect(
+      reloaded.activeGame.hasAnyEnabledQuestion(QuestionType.measuring),
+      isFalse,
+    );
+
+    // Preserved through Setup Template export/import
+    final exportedJson =
+        reloaded.exportGameJson(settingsAndStationsOnly: true);
+    final importRes = await reloaded.importGamesFromJson(exportedJson);
+    expect(importRes.isSuccess, isTrue);
+    expect(
+      reloaded.activeGame.hasAnyEnabledQuestion(QuestionType.measuring),
+      isFalse,
+    );
+    expect(
+      reloaded.activeGame.isQuestionKeyEnabled('thermometer:80000'),
+      isFalse,
+    );
+
+    controller.dispose();
+    reloaded.dispose();
+  });
 }

@@ -524,5 +524,64 @@ BadLat, 95.0, 8.5
       controller.dispose();
       reloaded.dispose();
     });
+
+    test(
+        'station outside remaining area stays valid if its hiding zone radius overlaps valid region',
+        () async {
+      const center = GeoPoint(47.3769, 8.5417);
+      // 1200 m north of center -> 300 m inside a 1500 m Radar Miss (so 500 m hiding zone reaches 200 m into valid area)
+      final edgeOverlapStation = GeoMath.destinationPoint(center, 1200, 0);
+      // 800 m north of center -> 700 m inside a 1500 m Radar Miss (outside 500 m Medium zone, inside 1000 m Large zone)
+      final mediumEliminatedLargeValid =
+          GeoMath.destinationPoint(center, 800, 0);
+      // Center itself -> 1500 m from valid edge (eliminated in both Medium and Large)
+      const deepEliminated = center;
+
+      final controller = GameController(locationService: _FakeLocationService());
+      await controller.initialize();
+      await controller.setGameSize(GameSize.medium); // 500 m hiding zone
+      await controller.setPresetCircleGameArea(center, 6000);
+      await controller.setStationSourceMode(StationSourceMode.custom);
+      await controller.importCustomStationsFromText(
+        'Edge Overlap, ${edgeOverlapStation.latitude}, ${edgeOverlapStation.longitude}\n'
+        'Medium Out Large In, ${mediumEliminatedLargeValid.latitude}, ${mediumEliminatedLargeValid.longitude}\n'
+        'Deep Out, ${deepEliminated.latitude}, ${deepEliminated.longitude}',
+      );
+      controller.setDebugDisableQuestionWait(true);
+
+      // Eliminate a 1500 m circle around center -> all 3 station centers are eliminated
+      await controller.addRadarQuestion(
+        center: center,
+        radiusMeters: 1500,
+        isHit: false,
+      );
+
+      final sEdge = controller.activeStations
+          .firstWhere((s) => s.name == 'Edge Overlap');
+      final sMid = controller.activeStations
+          .firstWhere((s) => s.name == 'Medium Out Large In');
+      final sDeep =
+          controller.activeStations.firstWhere((s) => s.name == 'Deep Out');
+
+      // All 3 station points themselves are outside the remaining valid area
+      expect(controller.isStationPointInValidRegion(sEdge), isFalse);
+      expect(controller.isStationPointInValidRegion(sMid), isFalse);
+      expect(controller.isStationPointInValidRegion(sDeep), isFalse);
+
+      // In Medium (500 m zone): Edge Overlap is still possible; the other 2 are eliminated
+      expect(controller.isStationInValidRegion(sEdge), isTrue);
+      expect(controller.isStationInValidRegion(sMid), isFalse);
+      expect(controller.isStationInValidRegion(sDeep), isFalse);
+      expect(controller.validActiveStationCount, 1);
+
+      // In Large (1000 m zone): Medium Out Large In now also overlaps valid region
+      await controller.setGameSize(GameSize.large);
+      expect(controller.isStationInValidRegion(sEdge), isTrue);
+      expect(controller.isStationInValidRegion(sMid), isTrue);
+      expect(controller.isStationInValidRegion(sDeep), isFalse);
+      expect(controller.validActiveStationCount, 2);
+
+      controller.dispose();
+    });
   });
 }

@@ -1,9 +1,12 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import 'models/game_models.dart';
+import 'services/local_notification_service.dart';
+import 'services/notification_action_bridge.dart';
 import 'state/game_controller.dart';
 import 'widgets/debug_menu_sheet.dart';
-import 'widgets/game_manager_sheet.dart';
 import 'widgets/hider_question_dialog.dart';
 import 'widgets/hiding_timer_screen.dart';
 import 'widgets/hiding_zone_select_screen.dart';
@@ -24,78 +27,273 @@ class JetLagApp extends StatefulWidget {
     super.key,
     this.controller,
     this.mapBuilder,
+    this.startOnMainMenu,
   });
 
   final GameController? controller;
   final MapCanvasBuilder? mapBuilder;
 
+  /// Whether the app opens on the Main Menu (showing a Resume card when a game
+  /// is already running). Defaults to `true` for normal app launches.
+  final bool? startOnMainMenu;
+
   @override
   State<JetLagApp> createState() => _JetLagAppState();
 }
 
-class _JetLagAppState extends State<JetLagApp> {
+class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   final GlobalKey<ScaffoldMessengerState> _scaffoldMessengerKey =
       GlobalKey<ScaffoldMessengerState>();
   final Set<String> _promptedPendingQuestionIds = <String>{};
-  bool _showingHiderPopup = false;
+  bool _showingAlertPopup = false;
 
   late final GameController _controller;
   late final bool _ownsController;
   int _tabIndex = 0;
-  bool _showingHome = false;
+  late bool _showingHome;
   int _lastRoundNumber = 1;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _ownsController = widget.controller == null;
+    _showingHome = widget.startOnMainMenu ?? (widget.controller == null);
     _controller = widget.controller ?? GameController();
-    _controller.addListener(_maybeShowIncomingHiderPopup);
+    _controller.addListener(_maybeShowAlertPopup);
+    _controller.setOnNotificationResponse(_handleNotificationResponse);
+    registerMainNotificationActionHandler(
+      (payload, actionId) => _controller.handleNotificationAction(
+        payload: payload,
+        actionId: actionId,
+      ),
+    );
     _controller.initialize();
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _controller.onAppResumed();
+    }
+  }
+
+  @override
   void dispose() {
-    _controller.removeListener(_maybeShowIncomingHiderPopup);
+    WidgetsBinding.instance.removeObserver(this);
+    _controller.removeListener(_maybeShowAlertPopup);
+    _controller.setOnNotificationResponse(null);
+    unregisterMainNotificationActionHandler();
     if (_ownsController) {
       _controller.dispose();
     }
     super.dispose();
   }
 
-  void _maybeShowIncomingHiderPopup() {
+  Future<void> _handleNotificationResponse(
+    String? payload,
+    String? actionId,
+  ) async {
     if (!mounted ||
         !_controller.isInitialized ||
-        _controller.activeGame.phase != GamePhase.playing) {
+        _controller.activeGame.phase != GamePhase.playing ||
+        payload == null ||
+        payload.isEmpty) {
+      return;
+    }
+    if (actionId == LocalNotificationService.waitQuestionActionId &&
+        payload.startsWith('pending:')) {
+      await _controller.handleNotificationAction(
+        payload: payload,
+        actionId: actionId,
+      );
+      return;
+    }
+    if (actionId == LocalNotificationService.answerQuestionActionId &&
+        payload.startsWith('pending:')) {
+      final answered = await _controller.handleNotificationAction(
+        payload: payload,
+        actionId: actionId,
+      );
+      if (!mounted) return;
+      _scaffoldMessengerKey.currentState?.showSnackBar(
+        SnackBar(
+          content: Text(
+            answered
+                ? 'Answer sent'
+                : 'Hider GPS is unavailable — enable GPS to send the answer.',
+          ),
+        ),
+      );
+      return;
+    }
+    if (payload.startsWith('pending:')) {
+      final qId = payload.substring('pending:'.length);
+      final pending = _controller.activeGame.questions
+          .where((q) => q.id == qId && q.isWaitingForAnswer)
+          .firstOrNull;
+      if (pending != null &&
+          _controller.activeGame.role == PlayerRole.hider &&
+          !_showingAlertPopup) {
+        if (_showingHome) {
+          setState(() => _showingHome = false);
+        }
+        _showingAlertPopup = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          final navCtx = _navigatorKey.currentContext;
+          if (navCtx == null || !mounted) {
+            _showingAlertPopup = false;
+            return;
+          }
+          try {
+            await showHiderQuestionPopup(navCtx, _controller, pending);
+          } finally {
+            _showingAlertPopup = false;
+            _maybeShowAlertPopup();
+          }
+        });
+        return;
+      }
+      setState(() {
+        _showingHome = false;
+        _tabIndex = 1;
+      });
+      return;
+    }
+    if (payload.startsWith('answered:')) {
+      final qId = payload.substring('answered:'.length);
+      final answered = _controller.activeGame.questions
+          .where((q) => q.id == qId && q.isAnswerRevealed)
+          .firstOrNull;
+      if (answered != null && !_showingAlertPopup) {
+        if (_showingHome) {
+          setState(() => _showingHome = false);
+        }
+        final isHider = _controller.activeGame.role == PlayerRole.hider;
+        _controller.dismissSeekerAnswerAlert(answered.id);
+        _controller.dismissHiderAnswerAlert(answered.id);
+        _showingAlertPopup = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          final navCtx = _navigatorKey.currentContext;
+          if (navCtx == null || !mounted) {
+            _showingAlertPopup = false;
+            return;
+          }
+          try {
+            await showAnsweredQuestionPopup(
+              navCtx,
+              _controller,
+              answered,
+              isHider: isHider,
+            );
+          } finally {
+            _showingAlertPopup = false;
+            _maybeShowAlertPopup();
+          }
+        });
+        return;
+      }
+      setState(() {
+        _showingHome = false;
+        _tabIndex = 1;
+      });
+      return;
+    }
+    if (payload.startsWith('curse:')) {
+      final curseId = payload.substring('curse:'.length);
+      final curse = _controller.activeGame.cards
+          .where((c) => c.id == curseId && c.type == DeckCardType.curse)
+          .firstOrNull;
+      if (curse != null && !_showingAlertPopup) {
+        if (_showingHome) {
+          setState(() => _showingHome = false);
+        }
+        _controller.dismissSeekerCurseAlert(curse.id);
+        _showingAlertPopup = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          final navCtx = _navigatorKey.currentContext;
+          if (navCtx == null || !mounted) {
+            _showingAlertPopup = false;
+            return;
+          }
+          try {
+            await showCurseReceivedPopup(navCtx, curse);
+          } finally {
+            _showingAlertPopup = false;
+            _maybeShowAlertPopup();
+          }
+        });
+        return;
+      }
+      setState(() {
+        _showingHome = false;
+        _tabIndex = 2;
+      });
+    }
+  }
+
+  void _maybeShowAlertPopup() {
+    if (!mounted ||
+        !_controller.isInitialized ||
+        _showingHome ||
+        _controller.activeGame.phase != GamePhase.playing ||
+        _showingAlertPopup) {
       return;
     }
     if (_controller.activeGame.role == PlayerRole.seeker) {
       final arrived = _controller.pendingSeekerAnswerAlerts.firstOrNull;
       if (arrived != null) {
         _controller.dismissSeekerAnswerAlert(arrived.id);
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
-          _scaffoldMessengerKey.currentState?.showSnackBar(
-            SnackBar(
-              content: Text(
-                'Answer arrived: ${arrived.title} — ${arrived.answerLabel}',
-              ),
-            ),
-          );
-          _maybeShowIncomingHiderPopup();
+        _showingAlertPopup = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          final navCtx = _navigatorKey.currentContext;
+          if (navCtx == null || !mounted) {
+            _showingAlertPopup = false;
+            return;
+          }
+          try {
+            await showAnsweredQuestionPopup(
+              navCtx,
+              _controller,
+              arrived,
+              isHider: false,
+            );
+          } finally {
+            _showingAlertPopup = false;
+            _maybeShowAlertPopup();
+          }
+        });
+        return;
+      }
+      final receivedCurse = _controller.pendingSeekerCurseAlerts.firstOrNull;
+      if (receivedCurse != null) {
+        _controller.dismissSeekerCurseAlert(receivedCurse.id);
+        _showingAlertPopup = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          final navCtx = _navigatorKey.currentContext;
+          if (navCtx == null || !mounted) {
+            _showingAlertPopup = false;
+            return;
+          }
+          try {
+            await showCurseReceivedPopup(navCtx, receivedCurse);
+          } finally {
+            _showingAlertPopup = false;
+            _maybeShowAlertPopup();
+          }
         });
       }
       return;
     }
-    if (_controller.activeGame.role != PlayerRole.hider ||
-        _showingHiderPopup) {
+    if (_controller.activeGame.role != PlayerRole.hider) {
       return;
     }
     final pending = _controller.activeGame.questions
         .where((q) =>
             q.isWaitingForAnswer &&
-            !_promptedPendingQuestionIds.contains(q.id))
+            !_promptedPendingQuestionIds.contains(q.id) &&
+            !_controller.isQuestionWaitAcknowledged(q.id))
         .firstOrNull;
     if (pending != null) {
       _promptedPendingQuestionIds.add(pending.id);
@@ -103,18 +301,43 @@ class _JetLagAppState extends State<JetLagApp> {
       if (_tabIndex == 1) {
         return;
       }
-      _showingHiderPopup = true;
+      _showingAlertPopup = true;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         final navCtx = _navigatorKey.currentContext;
         if (navCtx == null || !mounted || _tabIndex == 1) {
-          _showingHiderPopup = false;
+          _showingAlertPopup = false;
           return;
         }
         try {
           await showHiderQuestionPopup(navCtx, _controller, pending);
         } finally {
-          _showingHiderPopup = false;
-          _maybeShowIncomingHiderPopup();
+          _showingAlertPopup = false;
+          _maybeShowAlertPopup();
+        }
+      });
+      return;
+    }
+
+    final hiderAnswered = _controller.pendingHiderAnswerAlerts.firstOrNull;
+    if (hiderAnswered != null) {
+      _controller.dismissHiderAnswerAlert(hiderAnswered.id);
+      _showingAlertPopup = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        final navCtx = _navigatorKey.currentContext;
+        if (navCtx == null || !mounted) {
+          _showingAlertPopup = false;
+          return;
+        }
+        try {
+          await showAnsweredQuestionPopup(
+            navCtx,
+            _controller,
+            hiderAnswered,
+            isHider: true,
+          );
+        } finally {
+          _showingAlertPopup = false;
+          _maybeShowAlertPopup();
         }
       });
       return;
@@ -122,11 +345,11 @@ class _JetLagAppState extends State<JetLagApp> {
 
     final clearedCurse = _controller.pendingClearedCurseAlerts.firstOrNull;
     if (clearedCurse != null) {
-      _showingHiderPopup = true;
+      _showingAlertPopup = true;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         final navCtx = _navigatorKey.currentContext;
         if (navCtx == null || !mounted) {
-          _showingHiderPopup = false;
+          _showingAlertPopup = false;
           return;
         }
         try {
@@ -149,8 +372,8 @@ class _JetLagAppState extends State<JetLagApp> {
           );
           _controller.dismissClearedCurseAlert(clearedCurse.id);
         } finally {
-          _showingHiderPopup = false;
-          _maybeShowIncomingHiderPopup();
+          _showingAlertPopup = false;
+          _maybeShowAlertPopup();
         }
       });
     }
@@ -209,9 +432,7 @@ class _JetLagAppState extends State<JetLagApp> {
         listenable: _controller,
         builder: (context, _) {
           if (!_controller.isInitialized) {
-            return const Scaffold(
-              body: Center(child: CircularProgressIndicator()),
-            );
+            return const _AppLoadingScreen();
           }
 
           final game = _controller.activeGame;
@@ -225,7 +446,12 @@ class _JetLagAppState extends State<JetLagApp> {
               mapBuilder: widget.mapBuilder,
               initialStep: StartFlowStep.lobbyRoleChoice,
               onResumeActiveGame: game.phase != GamePhase.setup
-                  ? () => setState(() => _showingHome = false)
+                  ? () {
+                      setState(() => _showingHome = false);
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) _maybeShowAlertPopup();
+                      });
+                    }
                   : null,
               onExitHome: () {
                 if (_showingHome) {
@@ -293,7 +519,6 @@ class _JetLagAppState extends State<JetLagApp> {
                     icon: Badge(
                       isLabelVisible: _controller.debugRevealHiderToSeeker ||
                           _controller.debugDisableQuestionWait ||
-                          _controller.debugSkipHidingTimer ||
                           _controller.useMockGps,
                       backgroundColor: Colors.amber.shade800,
                       child: const Icon(Icons.bug_report),
@@ -310,12 +535,6 @@ class _JetLagAppState extends State<JetLagApp> {
                         : Colors.amber.shade700,
                     child: const Icon(Icons.groups),
                   ),
-                ),
-                IconButton(
-                  tooltip: 'Saved Games',
-                  onPressed: () =>
-                      showGameManagerSheet(context, _controller),
-                  icon: const Icon(Icons.folder_open),
                 ),
               ],
             ),
@@ -383,6 +602,115 @@ class _JetLagAppState extends State<JetLagApp> {
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+/// Animated loading screen shown while saved game state initializes.
+class _AppLoadingScreen extends StatefulWidget {
+  const _AppLoadingScreen();
+
+  @override
+  State<_AppLoadingScreen> createState() => _AppLoadingScreenState();
+}
+
+class _AppLoadingScreenState extends State<_AppLoadingScreen>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _anim;
+
+  @override
+  void initState() {
+    super.initState();
+    _anim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    const accent = Color(0xFF0F766E);
+    return Scaffold(
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AnimatedBuilder(
+                animation: _anim,
+                builder: (context, _) {
+                  final t = _anim.value;
+                  final pulseScale = 0.85 + 0.55 * t;
+                  final pulseOpacity = (1.0 - t).clamp(0.0, 1.0) * 0.35;
+                  final glideX = math.sin(t * 2 * math.pi) * 14.0;
+                  final bobY = -math.sin(t * 4 * math.pi).abs() * 3.0;
+                  return SizedBox(
+                    width: 112,
+                    height: 112,
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        Transform.scale(
+                          scale: pulseScale,
+                          child: Container(
+                            width: 84,
+                            height: 84,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: accent.withValues(alpha: pulseOpacity),
+                                width: 3,
+                              ),
+                            ),
+                          ),
+                        ),
+                        Container(
+                          width: 72,
+                          height: 72,
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.14),
+                            shape: BoxShape.circle,
+                          ),
+                          child: Transform.translate(
+                            offset: Offset(glideX, bobY),
+                            child: const Icon(
+                              Icons.train,
+                              size: 36,
+                              color: accent,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Jet Lag: Hide & Seek',
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Loading game...',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

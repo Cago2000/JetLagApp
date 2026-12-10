@@ -55,8 +55,7 @@ class QuestionHistoryTab extends StatelessWidget {
                           ],
                         ),
                       ),
-                      if (!isHider &&
-                          (questions.isNotEmpty || controller.canRedoQuestion)) ...[
+                      if (!isHider) ...[
                         IconButton(
                           tooltip: 'Undo last question',
                           onPressed: questions.isNotEmpty
@@ -226,7 +225,7 @@ class QuestionHistoryTab extends StatelessWidget {
       builder: (ctx) => AlertDialog(
         title: const Text('Clear all questions?'),
         content: const Text(
-          'This removes every Radar, Thermometer, and Measuring filter from the current game.',
+          'This will clear all pending and answered questions.',
         ),
         actions: [
           TextButton(
@@ -301,6 +300,10 @@ class _QuestionCard extends StatelessWidget {
                 MatchingQuestion m => (
                     Icons.compare_arrows,
                     m.isSame ? Colors.teal : Colors.deepPurple,
+                  ),
+                TentacleQuestion t => (
+                    Icons.hub,
+                    t.isInRange ? Colors.teal : Colors.redAccent,
                   ),
               };
 

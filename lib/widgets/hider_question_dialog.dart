@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../models/game_models.dart';
+import '../models/lobby_models.dart';
 import '../models/question_models.dart';
 import '../state/game_controller.dart';
 
@@ -10,15 +12,31 @@ Future<void> showHiderQuestionPopup(
   GameController controller,
   TrackedQuestion question,
 ) {
+  var closed = false;
   return showDialog<void>(
     context: context,
-    builder: (ctx) => ListenableBuilder(
-      listenable: controller,
-      builder: (ctx, _) {
-        final current = controller.activeGame.questions
-                .where((q) => q.id == question.id)
-                .firstOrNull ??
-            question;
+    builder: (ctx) {
+      void closeOnce() {
+        if (closed) return;
+        closed = true;
+        if (ctx.mounted && Navigator.of(ctx).canPop()) {
+          Navigator.of(ctx).pop();
+        }
+      }
+
+      return ListenableBuilder(
+        listenable: controller,
+        builder: (ctx, _) {
+          final match = controller.activeGame.questions
+              .where((q) => q.id == question.id)
+              .firstOrNull;
+          final shouldDismiss = match == null ||
+              !match.isWaitingForAnswer ||
+              controller.isQuestionWaitAcknowledged(question.id);
+          if (shouldDismiss && !closed) {
+            WidgetsBinding.instance.addPostFrameCallback((_) => closeOnce());
+          }
+          final current = match ?? question;
         final secs = current.answerWaitRemainingSeconds;
         final mins = (secs ~/ 60).toString().padLeft(2, '0');
         final rem = (secs % 60).toString().padLeft(2, '0');
@@ -30,6 +48,17 @@ Future<void> showHiderQuestionPopup(
           current.type,
           costMultiplier,
         );
+        final hiderPos = controller.effectiveHiderGroupLocation;
+        final hiderStationLengthDetail = (hiderPos != null &&
+                current is MatchingQuestion &&
+                current.isStationNameLength)
+            ? AutoAnswerEngine.evaluateMatchingStationNameLength(
+                seekerPosition: current.seekerPosition,
+                hiderPosition: hiderPos,
+                stationLocations: current.landmarks,
+                stationNames: current.landmarkNames,
+              )
+            : null;
 
         return AlertDialog(
           title: const Row(
@@ -70,6 +99,15 @@ Future<void> showHiderQuestionPopup(
                 ),
                 const SizedBox(height: 8),
               ],
+              if (hiderStationLengthDetail != null) ...[
+                Text(
+                  'Your nearest station: ${hiderStationLengthDetail.hiderStationName} (${hiderStationLengthDetail.hiderLength} ${hiderStationLengthDetail.hiderLength == 1 ? 'letter' : 'letters'})',
+                  style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+                const SizedBox(height: 8),
+              ],
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
@@ -102,15 +140,15 @@ Future<void> showHiderQuestionPopup(
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: Text(current.isHeldForMissingGps ? 'Later' : 'Wait 5:00'),
+              onPressed: closeOnce,
+              child: Text(current.isHeldForMissingGps ? 'Later' : 'Wait'),
             ),
             FilledButton.icon(
               onPressed: () async {
                 final ok = await controller.answerQuestionEarly(current.id);
                 if (!ctx.mounted) return;
                 if (ok) {
-                  Navigator.of(ctx).pop();
+                  closeOnce();
                 } else {
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
@@ -131,7 +169,157 @@ Future<void> showHiderQuestionPopup(
             ),
           ],
         );
-      },
+        },
+      );
+    },
+  );
+}
+
+/// Shows an in-app popup when a question has been answered (for Seekers when
+/// an answer arrives, or for Hiders when a pending question auto-answers).
+Future<void> showAnsweredQuestionPopup(
+  BuildContext context,
+  GameController controller,
+  TrackedQuestion question, {
+  required bool isHider,
+}) {
+  final costMultiplier = controller.questionCostMultiplierById(question.id);
+  final costLabel = controller.formatQuestionCost(
+    question.type,
+    costMultiplier,
+  );
+  return showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Row(
+        children: [
+          Icon(
+            isHider ? Icons.check_circle : Icons.mark_chat_read,
+            color: const Color(0xFF0F766E),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              isHider ? 'Question Answered' : 'Answer Arrived',
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+            ),
+          ),
+        ],
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            question.title,
+            style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            costLabel,
+            style: Theme.of(ctx).textTheme.labelMedium?.copyWith(
+                  color: const Color(0xFF0F766E),
+                  fontWeight: FontWeight.w700,
+                ),
+          ),
+          const SizedBox(height: 6),
+          if (question.notes.trim().isNotEmpty) ...[
+            Text(
+              question.notes.trim(),
+              style: Theme.of(ctx).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+          ],
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0F766E).withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              'Answer: ${question.answerLabel}',
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF0F766E),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            isHider
+                ? 'This answer has been sent to the Seekers.'
+                : 'The map has been updated with this answer.',
+            style: Theme.of(ctx).textTheme.bodySmall,
+          ),
+        ],
+      ),
+      actions: [
+        FilledButton(
+          onPressed: () => Navigator.of(ctx).pop(),
+          child: const Text('OK'),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Shows an in-app popup to Seekers when the Hider plays a new curse.
+Future<void> showCurseReceivedPopup(
+  BuildContext context,
+  HiderCard curse,
+) {
+  return showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Row(
+        children: [
+          Icon(Icons.auto_fix_high, color: Colors.deepPurple),
+          SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Curse Played',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+            ),
+          ),
+        ],
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            curse.name,
+            style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+          ),
+          if (curse.description.trim().isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.deepPurple.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                curse.description.trim(),
+                style: Theme.of(ctx).textTheme.bodyMedium,
+              ),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        FilledButton(
+          onPressed: () => Navigator.of(ctx).pop(),
+          child: const Text('OK'),
+        ),
+      ],
     ),
   );
 }

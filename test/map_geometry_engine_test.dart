@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jetlag_app/geometry/map_geometry_engine.dart';
 import 'package:jetlag_app/models/geo_models.dart';
@@ -224,6 +226,340 @@ void main() {
       expect(MapGeometryEngine.isPointInValidRegion(center, diffRes), isFalse);
       expect(
         MapGeometryEngine.isPointInValidRegion(outsidePt, diffRes),
+        isTrue,
+      );
+    });
+
+    test(
+        'Matching Station Name Length keeps union of matching station Voronoi cells and excludes them when Different',
+        () {
+      // Three stations: two with length 8 ("Oerlikon", "Stettbac") and one with length 9 ("Zurich HB")
+      final north = GeoMath.destinationPoint(center, 2500, 0);
+      final south = GeoMath.destinationPoint(center, 2500, 3.14159265);
+      final east = GeoMath.destinationPoint(center, 2500, 1.5707963);
+      final seeker = GeoMath.destinationPoint(north, 200, 0); // nearest: north ("Oerlikon", len 8)
+
+      final sameQ = MatchingQuestion(
+        id: 'match_station_len_same',
+        createdAt: DateTime(2026),
+        isActive: true,
+        seekerPosition: seeker,
+        landmarks: [north, south, east],
+        landmarkNames: const ['Oerlikon', 'Zurich HB', 'Stettbac'],
+        category: MeasuringCategory.railStation,
+        isStationNameLength: true,
+        isSame: true,
+      );
+      expect(sameQ.targetStationNameLength, 8);
+      expect(sameQ.costKey, 'matching:stationNameLength');
+
+      final sameRes = MapGeometryEngine.analyze(
+        gameAreaOuter: squareArea,
+        questions: [sameQ],
+      );
+      expect(MapGeometryEngine.isPointInValidRegion(north, sameRes), isTrue);
+      expect(MapGeometryEngine.isPointInValidRegion(east, sameRes), isTrue);
+      expect(MapGeometryEngine.isPointInValidRegion(south, sameRes), isFalse);
+
+      final diffQ = sameQ.copyWith(positiveOutcome: false);
+      final diffRes = MapGeometryEngine.analyze(
+        gameAreaOuter: squareArea,
+        questions: [diffQ],
+      );
+      expect(MapGeometryEngine.isPointInValidRegion(north, diffRes), isFalse);
+      expect(MapGeometryEngine.isPointInValidRegion(east, diffRes), isFalse);
+      expect(MapGeometryEngine.isPointInValidRegion(south, diffRes), isTrue);
+    });
+
+    test(
+        'Tentacles Hit keeps intersection of range circle and matched Voronoi cell; Not in range eliminates circle',
+        () {
+      // Two museums within 1.6 km of seeker (center): one north (~700 m), one south (~700 m)
+      final museumNorth = GeoMath.destinationPoint(center, 700, 0);
+      final museumSouth = GeoMath.destinationPoint(center, 700, 3.14159265);
+      final farNorth = GeoMath.destinationPoint(center, 3000, 0);
+
+      final hitQ = TentacleQuestion(
+        id: 'tent_hit',
+        createdAt: DateTime(2026),
+        isActive: true,
+        seekerPosition: center,
+        radiusMeters: 1600,
+        category: TentacleCategory.museums,
+        candidateLocations: [museumNorth, museumSouth],
+        candidateNames: const ['Kunsthaus', 'Landesmuseum'],
+        matchedCandidateIndex: 0, // Kunsthaus (north)
+      );
+      expect(hitQ.answerLabel, 'Kunsthaus');
+      expect(hitQ.isInRange, isTrue);
+
+      final hitRes = MapGeometryEngine.analyze(
+        gameAreaOuter: squareArea,
+        questions: [hitQ],
+      );
+      expect(MapGeometryEngine.isPointInValidRegion(museumNorth, hitRes), isTrue);
+      expect(MapGeometryEngine.isPointInValidRegion(museumSouth, hitRes), isFalse);
+      expect(MapGeometryEngine.isPointInValidRegion(farNorth, hitRes), isFalse);
+
+      final missQ = hitQ.copyWith(clearMatchedCandidate: true);
+      expect(missQ.answerLabel, 'Not in range');
+      expect(missQ.isInRange, isFalse);
+
+      final missRes = MapGeometryEngine.analyze(
+        gameAreaOuter: squareArea,
+        questions: [missQ],
+      );
+      expect(MapGeometryEngine.isPointInValidRegion(center, missRes), isFalse);
+      expect(MapGeometryEngine.isPointInValidRegion(museumNorth, missRes), isFalse);
+      expect(MapGeometryEngine.isPointInValidRegion(farNorth, missRes), isTrue);
+    });
+
+    test(
+        'Measuring City Border clips exact border band for CLOSER and interior for FURTHER',
+        () {
+      // ~5 km radius circular city border around center
+      final cityBorder = GeoMath.circleRing(center, 5000, segments: 48);
+      // Seeker is 3 km from center -> 2 km from the city border
+      final seeker = GeoMath.destinationPoint(center, 3000, 0);
+      // Point near edge (4.5 km from center -> 500 m from border -> CLOSER)
+      final nearEdge = GeoMath.destinationPoint(center, 4500, math.pi / 2);
+      // Point at center (5 km from border -> FURTHER)
+      const deepCenter = center;
+
+      final closerQ = MeasuringQuestion(
+        id: 'border_closer',
+        createdAt: DateTime(2026),
+        isActive: true,
+        seekerPosition: seeker,
+        landmarks: const [],
+        borderPolygons: [cityBorder],
+        category: MeasuringCategory.border,
+        isCloser: true,
+      );
+      expect(closerQ.title, 'Measuring: City Border');
+      expect(closerQ.seekerNearestDistanceMeters, closeTo(2000, 80));
+
+      final closerRes = MapGeometryEngine.analyze(
+        gameAreaOuter: cityBorder,
+        questions: [closerQ],
+      );
+      expect(MapGeometryEngine.isPointInValidRegion(nearEdge, closerRes), isTrue);
+      expect(
+        MapGeometryEngine.isPointInValidRegion(deepCenter, closerRes),
+        isFalse,
+      );
+
+      final furtherQ = closerQ.copyWith(positiveOutcome: false);
+      final furtherRes = MapGeometryEngine.analyze(
+        gameAreaOuter: cityBorder,
+        questions: [furtherQ],
+      );
+      expect(
+        MapGeometryEngine.isPointInValidRegion(nearEdge, furtherRes),
+        isFalse,
+      );
+      expect(
+        MapGeometryEngine.isPointInValidRegion(deepCenter, furtherRes),
+        isTrue,
+      );
+    });
+
+    test(
+        'Measuring Coastline / Major Body of Water clips exact open-polyline corridor without false closing chord',
+        () {
+      // Open L-shaped river along the north and west edges (not a closed polygon):
+      // goes from NW (3.5 km N, 3.5 km W) -> NE (3.5 km N, 3.5 km E) -> SE (3.5 km S, 3.5 km E)
+      final nw = GeoMath.destinationPoint(
+        GeoMath.destinationPoint(center, 3500, 0),
+        3500,
+        3 * math.pi / 2,
+      );
+      final ne = GeoMath.destinationPoint(
+        GeoMath.destinationPoint(center, 3500, 0),
+        3500,
+        math.pi / 2,
+      );
+      final se = GeoMath.destinationPoint(
+        GeoMath.destinationPoint(center, 3500, math.pi),
+        3500,
+        math.pi / 2,
+      );
+      final river = [nw, ne, se];
+
+      // Seeker 1.5 km south of north river branch (2 km N of center -> ~1.5 km from river)
+      final seeker = GeoMath.destinationPoint(center, 2000, 0);
+      // Point very close to east branch (~500 m west of east branch -> CLOSER)
+      final nearEastBranch = GeoMath.destinationPoint(center, 3000, math.pi / 2);
+      // Center is right on the hypothetical NW->SE closing diagonal, ~3.5 km from actual river -> MUST be FURTHER
+      const onClosingChord = center;
+
+      final closerQ = MeasuringQuestion(
+        id: 'water_closer',
+        createdAt: DateTime(2026),
+        isActive: true,
+        seekerPosition: seeker,
+        landmarks: const [],
+        waterPolylines: [river],
+        category: MeasuringCategory.coastlineOrWater,
+        isCloser: true,
+      );
+      expect(closerQ.isWaterMeasuring, isTrue);
+      expect(closerQ.seekerNearestDistanceMeters, closeTo(1500, 80));
+
+      final closerRes = MapGeometryEngine.analyze(
+        gameAreaOuter: squareArea,
+        questions: [closerQ],
+      );
+      expect(
+        MapGeometryEngine.isPointInValidRegion(nearEastBranch, closerRes),
+        isTrue,
+      );
+      expect(
+        MapGeometryEngine.isPointInValidRegion(onClosingChord, closerRes),
+        isFalse,
+      );
+
+      final furtherQ = closerQ.copyWith(positiveOutcome: false);
+      final furtherRes = MapGeometryEngine.analyze(
+        gameAreaOuter: squareArea,
+        questions: [furtherQ],
+      );
+      expect(
+        MapGeometryEngine.isPointInValidRegion(nearEastBranch, furtherRes),
+        isFalse,
+      );
+      expect(
+        MapGeometryEngine.isPointInValidRegion(onClosingChord, furtherRes),
+        isTrue,
+      );
+    });
+
+    test(
+        'Measuring Sea Level clips smooth elevation contour via Marching Squares with LOWER/HIGHER labels and hilltop holes',
+        () {
+      final bbox = MapGeometryEngine.boundingBox(squareArea)!;
+      const rows = 20;
+      const cols = 20;
+      // Sloped terrain: 300 m along southern edge linearly rising to 700 m along northern edge
+      final elevs = <int>[];
+      for (var r = 0; r < rows; r++) {
+        final elev = (300 + (400 * r / (rows - 1))).round();
+        for (var c = 0; c < cols; c++) {
+          elevs.add(elev);
+        }
+      }
+      final grid = ElevationGrid(
+        minLat: bbox.minLat - 0.005,
+        maxLat: bbox.maxLat + 0.005,
+        minLng: bbox.minLng - 0.005,
+        maxLng: bbox.maxLng + 0.005,
+        rows: rows,
+        cols: cols,
+        elevationsMeters: elevs,
+      );
+      expect(grid.isValid, isTrue);
+
+      // South valley point (~350 m -> LOWER than 500 m)
+      final southValley = GeoMath.destinationPoint(center, 2500, math.pi);
+      // North hill point (~650 m -> HIGHER than 500 m)
+      final northHill = GeoMath.destinationPoint(center, 2500, 0);
+
+      final contours = MapGeometryEngine.buildElevationContourPolygons(
+        grid: grid,
+        thresholdMeters: 500.0,
+        clipPolygons: [squareArea],
+      );
+      expect(contours, isNotEmpty);
+
+      final lowerQ = MeasuringQuestion(
+        id: 'sea_lower',
+        createdAt: DateTime(2026),
+        isActive: true,
+        seekerPosition: center,
+        landmarks: const [],
+        seekerElevationMeters: 500.0,
+        seaLevelPolygons: contours,
+        category: MeasuringCategory.seaLevel,
+        isCloser: true,
+      );
+      expect(lowerQ.isSeaLevelMeasuring, isTrue);
+      expect(lowerQ.title, 'Measuring: Sea Level');
+      expect(lowerQ.answerLabel, 'LOWER');
+      expect(lowerQ.positiveAnswerLabel, 'LOWER');
+      expect(lowerQ.negativeAnswerLabel, 'HIGHER');
+      expect(lowerQ.summary, contains('Lower'));
+
+      final lowerRes = MapGeometryEngine.analyze(
+        gameAreaOuter: squareArea,
+        questions: [lowerQ],
+      );
+      expect(lowerRes.remainingPercent, closeTo(50.0, 5.0));
+      expect(
+        MapGeometryEngine.isPointInValidRegion(southValley, lowerRes),
+        isTrue,
+      );
+      expect(
+        MapGeometryEngine.isPointInValidRegion(northHill, lowerRes),
+        isFalse,
+      );
+
+      final higherQ = lowerQ.copyWith(positiveOutcome: false);
+      expect(higherQ.answerLabel, 'HIGHER');
+      final higherRes = MapGeometryEngine.analyze(
+        gameAreaOuter: squareArea,
+        questions: [higherQ],
+      );
+      expect(higherRes.remainingPercent, closeTo(50.0, 5.0));
+      expect(
+        MapGeometryEngine.isPointInValidRegion(southValley, higherRes),
+        isFalse,
+      );
+      expect(
+        MapGeometryEngine.isPointInValidRegion(northHill, higherRes),
+        isTrue,
+      );
+
+      // Hilltop island in the middle of a low valley -> LOWER must punch a hole at center!
+      final hillElevs = <int>[];
+      for (var r = 0; r < rows; r++) {
+        for (var c = 0; c < cols; c++) {
+          final dr = (r - (rows - 1) / 2.0) / (rows / 2.0);
+          final dc = (c - (cols - 1) / 2.0) / (cols / 2.0);
+          final dist = math.sqrt(dr * dr + dc * dc);
+          hillElevs.add(dist < 0.35 ? 650 : 350);
+        }
+      }
+      final hillGrid = ElevationGrid(
+        minLat: bbox.minLat - 0.005,
+        maxLat: bbox.maxLat + 0.005,
+        minLng: bbox.minLng - 0.005,
+        maxLng: bbox.maxLng + 0.005,
+        rows: rows,
+        cols: cols,
+        elevationsMeters: hillElevs,
+      );
+      final hillLowerQ = MeasuringQuestion(
+        id: 'sea_hill_hole',
+        createdAt: DateTime(2026),
+        isActive: true,
+        seekerPosition: southValley,
+        landmarks: const [],
+        seekerElevationMeters: 500.0,
+        elevationGrid: hillGrid,
+        category: MeasuringCategory.seaLevel,
+        isCloser: true,
+      );
+      final hillLowerRes = MapGeometryEngine.analyze(
+        gameAreaOuter: squareArea,
+        questions: [hillLowerQ],
+      );
+      // Center hilltop (650m) must be excluded from LOWER (< 500m), outer valley (350m) kept
+      expect(MapGeometryEngine.isPointInValidRegion(center, hillLowerRes), isFalse);
+      expect(
+        MapGeometryEngine.isPointInValidRegion(
+          GeoMath.destinationPoint(center, 3500, 0),
+          hillLowerRes,
+        ),
         isTrue,
       );
     });

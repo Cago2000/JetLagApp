@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -8,10 +9,13 @@ import 'package:jetlag_app/models/geo_models.dart';
 import 'package:jetlag_app/models/lobby_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
 import 'package:jetlag_app/models/station_models.dart';
+import 'package:jetlag_app/services/elevation_service.dart';
 import 'package:jetlag_app/services/game_transfer_service.dart';
+import 'package:jetlag_app/services/landmark_search_service.dart';
 import 'package:jetlag_app/services/lobby_sync_service.dart';
 import 'package:jetlag_app/services/local_notification_service.dart';
 import 'package:jetlag_app/services/location_service.dart';
+import 'package:jetlag_app/services/notification_action_bridge.dart';
 import 'package:jetlag_app/state/game_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -22,7 +26,18 @@ class _FakeLocationService extends LocationService {
 }
 
 class _FakeNotificationService extends LocalNotificationService {
-  final List<({int id, String title, String body})> sent = [];
+  final List<
+      ({
+        int id,
+        String title,
+        String body,
+        bool ongoing,
+        bool autoCancel,
+        bool includeAnswerAction,
+        int? countdownToEpochMs,
+        String? payload,
+      })> sent = [];
+  final List<int> cancelled = [];
 
   @override
   Future<void> initialize() async {}
@@ -32,14 +47,60 @@ class _FakeNotificationService extends LocalNotificationService {
     required int id,
     required String title,
     required String body,
+    bool ongoing = false,
+    bool? autoCancel,
+    bool onlyAlertOnce = false,
+    bool includeAnswerAction = false,
+    int? countdownToEpochMs,
+    String? payload,
   }) async {
-    sent.add((id: id, title: title, body: body));
+    sent.add((
+      id: id,
+      title: title,
+      body: body,
+      ongoing: ongoing,
+      autoCancel: autoCancel ?? !ongoing,
+      includeAnswerAction: includeAnswerAction,
+      countdownToEpochMs: countdownToEpochMs,
+      payload: payload,
+    ));
   }
+
+  @override
+  Future<void> cancel(int id) async {
+    cancelled.add(id);
+  }
+}
+
+class _StreamingLocationService extends LocationService {
+  final StreamController<GeoPoint> streamController =
+      StreamController<GeoPoint>.broadcast();
+  int watchCalls = 0;
+
+  @override
+  Future<LocationResult> getCurrentLocation() async =>
+      const LocationResult.success(GeoPoint(47.3769, 8.5417));
+
+  @override
+  Future<Stream<GeoPoint>?> watchPositionStream({
+    bool enableBackground = true,
+    bool requestPermissionIfDenied = false,
+  }) async {
+    watchCalls++;
+    return streamController.stream;
+  }
+}
+
+void _resetMockPrefsForLegacyNtfy() {
+  SharedPreferences.setMockInitialValues({
+    'jetlag_default_relay_url_v1': GameLobbyState.legacyNtfyRelayBaseUrl,
+  });
 }
 
 void main() {
   setUp(() {
-    SharedPreferences.setMockInitialValues({});
+    // Legacy lobby mock tests simulate ntfy.sh NDJSON payloads unless overridden.
+    _resetMockPrefsForLegacyNtfy();
   });
 
   group('AutoAnswerEngine', () {
@@ -196,6 +257,74 @@ void main() {
       expect(diffRes!.isSame, isFalse);
       expect(diffRes.hiderDistrict?.name, 'District B');
     });
+
+    test(
+        'evaluateMatchingStationNameLength compares nearest station lengths including spaces and hyphens',
+        () {
+      const stHb = GeoPoint(47.3779, 8.5402); // "Zurich HB" -> 9
+      const stAlt = GeoPoint(47.3915, 8.4889); // "Alt-Stett" -> 9
+      const stOer = GeoPoint(47.4115, 8.5441); // "Oerlikon" -> 8
+      const locs = [stHb, stAlt, stOer];
+      const names = ['Zurich HB', 'Alt-Stett', 'Oerlikon'];
+
+      final sameRes = AutoAnswerEngine.evaluateMatchingStationNameLength(
+        seekerPosition: const GeoPoint(47.3780, 8.5405),
+        hiderPosition: const GeoPoint(47.3910, 8.4890),
+        stationLocations: locs,
+        stationNames: names,
+      );
+      expect(sameRes, isNotNull);
+      expect(sameRes!.isSame, isTrue);
+      expect(sameRes.seekerStationName, 'Zurich HB');
+      expect(sameRes.hiderStationName, 'Alt-Stett');
+      expect(sameRes.seekerLength, 9);
+      expect(sameRes.hiderLength, 9);
+
+      final diffRes = AutoAnswerEngine.evaluateMatchingStationNameLength(
+        seekerPosition: const GeoPoint(47.3780, 8.5405),
+        hiderPosition: const GeoPoint(47.4110, 8.5440),
+        stationLocations: locs,
+        stationNames: names,
+      );
+      expect(diffRes, isNotNull);
+      expect(diffRes!.isSame, isFalse);
+      expect(diffRes.hiderStationName, 'Oerlikon');
+      expect(diffRes.hiderLength, 8);
+    });
+
+    test(
+        'evaluateTentacles returns nearest in-range place name or Not in range',
+        () {
+      const seeker = GeoPoint(47.3769, 8.5417);
+      const museumA = GeoPoint(47.3703, 8.5482); // Kunsthaus (~880 m SE)
+      const museumB = GeoPoint(47.3790, 8.5407); // Landesmuseum (~245 m N)
+      const locs = [museumA, museumB];
+      const names = ['Kunsthaus', 'Landesmuseum'];
+
+      // Hider inside 1.6 km near Kunsthaus
+      final hitRes = AutoAnswerEngine.evaluateTentacles(
+        seekerPosition: seeker,
+        hiderPosition: const GeoPoint(47.3705, 8.5480),
+        radiusMeters: 1600,
+        candidateLocations: locs,
+        candidateNames: names,
+      );
+      expect(hitRes.isInRange, isTrue);
+      expect(hitRes.matchedIndex, 0);
+      expect(hitRes.matchedName, 'Kunsthaus');
+
+      // Hider outside 1.6 km -> Not in range
+      final missRes = AutoAnswerEngine.evaluateTentacles(
+        seekerPosition: seeker,
+        hiderPosition: const GeoPoint(47.4115, 8.5441), // ~3.8 km N
+        radiusMeters: 1600,
+        candidateLocations: locs,
+        candidateNames: names,
+      );
+      expect(missRes.isInRange, isFalse);
+      expect(missRes.matchedIndex, isNull);
+      expect(missRes.matchedName, isNull);
+    });
   });
 
   group('LobbySyncService', () {
@@ -259,6 +388,7 @@ void main() {
         team: PlayerRole.seeker,
         location: const GeoPoint(47.3769, 8.5417),
         playerName: 'Seekers Live',
+        relayBaseUrl: 'https://ntfy.sh',
       );
       expect(pub.isSuccess, isTrue);
       expect(capturedUris.first.toString(), 'https://ntfy.sh/jetlag-hs-4242');
@@ -269,7 +399,10 @@ void main() {
       expect(posted['lng'], 8.5417);
       expect(posted['sender'], 'Seekers Live');
 
-      final poll = await service.pollRoom(roomCode: '4242');
+      final poll = await service.pollRoom(
+        roomCode: '4242',
+        relayBaseUrl: 'https://ntfy.sh',
+      );
       expect(poll.isSuccess, isTrue);
       expect(poll.seekerGps?.updatedBy, 'Seekers Live');
       expect(poll.seekerGps?.location.latitude, 47.3769);
@@ -313,10 +446,14 @@ void main() {
       final pub = await service.publishGameSetup(
         roomCode: 'JET-9999',
         game: game,
+        relayBaseUrl: 'https://ntfy.sh',
       );
       expect(pub.isSuccess, isTrue);
 
-      final poll = await service.pollRoom(roomCode: 'JET-9999');
+      final poll = await service.pollRoom(
+        roomCode: 'JET-9999',
+        relayBaseUrl: 'https://ntfy.sh',
+      );
       expect(poll.isSuccess, isTrue);
       expect(poll.sharedGameJson, isNotNull);
 
@@ -741,13 +878,19 @@ void main() {
 
       // 1. Attachment poll fallback + cache reuse
       final service = LobbySyncService(client: client);
-      final poll1 = await service.pollRoom(roomCode: 'JET-ATT');
+      final poll1 = await service.pollRoom(
+        roomCode: 'JET-ATT',
+        relayBaseUrl: 'https://ntfy.sh',
+      );
       expect(poll1.isSuccess, isTrue);
       expect(poll1.sharedQuestions?.length, 1);
       expect(poll1.sharedQuestions?.single.id, 'att-q1');
       expect(attachmentFetchCount, 1);
 
-      final poll2 = await service.pollRoom(roomCode: 'JET-ATT');
+      final poll2 = await service.pollRoom(
+        roomCode: 'JET-ATT',
+        relayBaseUrl: 'https://ntfy.sh',
+      );
       expect(poll2.sharedQuestions?.single.id, 'att-q1');
       expect(attachmentFetchCount, 1);
 
@@ -879,7 +1022,7 @@ void main() {
       await hider.joinLobbyAndPullSetup('JET-PUSH');
       await hider.setRole(PlayerRole.hider);
 
-      // Seeker asks a waiting Radar question -> Hider receives push notification
+      // Seeker asks a waiting Radar question -> Hider receives persistent push notification
       await seeker.addRadarQuestion(
         center: const GeoPoint(47.3769, 8.5417),
         radiusMeters: 1500,
@@ -893,16 +1036,79 @@ void main() {
       expect(hiderNotifs.sent.length, 1);
       expect(hiderNotifs.sent.single.title, 'New Question');
       expect(hiderNotifs.sent.single.body, contains('Radar 1.50 km'));
+      expect(hiderNotifs.sent.single.ongoing, isTrue);
+      expect(hiderNotifs.sent.single.autoCancel, isFalse);
+      expect(hiderNotifs.sent.single.includeAnswerAction, isTrue);
+      expect(hiderNotifs.sent.single.countdownToEpochMs, isNotNull);
+      expect(hiderNotifs.cancelled, isEmpty);
       expect(seekerNotifs.sent, isEmpty);
 
-      // Hider answers early -> Seeker syncs -> Seeker receives push notification
-      await hider.answerQuestionEarly(hider.activeGame.questions.single.id);
+      // Tapping "Wait" on the push notification acknowledges wait without answering
+      // or cancelling the persistent pending notification
+      final qId = hider.activeGame.questions.single.id;
+      registerMainNotificationActionHandler(
+        (payload, actionId) => hider.handleNotificationAction(
+          payload: payload,
+          actionId: actionId,
+        ),
+      );
+      addTearDown(unregisterMainNotificationActionHandler);
+      final waitHandled = await dispatchNotificationActionToMainIsolate(
+        hiderNotifs.sent.single.payload!,
+        LocalNotificationService.waitQuestionActionId,
+      );
+      expect(waitHandled, isTrue);
+      expect(hider.isQuestionWaitAcknowledged(qId), isTrue);
+      expect(hider.activeGame.questions.single.isWaitingForAnswer, isTrue);
+      expect(hiderNotifs.cancelled, isEmpty);
+
+      // Tapping the notification's "Send Answer" action button silently dispatches
+      // through the background-action bridge to answer without opening the app
+      final actionHandled = await dispatchNotificationActionToMainIsolate(
+        hiderNotifs.sent.single.payload!,
+        LocalNotificationService.answerQuestionActionId,
+      );
+      expect(actionHandled, isTrue);
+      expect(hider.activeGame.questions.single.isWaitingForAnswer, isFalse);
+      expect(
+        hiderNotifs.cancelled,
+        contains(GameController.pendingQuestionNotificationId(qId)),
+      );
       await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
 
+      // Seeker receives swipe-to-dismiss persistent Answer Arrived push notification
       expect(seekerNotifs.sent.length, 1);
       expect(seekerNotifs.sent.single.title, 'Answer Arrived');
       expect(seekerNotifs.sent.single.body, contains('Radar 1.50 km'));
       expect(seekerNotifs.sent.single.body, contains('YES (Inside)'));
+      expect(seekerNotifs.sent.single.ongoing, isFalse);
+      expect(seekerNotifs.sent.single.autoCancel, isFalse);
+      expect(seekerNotifs.sent.single.includeAnswerAction, isFalse);
+
+      // Second question auto-answers when timer completes -> Hider pending push cancelled
+      // AND Hider gets Question Answered push + in-app alert
+      await seeker.addRadarQuestion(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 2500,
+        isHit: false,
+        answerAvailableAtEpochMs: DateTime.now()
+            .add(const Duration(minutes: 5))
+            .millisecondsSinceEpoch,
+      );
+      await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      final q2Id = hider.activeGame.questions.last.id;
+      expect(hiderNotifs.sent.length, 2);
+      expect(hiderNotifs.sent.last.ongoing, isTrue);
+
+      await hider.revealPendingQuestionAnswersNow();
+      expect(
+        hiderNotifs.cancelled,
+        contains(GameController.pendingQuestionNotificationId(q2Id)),
+      );
+      expect(hiderNotifs.sent.length, 3);
+      expect(hiderNotifs.sent.last.title, 'Question Answered');
+      expect(hiderNotifs.sent.last.ongoing, isFalse);
+      expect(hider.pendingHiderAnswerAlerts.map((q) => q.id), contains(q2Id));
 
       seeker.dispose();
       hider.dispose();
@@ -972,6 +1178,149 @@ void main() {
       controller.dispose();
     });
 
+    test(
+        'autoAnswerStationNameLengthMatching evaluates nearest station length, clips area, and round-trips JSON',
+        () async {
+      final controller = GameController(
+        locationService: _FakeLocationService(),
+      );
+      await controller.initialize();
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.39, 8.53),
+        10000,
+      );
+      await controller.setStationSourceMode(StationSourceMode.custom);
+      await controller.importCustomStationsFromText(
+        'Zurich HB, 47.3779, 8.5402\n'
+        'Alt-Stett, 47.3915, 8.4889\n'
+        'Oerlikon, 47.4115, 8.5441',
+      );
+      await controller.completeSetup();
+      controller.setDebugDisableQuestionWait(true);
+      await controller.updateLobbyConfig(enabled: true, roomCode: 'JET-STNL');
+
+      await controller.setGroupGpsManual(
+        team: PlayerRole.seeker,
+        location: const GeoPoint(47.3780, 8.5405), // nearest: Zurich HB (9)
+      );
+      await controller.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: const GeoPoint(47.3914, 8.4890), // nearest: Alt-Stett (9)
+      );
+
+      final sameEval = await controller.autoAnswerStationNameLengthMatching(
+        seekerPosition: const GeoPoint(47.3780, 8.5405),
+      );
+      expect(sameEval, isNotNull);
+      expect(sameEval!.isSame, isTrue);
+      expect(sameEval.seekerStationName, 'Zurich HB');
+      expect(sameEval.seekerLength, 9);
+
+      final q = controller.activeGame.questions.single as MatchingQuestion;
+      expect(q.isStationNameLength, isTrue);
+      expect(q.targetStationNameLength, 9);
+      expect(q.title, 'Matching: Station Name Length (9)');
+      expect(
+        controller.nextQuestionCostMultiplier(
+          TrackedQuestion.stationNameLengthMatchingCostKey(),
+        ),
+        2,
+      );
+
+      // JSON round-trip preserves station name length metadata
+      final decoded = TrackedQuestion.fromJson(q.toJson()) as MatchingQuestion;
+      expect(decoded.isStationNameLength, isTrue);
+      expect(decoded.landmarkNames, q.landmarkNames);
+      expect(decoded.targetStationNameLength, 9);
+
+      // Oerlikon (length 8) is eliminated while Zurich HB & Alt-Stett (length 9) remain valid
+      final oerlikon = controller.activeStations
+          .firstWhere((s) => s.name == 'Oerlikon');
+      final altStett = controller.activeStations
+          .firstWhere((s) => s.name == 'Alt-Stett');
+      expect(controller.isStationInValidRegion(oerlikon), isFalse);
+      expect(controller.isStationInValidRegion(altStett), isTrue);
+
+      controller.dispose();
+    });
+
+    test(
+        'autoAnswerTentacles evaluates in-range place name vs Not in range, scales Draw 4 Keep 2 cost, and round-trips JSON',
+        () async {
+      final controller = GameController(
+        locationService: _FakeLocationService(),
+      );
+      await controller.initialize();
+      await controller.setGameSize(GameSize.medium);
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        10000,
+      );
+      await controller.completeSetup();
+      controller.setDebugDisableQuestionWait(true);
+      await controller.updateLobbyConfig(enabled: true, roomCode: 'JET-TENT');
+
+      const seeker = GeoPoint(47.3769, 8.5417);
+      const candidates = [
+        LandmarkPin(name: 'Kunsthaus', location: GeoPoint(47.3703, 8.5482)),
+        LandmarkPin(name: 'Landesmuseum', location: GeoPoint(47.3790, 8.5407)),
+      ];
+
+      // 1. Hider in range near Landesmuseum
+      await controller.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: const GeoPoint(47.3792, 8.5405),
+      );
+      final hitEval = await controller.autoAnswerTentacles(
+        seekerPosition: seeker,
+        category: TentacleCategory.museums,
+        inRangeCandidates: candidates,
+      );
+      expect(hitEval, isNotNull);
+      expect(hitEval!.isInRange, isTrue);
+      expect(hitEval.matchedName, 'Landesmuseum');
+
+      final q1 = controller.activeGame.questions.single as TentacleQuestion;
+      expect(q1.answerLabel, 'Landesmuseum');
+      expect(
+        controller.formatQuestionCost(
+          QuestionType.tentacles,
+          controller.questionCostMultiplierAt(0),
+        ),
+        'Draw 4, Keep 2',
+      );
+      expect(
+        controller.formatQuestionCost(
+          QuestionType.tentacles,
+          controller.nextQuestionCostMultiplier(q1.costKey),
+        ),
+        'Draw 8, Keep 4 (2x)',
+      );
+
+      // JSON round-trip
+      final decoded = TrackedQuestion.fromJson(q1.toJson()) as TentacleQuestion;
+      expect(decoded.answerLabel, 'Landesmuseum');
+      expect(decoded.category, TentacleCategory.museums);
+      expect(decoded.candidateNames, ['Kunsthaus', 'Landesmuseum']);
+
+      // 2. Hider moves outside 1.6 km -> Not in range
+      await controller.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: const GeoPoint(47.4115, 8.5441),
+      );
+      final missEval = await controller.autoAnswerTentacles(
+        seekerPosition: seeker,
+        category: TentacleCategory.museums,
+        inRangeCandidates: candidates,
+      );
+      expect(missEval, isNotNull);
+      expect(missEval!.isInRange, isFalse);
+      final q2 = controller.activeGame.questions.last as TentacleQuestion;
+      expect(q2.answerLabel, 'Not in range');
+
+      controller.dispose();
+    });
+
     test('Lobby syncs multi-player team rosters, identifies 1st Hider, and broadcasts Host Start Game',
         () async {
       final roomMessages = <String>[];
@@ -1012,7 +1361,7 @@ void main() {
       await host.publishLobbyPresence(force: true);
 
       // Simulate separate phone storage for Guest 1 (Bob)
-      SharedPreferences.setMockInitialValues({});
+      _resetMockPrefsForLegacyNtfy();
       final guestHider = GameController(
         locationService: _FakeLocationService(),
         lobbySyncService: LobbySyncService(client: client),
@@ -1025,7 +1374,7 @@ void main() {
       expect(guestHider.phase, GamePhase.lobby);
 
       // Simulate separate phone storage for Guest 2 (Cara)
-      SharedPreferences.setMockInitialValues({});
+      _resetMockPrefsForLegacyNtfy();
       final guestSeeker = GameController(
         locationService: _FakeLocationService(),
         lobbySyncService: LobbySyncService(client: client),
@@ -1245,7 +1594,7 @@ void main() {
       await host.updateLobbyConfig(playerName: 'Alice');
       await host.finishHostSetupAndOpenLobby(roomCode: 'JET-TEAM');
 
-      SharedPreferences.setMockInitialValues({});
+      _resetMockPrefsForLegacyNtfy();
       final guest = GameController(
         locationService: _FakeLocationService(),
         lobbySyncService: LobbySyncService(client: client),
@@ -1367,7 +1716,7 @@ void main() {
       await host.updateLobbyConfig(playerName: 'HostA');
       await host.finishHostSetupAndOpenLobby(roomCode: 'JET-RETRY');
 
-      SharedPreferences.setMockInitialValues({});
+      _resetMockPrefsForLegacyNtfy();
       final guest = GameController(
         locationService: _FakeLocationService(),
         lobbySyncService: LobbySyncService(client: client),
@@ -1435,7 +1784,7 @@ void main() {
       await host.updateLobbyConfig(playerName: 'HostA');
       await host.finishHostSetupAndOpenLobby(roomCode: 'JET-SKEW');
 
-      SharedPreferences.setMockInitialValues({});
+      _resetMockPrefsForLegacyNtfy();
       final guest = GameController(
         locationService: _FakeLocationService(),
         lobbySyncService: LobbySyncService(client: client),
@@ -1540,7 +1889,7 @@ void main() {
       await hider.setRole(PlayerRole.hider);
       await hider.hostLobby(roomCode: 'JET-NGPS');
 
-      SharedPreferences.setMockInitialValues({});
+      _resetMockPrefsForLegacyNtfy();
       final seeker = GameController(
         locationService: _FakeLocationService(),
         lobbySyncService: LobbySyncService(client: client),
@@ -1662,7 +2011,7 @@ void main() {
       await host.publishGameSetupToLobby();
       expect(host.lobby.roomCode, '1234');
 
-      SharedPreferences.setMockInitialValues({});
+      _resetMockPrefsForLegacyNtfy();
       final guest = GameController(
         locationService: _FakeLocationService(),
         lobbySyncService: LobbySyncService(client: client),
@@ -1683,7 +2032,7 @@ void main() {
       expect(guest.lobby.roomCode, '5678');
 
       // A newly joining player can pull the auto-published setup directly from 5678
-      SharedPreferences.setMockInitialValues({});
+      _resetMockPrefsForLegacyNtfy();
       final lateGuest = GameController(
         locationService: _FakeLocationService(),
         lobbySyncService: LobbySyncService(client: client),
@@ -1734,7 +2083,7 @@ void main() {
       await hider.setRole(PlayerRole.hider);
       await hider.hostLobby(roomCode: '4321');
 
-      SharedPreferences.setMockInitialValues({});
+      _resetMockPrefsForLegacyNtfy();
       final seeker = GameController(
         locationService: _FakeLocationService(),
         lobbySyncService: LobbySyncService(client: client),
@@ -1848,6 +2197,546 @@ void main() {
       expect(controller.analysis.remainingAreaSqKm, closeTo(baselineArea, 0.5));
 
       controller.dispose();
+    });
+
+    test(
+        'live background GPS stream starts during active lobby game, updates group GPS, and stops on round end or mock GPS',
+        () async {
+      final locService = _StreamingLocationService();
+      final mockClient = MockClient((req) async {
+        if (req.method == 'POST') {
+          return http.Response('{"id":"ok"}', 200);
+        }
+        return http.Response('', 200);
+      });
+
+      final controller = GameController(
+        locationService: locService,
+        lobbySyncService: LobbySyncService(client: mockClient),
+      );
+      await controller.initialize();
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        8000,
+      );
+      await controller.hostLobby(roomCode: 'JET-BGLOC');
+      // Still in lobby phase -> background tracking not started yet
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(controller.isBackgroundTrackingActive, isFalse);
+
+      // Start playing -> background tracking starts automatically
+      await controller.completeSetup();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(locService.watchCalls, greaterThanOrEqualTo(1));
+      expect(controller.isBackgroundTrackingActive, isTrue);
+
+      // Emitting a background GPS reading updates currentLocation and group GPS
+      const moved = GeoPoint(47.3910, 8.5520);
+      locService.streamController.add(moved);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(controller.currentLocation, moved);
+      expect(controller.effectiveHiderGroupLocation ?? controller.effectiveSeekerGroupLocation, moved);
+
+      // Enabling Mock GPS stops background tracking
+      controller.setMockGpsEnabled(true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(controller.isBackgroundTrackingActive, isFalse);
+
+      // Disabling Mock GPS resumes background tracking
+      controller.setMockGpsEnabled(false);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(controller.isBackgroundTrackingActive, isTrue);
+
+      // Round over returns to Lobby phase -> stops background tracking
+      await controller.setRole(PlayerRole.hider, forceDebug: true);
+      await controller.endRoundAndPrepareNextRound();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(controller.isBackgroundTrackingActive, isFalse);
+
+      await locService.streamController.close();
+      controller.dispose();
+    });
+
+    test(
+        'autoAnswerMeasuring with City Border evaluates exact border distance and round-trips JSON',
+        () async {
+      const center = GeoPoint(47.3769, 8.5417);
+      final controller = GameController(
+        locationService: _FakeLocationService(),
+      );
+      await controller.initialize();
+      await controller.setPresetCircleGameArea(center, 5000);
+      controller.setDebugDisableQuestionWait(true);
+      await controller.updateLobbyConfig(enabled: true, roomCode: 'JET-BORD');
+
+      // Seeker 3 km from center (~2 km from border), Hider 4.5 km from center (~500 m from border) -> CLOSER
+      final seekerPos = GeoMath.destinationPoint(center, 3000, 0);
+      final hiderNearBorder = GeoMath.destinationPoint(center, 4500, 1.57);
+      await controller.setGroupGpsManual(
+        team: PlayerRole.seeker,
+        location: seekerPos,
+      );
+      await controller.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: hiderNearBorder,
+      );
+
+      final closerEval = await controller.autoAnswerMeasuring(
+        seekerPosition: seekerPos,
+        landmarks: const [],
+        category: MeasuringCategory.border,
+      );
+      expect(closerEval, isNotNull);
+      expect(closerEval!.isCloser, isTrue);
+      expect(closerEval.hiderMinMeters, lessThan(closerEval.seekerMinMeters));
+
+      final q = controller.activeGame.questions.single as MeasuringQuestion;
+      expect(q.isBorderMeasuring, isTrue);
+      expect(q.title, 'Measuring: City Border');
+      expect(q.borderPolygons.length, 1);
+
+      // JSON round-trip preserves borderPolygons
+      final decoded = TrackedQuestion.fromJson(q.toJson()) as MeasuringQuestion;
+      expect(decoded.isBorderMeasuring, isTrue);
+      expect(decoded.borderPolygons.single.length, q.borderPolygons.single.length);
+
+      // Move Hider to center (~5 km from border) -> FURTHER
+      await controller.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: center,
+      );
+      final furtherEval = await controller.autoAnswerMeasuring(
+        seekerPosition: seekerPos,
+        landmarks: const [],
+        category: MeasuringCategory.border,
+      );
+      expect(furtherEval, isNotNull);
+      expect(furtherEval!.isCloser, isFalse);
+
+      controller.dispose();
+    });
+
+    test(
+        'autoAnswerMeasuring with Coastline / Major Body of Water evaluates river polyline distance and round-trips JSON',
+        () async {
+      const center = GeoPoint(47.3769, 8.5417);
+      // Horizontal river 2 km north of center
+      final riverWest = GeoMath.destinationPoint(
+        GeoMath.destinationPoint(center, 2000, 0),
+        4000,
+        4.71238898,
+      );
+      final riverEast = GeoMath.destinationPoint(
+        GeoMath.destinationPoint(center, 2000, 0),
+        4000,
+        1.57079633,
+      );
+
+      final waterClient = MockClient((req) async {
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'elements': [
+                {
+                  'type': 'way',
+                  'id': 501,
+                  'tags': {'name': 'River Limmat', 'waterway': 'river'},
+                  'geometry': [
+                    {'lat': riverWest.latitude, 'lon': riverWest.longitude},
+                    {'lat': riverEast.latitude, 'lon': riverEast.longitude},
+                  ],
+                },
+              ],
+            }),
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final controller = GameController(
+        locationService: _FakeLocationService(),
+        landmarkService: LandmarkSearchService(client: waterClient),
+      );
+      await controller.initialize();
+      await controller.setPresetCircleGameArea(center, 5000);
+      controller.setDebugDisableQuestionWait(true);
+      await controller.updateLobbyConfig(enabled: true, roomCode: 'JET-WATR');
+
+      final preloadRes = await controller.preloadLandmarkCategories([
+        MeasuringCategory.coastlineOrWater,
+      ]);
+      expect(preloadRes[MeasuringCategory.coastlineOrWater]?.isSuccess, isTrue);
+      expect(controller.activeGame.waterFeatures.single.name, 'River Limmat');
+
+      // Seeker at center (2 km from river), Hider 1.5 km N of center (500 m from river) -> CLOSER
+      final hiderNearRiver = GeoMath.destinationPoint(center, 1500, 0);
+      await controller.setGroupGpsManual(
+        team: PlayerRole.seeker,
+        location: center,
+      );
+      await controller.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: hiderNearRiver,
+      );
+
+      final closerEval = await controller.autoAnswerMeasuring(
+        seekerPosition: center,
+        landmarks: const [],
+        category: MeasuringCategory.coastlineOrWater,
+      );
+      expect(closerEval, isNotNull);
+      expect(closerEval!.isCloser, isTrue);
+      expect(closerEval.hiderMinMeters, closeTo(500, 60));
+      expect(closerEval.seekerMinMeters, closeTo(2000, 60));
+
+      final q = controller.activeGame.questions.single as MeasuringQuestion;
+      expect(q.isWaterMeasuring, isTrue);
+      expect(q.waterPolylines.length, 1);
+
+      // JSON round-trip preserves waterPolylines
+      final decoded = TrackedQuestion.fromJson(q.toJson()) as MeasuringQuestion;
+      expect(decoded.isWaterMeasuring, isTrue);
+      expect(decoded.waterPolylines.single.length, q.waterPolylines.single.length);
+
+      // Move Hider 2 km south of center (4 km from river) -> FURTHER
+      await controller.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: GeoMath.destinationPoint(center, 2000, 3.14159265),
+      );
+      final furtherEval = await controller.autoAnswerMeasuring(
+        seekerPosition: center,
+        landmarks: const [],
+        category: MeasuringCategory.coastlineOrWater,
+      );
+      expect(furtherEval, isNotNull);
+      expect(furtherEval!.isCloser, isFalse);
+
+      // GameTransferService round-trip preserves waterFeatures
+      final transfer = GameTransferService();
+      final encoded = transfer.encodeGame(
+        controller.activeGame,
+        options: const GameExportOptions.setupTemplate(),
+      );
+      final imported = transfer.decodeGames(encoded, idGenerator: () => 'w-1');
+      expect(imported.isSuccess, isTrue);
+      expect(imported.games.single.waterFeatures.length, 1);
+      expect(imported.games.single.waterFeatures.single.name, 'River Limmat');
+
+      controller.dispose();
+    });
+
+    test(
+        'autoAnswerMeasuring with Sea Level lazily loads elevation grid, evaluates exact elevations, updates map, and round-trips JSON',
+        () async {
+      const center = GeoPoint(47.3769, 8.5417);
+      // Terrain rises steeply toward the north: elevation = 400 + (lat - 47.3769) * 10000
+      final elevClient = MockClient((req) async {
+        final lats = req.url.queryParameters['latitude']!.split(',');
+        final elevs = [
+          for (final latStr in lats)
+            400.0 + (double.parse(latStr) - center.latitude) * 10000.0,
+        ];
+        return http.Response(
+          jsonEncode({'elevation': elevs}),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      final controller = GameController(
+        locationService: _FakeLocationService(),
+        elevationService: ElevationService(
+          client: elevClient,
+          useTerrariumTiles: false,
+        ),
+      );
+      await controller.initialize();
+      await controller.setPresetCircleGameArea(center, 4000);
+      controller.setDebugDisableQuestionWait(true);
+      await controller.updateLobbyConfig(enabled: true, roomCode: 'JET-SEAL');
+
+      // Elevation grid NOT preloaded yet -> should auto-load lazily
+      expect(controller.activeGame.hasElevationGrid, isFalse);
+
+      // Seeker at center (400 m), Hider 2 km south (~220 m -> LOWER)
+      final hiderLower = GeoMath.destinationPoint(center, 2000, 3.14159265);
+      await controller.setGroupGpsManual(
+        team: PlayerRole.seeker,
+        location: center,
+      );
+      await controller.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: hiderLower,
+      );
+
+      final closerEval = await controller.autoAnswerMeasuring(
+        seekerPosition: center,
+        landmarks: const [],
+        category: MeasuringCategory.seaLevel,
+      );
+      expect(closerEval, isNotNull);
+      expect(closerEval!.isCloser, isTrue);
+      expect(closerEval.seekerMinMeters, closeTo(400, 2));
+      expect(closerEval.hiderMinMeters, lessThan(300));
+      expect(controller.activeGame.hasElevationGrid, isTrue);
+
+      // Map analysis actually clipped the game area (~50% remaining!)
+      expect(controller.analysis.remainingPercent, closeTo(50.0, 8.0));
+
+      final q = controller.activeGame.questions.single as MeasuringQuestion;
+      expect(q.isSeaLevelMeasuring, isTrue);
+      expect(q.answerLabel, 'LOWER');
+      expect(q.seaLevelPolygons, isNotEmpty);
+
+      // Question JSON round-trip preserves seekerElevationMeters & compact seaLevelPolygons
+      final decoded = TrackedQuestion.fromJson(q.toJson()) as MeasuringQuestion;
+      expect(decoded.isSeaLevelMeasuring, isTrue);
+      expect(decoded.answerLabel, 'LOWER');
+      expect(decoded.seekerElevationMeters, closeTo(400, 2));
+      expect(decoded.seaLevelPolygons, isNotEmpty);
+
+      // Move Hider 2 km north (~580 m -> HIGHER)
+      await controller.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: GeoMath.destinationPoint(center, 2000, 0),
+      );
+      final furtherEval = await controller.autoAnswerMeasuring(
+        seekerPosition: center,
+        landmarks: const [],
+        category: MeasuringCategory.seaLevel,
+      );
+      expect(furtherEval, isNotNull);
+      expect(furtherEval!.isCloser, isFalse);
+      expect(
+        (controller.activeGame.questions.last as MeasuringQuestion).answerLabel,
+        'HIGHER',
+      );
+
+      // GameTransferService preserves elevationGrid in setup templates
+      final transfer = GameTransferService();
+      final encoded = transfer.encodeGame(
+        controller.activeGame,
+        options: const GameExportOptions.setupTemplate(),
+      );
+      final imported = transfer.decodeGames(encoded, idGenerator: () => 'sl-1');
+      expect(imported.isSuccess, isTrue);
+      expect(imported.games.single.hasElevationGrid, isTrue);
+
+      controller.dispose();
+    });
+
+    test(
+        'Firebase Realtime Database REST sync round-trips GPS, setup, presence, questions, and round_over cleanup',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      expect(
+        GameLobbyState.defaultRelayBaseUrl,
+        'https://jetlagapp-10c0e-default-rtdb.europe-west1.firebasedatabase.app',
+      );
+      final defaultCtrl = GameController(locationService: _FakeLocationService());
+      await defaultCtrl.initialize();
+      expect(defaultCtrl.isUsingFirebaseRelay, isTrue);
+      expect(
+        defaultCtrl.defaultRelayBaseUrl,
+        'https://jetlagapp-10c0e-default-rtdb.europe-west1.firebasedatabase.app',
+      );
+      defaultCtrl.dispose();
+
+      const fbUrl =
+          'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
+      expect(LobbySyncService.isFirebaseUrl(fbUrl), isTrue);
+      expect(
+        LobbySyncService.isFirebaseUrl('https://my-db.firebaseio.com'),
+        isTrue,
+      );
+      expect(LobbySyncService.isFirebaseUrl('https://ntfy.sh'), isFalse);
+
+      // Minimal in-memory Firebase RTDB simulator keyed by path segments
+      final db = <String, dynamic>{};
+      var pushCounter = 0;
+
+      void setAt(List<String> segs, dynamic val) {
+        var cur = db;
+        for (var i = 0; i < segs.length - 1; i++) {
+          cur = (cur.putIfAbsent(segs[i], () => <String, dynamic>{}))
+              as Map<String, dynamic>;
+        }
+        cur[segs.last] = val;
+      }
+
+      dynamic getAt(List<String> segs) {
+        dynamic cur = db;
+        for (final s in segs) {
+          if (cur is Map<String, dynamic> && cur.containsKey(s)) {
+            cur = cur[s];
+          } else {
+            return null;
+          }
+        }
+        return cur;
+      }
+
+      void deleteAt(List<String> segs) {
+        dynamic cur = db;
+        for (var i = 0; i < segs.length - 1; i++) {
+          if (cur is Map<String, dynamic>) {
+            cur = cur[segs[i]];
+          } else {
+            return;
+          }
+        }
+        if (cur is Map<String, dynamic>) {
+          cur.remove(segs.last);
+        }
+      }
+
+      final client = MockClient((req) async {
+        expect(
+          req.url.host,
+          'jetlag-test-default-rtdb.europe-west1.firebasedatabase.app',
+        );
+        var path = req.url.path;
+        if (path.endsWith('.json')) {
+          path = path.substring(0, path.length - 5);
+        }
+        final segs = path.split('/').where((s) => s.isNotEmpty).toList();
+        if (req.method == 'PUT') {
+          setAt(segs, jsonDecode(req.body));
+          return http.Response(req.body, 200);
+        }
+        if (req.method == 'POST') {
+          pushCounter++;
+          final key = 'push_$pushCounter';
+          setAt([...segs, key], jsonDecode(req.body));
+          return http.Response(jsonEncode({'name': key}), 200);
+        }
+        if (req.method == 'DELETE') {
+          deleteAt(segs);
+          return http.Response('null', 200);
+        }
+        if (req.method == 'GET') {
+          final val = getAt(segs);
+          return http.Response(jsonEncode(val), 200);
+        }
+        return http.Response('Method Not Allowed', 405);
+      });
+
+      final service = LobbySyncService(client: client);
+      final game = JetLagGame.createDefault(
+        id: 'fb-g1',
+        name: 'Essen Run',
+        size: GameSize.medium,
+      ).copyWith(
+        lobby: const GameLobbyState(
+          enabled: true,
+          roomCode: '5511',
+          relayBaseUrl: fbUrl,
+        ),
+      );
+
+      expect(
+        (await service.publishGameSetup(
+          roomCode: '5511',
+          game: game,
+          relayBaseUrl: fbUrl,
+        ))
+            .isSuccess,
+        isTrue,
+      );
+      expect(
+        (await service.publishGroupLocation(
+          roomCode: '5511',
+          team: PlayerRole.seeker,
+          location: const GeoPoint(51.4556, 7.0116),
+          playerName: 'Alice',
+          relayBaseUrl: fbUrl,
+        ))
+            .isSuccess,
+        isTrue,
+      );
+      expect(
+        (await service.publishPlayerPresence(
+          roomCode: '5511',
+          player: const LobbyPlayer(
+            id: 'p1',
+            name: 'Alice',
+            role: PlayerRole.seeker,
+            isHost: true,
+          ),
+          relayBaseUrl: fbUrl,
+        ))
+            .isSuccess,
+        isTrue,
+      );
+      expect(
+        (await service.publishQuestions(
+          roomCode: '5511',
+          questions: [
+            RadarQuestion(
+              id: 'r1',
+              createdAt: DateTime(2026),
+              isActive: true,
+              center: const GeoPoint(51.4556, 7.0116),
+              radiusMeters: 1000,
+              isHit: true,
+            ),
+          ],
+          clientId: 'c1',
+          batchId: 'b1',
+          relayBaseUrl: fbUrl,
+        ))
+            .isSuccess,
+        isTrue,
+      );
+
+      final poll1 = await service.pollRoom(
+        roomCode: '5511',
+        relayBaseUrl: fbUrl,
+      );
+      expect(poll1.isSuccess, isTrue);
+      expect(poll1.sharedGameJson, isNotNull);
+      expect(poll1.seekerGps?.updatedBy, 'Alice');
+      expect(poll1.playerUpdates?.single.name, 'Alice');
+      expect(poll1.sharedQuestions?.length, 1);
+
+      // Publishing round_over cleans stale questions & players on Firebase RTDB
+      expect(
+        (await service.publishGameControl(
+          roomCode: '5511',
+          event: LobbyControlEvent(
+            action: 'round_over',
+            phase: GamePhase.lobby,
+            roundNumber: 2,
+            ts: DateTime.now().millisecondsSinceEpoch + 1000,
+          ),
+          relayBaseUrl: fbUrl,
+        ))
+            .isSuccess,
+        isTrue,
+      );
+
+      final poll2 = await service.pollRoom(
+        roomCode: '5511',
+        relayBaseUrl: fbUrl,
+      );
+      expect(poll2.isSuccess, isTrue);
+      expect(poll2.controlEvent?.action, 'round_over');
+      expect(poll2.sharedQuestions, isNull);
+      expect(poll2.playerUpdates, isNull);
+
+      // Verify default Firebase URL persists across GameController reload
+      final c1 = GameController(locationService: _FakeLocationService());
+      await c1.initialize();
+      await c1.setDefaultRelayBaseUrl(fbUrl);
+      expect(c1.isUsingFirebaseRelay, isTrue);
+      c1.dispose();
+
+      final c2 = GameController(locationService: _FakeLocationService());
+      await c2.initialize();
+      expect(c2.defaultRelayBaseUrl, fbUrl);
+      expect(c2.activeGame.lobby.relayBaseUrl, fbUrl);
+      c2.dispose();
     });
   });
 }

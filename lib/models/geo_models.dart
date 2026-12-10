@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 /// A platform-independent geographic coordinate in WGS84 degrees.
 class GeoPoint {
@@ -128,6 +130,217 @@ class DistrictBoundary {
       );
 }
 
+/// A named coastline, lake, reservoir, canal, or major river loaded from
+/// OpenStreetMap for Measuring: Coastline / Major Body of Water.
+class WaterFeature {
+  const WaterFeature({
+    required this.id,
+    required this.name,
+    required this.polylines,
+  });
+
+  final String id;
+  final String name;
+  final List<List<GeoPoint>> polylines;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'polylines': polylines
+            .map((line) => line.map((p) => p.toJson()).toList())
+            .toList(),
+      };
+
+  factory WaterFeature.fromJson(Map<String, dynamic> json) => WaterFeature(
+        id: json['id'] as String? ?? '',
+        name: json['name'] as String? ?? 'Water',
+        polylines: (json['polylines'] as List<dynamic>? ?? const [])
+            .whereType<List<dynamic>>()
+            .map(
+              (line) => line
+                  .whereType<Map<String, dynamic>>()
+                  .map(GeoPoint.fromJson)
+                  .toList(),
+            )
+            .where((line) => line.length >= 2)
+            .toList(),
+      );
+}
+
+/// Compact elevation grid (rounded integer meters above sea level) covering the
+/// game area bounding box, used for Measuring: Sea Level map contour clipping.
+///
+/// A 20×20 grid holds 400 integers (~1.6 KB JSON).
+class ElevationGrid {
+  const ElevationGrid({
+    required this.minLat,
+    required this.maxLat,
+    required this.minLng,
+    required this.maxLng,
+    required this.rows,
+    required this.cols,
+    required this.elevationsMeters,
+  });
+
+  final double minLat;
+  final double maxLat;
+  final double minLng;
+  final double maxLng;
+  final int rows;
+  final int cols;
+
+  /// Row-major elevations in meters above sea level:
+  /// index `r * cols + c` corresponds to
+  /// `lat = minLat + (r / (rows - 1)) * (maxLat - minLat)`,
+  /// `lng = minLng + (c / (cols - 1)) * (maxLng - minLng)`.
+  final List<int> elevationsMeters;
+
+  bool get isValid =>
+      rows >= 2 &&
+      cols >= 2 &&
+      maxLat > minLat &&
+      maxLng > minLng &&
+      elevationsMeters.length == rows * cols;
+
+  int elevationAt(int row, int col) => elevationsMeters[row * cols + col];
+
+  int get minElevationMeters {
+    if (elevationsMeters.isEmpty) return 0;
+    var best = elevationsMeters.first;
+    for (final v in elevationsMeters.skip(1)) {
+      if (v < best) best = v;
+    }
+    return best;
+  }
+
+  int get maxElevationMeters {
+    if (elevationsMeters.isEmpty) return 0;
+    var best = elevationsMeters.first;
+    for (final v in elevationsMeters.skip(1)) {
+      if (v > best) best = v;
+    }
+    return best;
+  }
+
+  /// Bilinearly interpolates elevation in meters at [point], returning `null`
+  /// if the grid is invalid or [point] lies outside the grid bounds.
+  double? sampleMeters(GeoPoint point) {
+    if (!isValid) return null;
+    final latSpan = maxLat - minLat;
+    final lngSpan = maxLng - minLng;
+    final u = (point.latitude - minLat) / latSpan;
+    final v = (point.longitude - minLng) / lngSpan;
+    if (u < -0.02 || u > 1.02 || v < -0.02 || v > 1.02) return null;
+
+    final rf = u.clamp(0.0, 1.0) * (rows - 1);
+    final cf = v.clamp(0.0, 1.0) * (cols - 1);
+    final r0 = rf.floor().clamp(0, rows - 2);
+    final c0 = cf.floor().clamp(0, cols - 2);
+    final fr = rf - r0;
+    final fc = cf - c0;
+
+    final e00 = elevationAt(r0, c0).toDouble();
+    final e01 = elevationAt(r0, c0 + 1).toDouble();
+    final e10 = elevationAt(r0 + 1, c0).toDouble();
+    final e11 = elevationAt(r0 + 1, c0 + 1).toDouble();
+
+    final bottom = e00 + (e01 - e00) * fc;
+    final top = e10 + (e11 - e10) * fc;
+    return bottom + (top - bottom) * fr;
+  }
+
+  /// Returns a downsampled copy with at most [maxDim] rows/cols (used to keep
+  /// Lobby setup transfer payloads compact while preserving local detail).
+  ElevationGrid downsample(int maxDim) {
+    if (!isValid || (rows <= maxDim && cols <= maxDim)) return this;
+    final targetRows = rows <= maxDim ? rows : maxDim;
+    final targetCols = cols <= maxDim ? cols : maxDim;
+    final out = List<int>.filled(targetRows * targetCols, 0);
+    for (var r = 0; r < targetRows; r++) {
+      final sr = (r * (rows - 1) / (targetRows - 1)).round().clamp(0, rows - 1);
+      for (var c = 0; c < targetCols; c++) {
+        final sc =
+            (c * (cols - 1) / (targetCols - 1)).round().clamp(0, cols - 1);
+        out[r * targetCols + c] = elevationAt(sr, sc);
+      }
+    }
+    return ElevationGrid(
+      minLat: minLat,
+      maxLat: maxLat,
+      minLng: minLng,
+      maxLng: maxLng,
+      rows: targetRows,
+      cols: targetCols,
+      elevationsMeters: out,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    if (elevationsMeters.length > 600) {
+      final data = ByteData(elevationsMeters.length * 2);
+      for (var i = 0; i < elevationsMeters.length; i++) {
+        final v = elevationsMeters[i].clamp(-32768, 32767);
+        data.setInt16(i * 2, v, Endian.little);
+      }
+      return {
+        'minLat': minLat,
+        'maxLat': maxLat,
+        'minLng': minLng,
+        'maxLng': maxLng,
+        'rows': rows,
+        'cols': cols,
+        'b64': base64Encode(data.buffer.asUint8List()),
+      };
+    }
+    return {
+      'minLat': minLat,
+      'maxLat': maxLat,
+      'minLng': minLng,
+      'maxLng': maxLng,
+      'rows': rows,
+      'cols': cols,
+      'm': elevationsMeters,
+    };
+  }
+
+  static ElevationGrid? fromJson(Map<String, dynamic>? json) {
+    if (json == null) return null;
+    final rows = (json['rows'] as num?)?.toInt() ?? 0;
+    final cols = (json['cols'] as num?)?.toInt() ?? 0;
+    List<int> raw;
+    final b64 = json['b64'] as String?;
+    if (b64 != null && b64.isNotEmpty) {
+      try {
+        final bytes = base64Decode(b64);
+        final count = bytes.length ~/ 2;
+        final bd = ByteData.sublistView(bytes);
+        raw = List<int>.generate(
+          count,
+          (i) => bd.getInt16(i * 2, Endian.little),
+          growable: false,
+        );
+      } catch (_) {
+        raw = const [];
+      }
+    } else {
+      raw = (json['m'] as List<dynamic>? ?? const [])
+          .whereType<num>()
+          .map((n) => n.round())
+          .toList();
+    }
+    final grid = ElevationGrid(
+      minLat: (json['minLat'] as num?)?.toDouble() ?? 0,
+      maxLat: (json['maxLat'] as num?)?.toDouble() ?? 0,
+      minLng: (json['minLng'] as num?)?.toDouble() ?? 0,
+      maxLng: (json['maxLng'] as num?)?.toDouble() ?? 0,
+      rows: rows,
+      cols: cols,
+      elevationsMeters: raw,
+    );
+    return grid.isValid ? grid : null;
+  }
+}
+
 /// A named geographic landmark (e.g. hospital, museum, library) used in Measuring questions.
 class LandmarkPin {
   const LandmarkPin({
@@ -251,6 +464,145 @@ class GeoMath {
       pts.add(destinationPoint(center, radiusMeters, bearing));
     }
     return pts;
+  }
+
+  /// Returns the closest point on the perimeter of any polygon ring in
+  /// [polygons] to [origin], along with its distance in meters.
+  static ({GeoPoint point, double distanceMeters})?
+      nearestPointOnPolygonsBoundary(
+    GeoPoint origin,
+    List<List<GeoPoint>> polygons,
+  ) =>
+      nearestPointOnPolylines(origin, polygons, closed: true);
+
+  /// Returns the closest point on any segment of [polylines] to [origin],
+  /// along with its distance in meters. When [closed] is `true`, each polyline
+  /// is treated as a closed polygon ring connecting `last` back to `first`.
+  static ({GeoPoint point, double distanceMeters})? nearestPointOnPolylines(
+    GeoPoint origin,
+    List<List<GeoPoint>> polylines, {
+    bool closed = false,
+  }) {
+    final cosLat0 = math.cos(toRadians(origin.latitude));
+    if (cosLat0.abs() < 1e-9) return null;
+
+    var bestDistSq = double.infinity;
+    var bestX = 0.0;
+    var bestY = 0.0;
+    var found = false;
+
+    for (final line in polylines) {
+      if (line.length < 2) continue;
+      final startIdx = closed ? 0 : 1;
+      var prev = closed ? line.last : line.first;
+      var prevX = earthRadiusMeters *
+          toRadians(prev.longitude - origin.longitude) *
+          cosLat0;
+      var prevY =
+          earthRadiusMeters * toRadians(prev.latitude - origin.latitude);
+
+      for (var i = startIdx; i < line.length; i++) {
+        final p = line[i];
+        final currX = earthRadiusMeters *
+            toRadians(p.longitude - origin.longitude) *
+            cosLat0;
+        final currY =
+            earthRadiusMeters * toRadians(p.latitude - origin.latitude);
+        final dx = currX - prevX;
+        final dy = currY - prevY;
+        final lenSq = dx * dx + dy * dy;
+        final t = lenSq <= 1e-12
+            ? 0.0
+            : (-(prevX * dx + prevY * dy) / lenSq).clamp(0.0, 1.0);
+        final projX = prevX + t * dx;
+        final projY = prevY + t * dy;
+        final distSq = projX * projX + projY * projY;
+        if (distSq < bestDistSq) {
+          bestDistSq = distSq;
+          bestX = projX;
+          bestY = projY;
+          found = true;
+        }
+        prevX = currX;
+        prevY = currY;
+      }
+    }
+
+    if (!found || !bestDistSq.isFinite) return null;
+    final nearestLat = origin.latitude + toDegrees(bestY / earthRadiusMeters);
+    final nearestLon = _normalizeLongitude(
+      origin.longitude + toDegrees(bestX / (earthRadiusMeters * cosLat0)),
+    );
+    final nearest = GeoPoint(nearestLat, nearestLon);
+    return (
+      point: nearest,
+      distanceMeters: haversineMeters(origin, nearest),
+    );
+  }
+
+  /// Simplifies a polyline using Ramer–Douglas–Peucker in local meters while
+  /// preserving its endpoints (and closed loop closure if first == last).
+  static List<GeoPoint> simplifyPolyline(
+    List<GeoPoint> points, {
+    double toleranceMeters = 35.0,
+    int maxPoints = 64,
+  }) {
+    if (points.length <= 2) return List<GeoPoint>.from(points);
+    final isClosed = haversineMeters(points.first, points.last) < 1.0;
+    final work = isClosed ? points.sublist(0, points.length - 1) : points;
+    if (work.length <= 2) return List<GeoPoint>.from(points);
+
+    final origin = work.first;
+    final cosLat0 = math.cos(toRadians(origin.latitude));
+    final xs = <double>[
+      for (final p in work)
+        earthRadiusMeters * toRadians(p.longitude - origin.longitude) * cosLat0,
+    ];
+    final ys = <double>[
+      for (final p in work)
+        earthRadiusMeters * toRadians(p.latitude - origin.latitude),
+    ];
+
+    List<int> rdp(int start, int end, double tolSq) {
+      if (end - start <= 1) return [start, end];
+      final ax = xs[start];
+      final ay = ys[start];
+      final dx = xs[end] - ax;
+      final dy = ys[end] - ay;
+      final lenSq = dx * dx + dy * dy;
+      var maxDistSq = -1.0;
+      var maxIdx = start;
+      for (var i = start + 1; i < end; i++) {
+        final px = xs[i] - ax;
+        final py = ys[i] - ay;
+        final t = lenSq <= 1e-12 ? 0.0 : ((px * dx + py * dy) / lenSq).clamp(0.0, 1.0);
+        final ex = px - t * dx;
+        final ey = py - t * dy;
+        final dSq = ex * ex + ey * ey;
+        if (dSq > maxDistSq) {
+          maxDistSq = dSq;
+          maxIdx = i;
+        }
+      }
+      if (maxDistSq > tolSq) {
+        final left = rdp(start, maxIdx, tolSq);
+        final right = rdp(maxIdx, end, tolSq);
+        return [...left.sublist(0, left.length - 1), ...right];
+      }
+      return [start, end];
+    }
+
+    var tol = toleranceMeters;
+    List<int> indices = rdp(0, work.length - 1, tol * tol);
+    while (indices.length > maxPoints && tol < 2000.0) {
+      tol *= 1.6;
+      indices = rdp(0, work.length - 1, tol * tol);
+    }
+    final result = [for (final i in indices) work[i]];
+    if (isClosed && result.length >= 2) {
+      result.add(result.first);
+    }
+    return result;
   }
 
   /// Formats a metric distance nicely (e.g., `450 m` or `3.2 km`).

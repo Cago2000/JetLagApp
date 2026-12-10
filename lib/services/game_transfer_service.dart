@@ -277,7 +277,11 @@ class GameTransferService {
       target = target.copyWith(districts: const []);
     }
     if (!options.includeLandmarks) {
-      target = target.copyWith(cachedLandmarks: const {});
+      target = target.copyWith(
+        cachedLandmarks: const {},
+        waterFeatures: const [],
+        clearElevationGrid: true,
+      );
     }
     if (!options.includeLobbyRules) {
       target = target.copyWith(
@@ -537,6 +541,7 @@ class GameTransferService {
       size: game.size,
       customHidingPeriodMinutes: game.customHidingPeriodMinutes,
       customHidingZoneRadiusMeters: game.customHidingZoneRadiusMeters,
+      disabledQuestionKeys: Set<String>.from(game.disabledQuestionKeys),
       role: game.role,
       gameAreaPoints: game.gameAreaPoints,
       selectedRegions: game.selectedRegions,
@@ -562,6 +567,8 @@ class GameTransferService {
       showStationHidingZones: game.showStationHidingZones,
       stationsFetchedAt: game.stationsFetchedAt,
       districts: game.districts,
+      waterFeatures: game.waterFeatures,
+      elevationGrid: game.elevationGrid?.downsample(32),
       cachedLandmarks: game.cachedLandmarks,
       lobby: GameLobbyState(
         enabled: keepRoomCode ? game.lobby.enabled : false,

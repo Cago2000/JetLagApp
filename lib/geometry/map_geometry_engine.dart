@@ -16,6 +16,7 @@ class MapGeometryEngine {
     required List<GeoPoint> gameAreaOuter,
     List<List<GeoPoint>> gameAreaPolygons = const [],
     required List<TrackedQuestion> questions,
+    ElevationGrid? elevationGrid,
   }) {
     final rawRings = gameAreaPolygons.isNotEmpty
         ? gameAreaPolygons.where((r) => r.length >= 3).toList()
@@ -51,7 +52,13 @@ class MapGeometryEngine {
 
     for (final q in questions) {
       if (!q.isActive || !q.isAnswerRevealed) continue;
-      final next = _applyQuestion(validGeom, gameGeom, q, origin);
+      final next = _applyQuestion(
+        validGeom,
+        gameGeom,
+        q,
+        origin,
+        elevationGrid: elevationGrid,
+      );
       if (next != null) {
         validGeom = _ensureValid(next);
       }
@@ -219,43 +226,7 @@ class MapGeometryEngine {
     final valid = _ensureValid(raw);
 
     final r = bufferMeters.abs();
-    final localCoords = ring.map((p) => _toLocal(p, origin)).toList();
-    final bandParts = <dts.Geometry>[];
-
-    for (var i = 0; i < localCoords.length; i++) {
-      final p0 = localCoords[i];
-      final p1 = localCoords[(i + 1) % localCoords.length];
-
-      // Vertex disc (12-gon)
-      const segs = 12;
-      final discCoords = <dts.Coordinate>[];
-      for (var s = 0; s < segs; s++) {
-        final theta = (2 * math.pi * s) / segs;
-        discCoords.add(
-          dts.Coordinate(p0.x + r * math.cos(theta), p0.y + r * math.sin(theta)),
-        );
-      }
-      discCoords.add(discCoords.first);
-      bandParts.add(_ensureValid(_gf.createPolygon4(discCoords, false)));
-
-      // Edge rectangle of half-width r
-      final dx = p1.x - p0.x;
-      final dy = p1.y - p0.y;
-      final len = math.sqrt(dx * dx + dy * dy);
-      if (len > 0.5) {
-        final nx = (-dy / len) * r;
-        final ny = (dx / len) * r;
-        final c1 = dts.Coordinate(p0.x + nx, p0.y + ny);
-        final c2 = dts.Coordinate(p1.x + nx, p1.y + ny);
-        final c3 = dts.Coordinate(p1.x - nx, p1.y - ny);
-        final c4 = dts.Coordinate(p0.x - nx, p0.y - ny);
-        bandParts.add(
-          _ensureValid(_gf.createPolygon4([c1, c2, c3, c4, c1], false)),
-        );
-      }
-    }
-
-    final band = _unionAll(bandParts);
+    final band = _buildRingBand(ring, r, origin);
     if (band == null) return ring;
 
     final buffered = bufferMeters > 0
@@ -322,19 +293,104 @@ class MapGeometryEngine {
     return false;
   }
 
+  /// Returns `true` if the circle centered at [center] with [radiusMeters]
+  /// intersects any remaining valid polygon in [analysis].
+  ///
+  /// Used for train stations: even when a station's point is outside the
+  /// remaining game area, it remains a possible hiding station as long as its
+  /// hiding zone circle still overlaps the remaining valid region.
+  static bool isCircleIntersectingValidRegion(
+    GeoPoint center,
+    double radiusMeters,
+    RegionAnalysis analysis,
+  ) {
+    if (analysis.validPolygons.isEmpty) return false;
+    if (radiusMeters <= 0) {
+      return isPointInValidRegion(center, analysis);
+    }
+    if (isPointInValidRegion(center, analysis)) return true;
+
+    final radiusSq = radiusMeters * radiusMeters;
+    for (final poly in analysis.validPolygons) {
+      if (_ringWithinDistanceMeters(poly.outer, center, radiusSq)) {
+        return true;
+      }
+      for (final hole in poly.holes) {
+        if (_ringWithinDistanceMeters(hole, center, radiusSq)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  static bool _ringWithinDistanceMeters(
+    List<GeoPoint> ring,
+    GeoPoint center,
+    double radiusSq,
+  ) {
+    if (ring.length < 2) return false;
+    final cosLat0 = math.cos(GeoMath.toRadians(center.latitude));
+    double prevX = GeoMath.earthRadiusMeters *
+        GeoMath.toRadians(ring.last.longitude - center.longitude) *
+        cosLat0;
+    double prevY = GeoMath.earthRadiusMeters *
+        GeoMath.toRadians(ring.last.latitude - center.latitude);
+
+    for (final p in ring) {
+      final currX = GeoMath.earthRadiusMeters *
+          GeoMath.toRadians(p.longitude - center.longitude) *
+          cosLat0;
+      final currY = GeoMath.earthRadiusMeters *
+          GeoMath.toRadians(p.latitude - center.latitude);
+      if (_originToSegmentDistSq(prevX, prevY, currX, currY) <= radiusSq) {
+        return true;
+      }
+      prevX = currX;
+      prevY = currY;
+    }
+    return false;
+  }
+
+  /// Squared distance from the origin (0, 0) to segment [(ax, ay), (bx, by)].
+  static double _originToSegmentDistSq(
+    double ax,
+    double ay,
+    double bx,
+    double by,
+  ) {
+    final dx = bx - ax;
+    final dy = by - ay;
+    final lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-12) {
+      return ax * ax + ay * ay;
+    }
+    final t = (-(ax * dx + ay * dy) / lenSq).clamp(0.0, 1.0);
+    final projX = ax + t * dx;
+    final projY = ay + t * dy;
+    return projX * projX + projY * projY;
+  }
+
   static dts.Geometry? _applyQuestion(
     dts.Geometry currentValid,
     dts.Geometry gameGeom,
     TrackedQuestion question,
-    GeoPoint origin,
-  ) {
+    GeoPoint origin, {
+    ElevationGrid? elevationGrid,
+  }) {
     if (currentValid.isEmpty()) return currentValid;
 
     return switch (question) {
       RadarQuestion q => _applyRadar(currentValid, q, origin),
       ThermometerQuestion q => _applyThermometer(currentValid, gameGeom, q, origin),
-      MeasuringQuestion q => _applyMeasuring(currentValid, q, origin),
+      MeasuringQuestion q => _applyMeasuring(
+          currentValid,
+          q,
+          origin,
+          fallbackElevationGrid: elevationGrid,
+        ),
       MatchingQuestion q => _applyMatching(currentValid, gameGeom, q, origin),
+      TentacleQuestion q => _applyTentacles(currentValid, gameGeom, q, origin),
     };
   }
 
@@ -407,6 +463,59 @@ class MapGeometryEngine {
     return _safeIntersection(currentValid, halfPlane);
   }
 
+  static dts.Geometry? _voronoiCellForIndex({
+    required int targetIndex,
+    required List<GeoPoint> points,
+    required dts.Geometry gameGeom,
+    required GeoPoint origin,
+  }) {
+    final target = points[targetIndex];
+    final targetLocal = _toLocal(target, origin);
+    final others = <({GeoPoint point, double dist})>[];
+    for (var i = 0; i < points.length; i++) {
+      if (i == targetIndex) continue;
+      final other = points[i];
+      final otherLocal = _toLocal(other, origin);
+      final dx = otherLocal.x - targetLocal.x;
+      final dy = otherLocal.y - targetLocal.y;
+      final dist = math.sqrt(dx * dx + dy * dy);
+      if (dist < 1.0) continue;
+      others.add((point: other, dist: dist));
+    }
+    if (others.isEmpty) return gameGeom;
+    others.sort((a, b) => a.dist.compareTo(b.dist));
+
+    dts.Geometry? voronoiCell = gameGeom;
+    for (final entry in others) {
+      if (voronoiCell == null || voronoiCell.isEmpty()) break;
+      final env = voronoiCell.getEnvelopeInternal();
+      final maxDx = math.max(
+        (targetLocal.x - env.minX).abs(),
+        (targetLocal.x - env.maxX).abs(),
+      );
+      final maxDy = math.max(
+        (targetLocal.y - env.minY).abs(),
+        (targetLocal.y - env.maxY).abs(),
+      );
+      final maxRadius = math.sqrt(maxDx * maxDx + maxDy * maxDy);
+      if (entry.dist > 2.0 * maxRadius + 1.0) {
+        break;
+      }
+      final halfPlane = _halfPlaneBetween(
+        pointA: target,
+        pointB: entry.point,
+        keepCloserToB: false,
+        gameGeom: gameGeom,
+        origin: origin,
+      );
+      if (halfPlane == null) continue;
+      voronoiCell = _safeIntersection(voronoiCell, halfPlane);
+      if (voronoiCell == null || voronoiCell.isEmpty()) break;
+      voronoiCell = _ensureValid(voronoiCell);
+    }
+    return voronoiCell;
+  }
+
   static dts.Geometry? _applyMatching(
     dts.Geometry currentValid,
     dts.Geometry gameGeom,
@@ -423,27 +532,61 @@ class MapGeometryEngine {
           : _safeDifference(currentValid, validDistrict);
     }
 
-    final target = q.seekerNearestLandmark;
-    if (target == null) return currentValid;
+    if (q.isStationNameLength) {
+      if (q.landmarks.isEmpty || q.landmarks.length != q.landmarkNames.length) {
+        return currentValid;
+      }
+      final targetLen = q.targetStationNameLength;
+      if (targetLen == null) return currentValid;
+
+      final matchingIndices = <int>[];
+      for (var i = 0; i < q.landmarks.length; i++) {
+        if (MatchingQuestion.stationNameLength(q.landmarkNames[i]) ==
+            targetLen) {
+          matchingIndices.add(i);
+        }
+      }
+      if (matchingIndices.isEmpty) {
+        return q.isSame ? _gf.createPolygon() : currentValid;
+      }
+      if (matchingIndices.length == q.landmarks.length) {
+        return q.isSame ? currentValid : _gf.createPolygon();
+      }
+
+      final cells = <dts.Geometry>[];
+      for (final idx in matchingIndices) {
+        final cell = _voronoiCellForIndex(
+          targetIndex: idx,
+          points: q.landmarks,
+          gameGeom: gameGeom,
+          origin: origin,
+        );
+        if (cell != null && !cell.isEmpty()) {
+          cells.add(_ensureValid(cell));
+        }
+      }
+      final matchingUnion = _unionAll(cells);
+      if (matchingUnion == null || matchingUnion.isEmpty()) {
+        return q.isSame ? _gf.createPolygon() : currentValid;
+      }
+      final validUnion = _ensureValid(matchingUnion);
+      return q.isSame
+          ? _safeIntersection(currentValid, validUnion)
+          : _safeDifference(currentValid, validUnion);
+    }
+
+    final targetIdx = q.seekerNearestLandmarkIndex;
+    if (targetIdx == null) return currentValid;
     if (q.landmarks.length == 1) {
       return q.isSame ? currentValid : _gf.createPolygon();
     }
 
-    dts.Geometry? voronoiCell = gameGeom;
-    for (final other in q.landmarks) {
-      if (GeoMath.haversineMeters(target, other) < 1.0) continue;
-      final halfPlane = _halfPlaneBetween(
-        pointA: target,
-        pointB: other,
-        keepCloserToB: false,
-        gameGeom: gameGeom,
-        origin: origin,
-      );
-      if (halfPlane == null) continue;
-      voronoiCell = _safeIntersection(voronoiCell!, halfPlane);
-      if (voronoiCell == null || voronoiCell.isEmpty()) break;
-      voronoiCell = _ensureValid(voronoiCell);
-    }
+    final voronoiCell = _voronoiCellForIndex(
+      targetIndex: targetIdx,
+      points: q.landmarks,
+      gameGeom: gameGeom,
+      origin: origin,
+    );
     if (voronoiCell == null || voronoiCell.isEmpty()) {
       return q.isSame ? _gf.createPolygon() : currentValid;
     }
@@ -453,14 +596,165 @@ class MapGeometryEngine {
         : _safeDifference(currentValid, voronoiCell);
   }
 
+  static dts.Geometry? _applyTentacles(
+    dts.Geometry currentValid,
+    dts.Geometry gameGeom,
+    TentacleQuestion q,
+    GeoPoint origin,
+  ) {
+    final ring =
+        GeoMath.circleRing(q.seekerPosition, q.radiusMeters, segments: 72);
+    final circle = _ringToDtsPolygon(ring, origin);
+    if (circle == null) return currentValid;
+    final validCircle = _ensureValid(circle);
+
+    if (!q.isInRange) {
+      // Answer is "Not in range" -> eliminate circle around seeker
+      return _safeDifference(currentValid, validCircle);
+    }
+
+    // Answer is [Name of place] -> keep circle AND Voronoi cell of that place
+    // among the in-range candidate places.
+    final insideCircle = _safeIntersection(currentValid, validCircle);
+    if (insideCircle == null || insideCircle.isEmpty()) return insideCircle;
+
+    final targetIdx = q.matchedCandidateIndex!;
+    if (q.candidateLocations.length <= 1) {
+      return insideCircle;
+    }
+
+    final voronoiCell = _voronoiCellForIndex(
+      targetIndex: targetIdx,
+      points: q.candidateLocations,
+      gameGeom: gameGeom,
+      origin: origin,
+    );
+    if (voronoiCell == null || voronoiCell.isEmpty()) {
+      return _gf.createPolygon();
+    }
+    return _safeIntersection(_ensureValid(insideCircle), voronoiCell);
+  }
+
+  static dts.Geometry? _buildRingBand(
+    List<GeoPoint> ring,
+    double radiusMeters,
+    GeoPoint origin, {
+    bool closed = true,
+  }) {
+    if (ring.length < 2 || radiusMeters <= 0) return null;
+    final localCoords = ring.map((p) => _toLocal(p, origin)).toList();
+    final bandParts = <dts.Geometry>[];
+    final r = radiusMeters;
+
+    for (var i = 0; i < localCoords.length; i++) {
+      final p0 = localCoords[i];
+
+      // Vertex disc (12-gon)
+      const segs = 12;
+      final discCoords = <dts.Coordinate>[];
+      for (var s = 0; s < segs; s++) {
+        final theta = (2 * math.pi * s) / segs;
+        discCoords.add(
+          dts.Coordinate(p0.x + r * math.cos(theta), p0.y + r * math.sin(theta)),
+        );
+      }
+      discCoords.add(discCoords.first);
+      bandParts.add(_ensureValid(_gf.createPolygon4(discCoords, false)));
+
+      // Edge rectangle of half-width r (skip closing segment for open polylines)
+      if (!closed && i == localCoords.length - 1) continue;
+      final p1 = localCoords[(i + 1) % localCoords.length];
+      final dx = p1.x - p0.x;
+      final dy = p1.y - p0.y;
+      final len = math.sqrt(dx * dx + dy * dy);
+      if (len > 0.5) {
+        final nx = (-dy / len) * r;
+        final ny = (dx / len) * r;
+        final c1 = dts.Coordinate(p0.x + nx, p0.y + ny);
+        final c2 = dts.Coordinate(p1.x + nx, p1.y + ny);
+        final c3 = dts.Coordinate(p1.x - nx, p1.y - ny);
+        final c4 = dts.Coordinate(p0.x - nx, p0.y - ny);
+        bandParts.add(
+          _ensureValid(_gf.createPolygon4([c1, c2, c3, c4, c1], false)),
+        );
+      }
+    }
+
+    return _unionAll(bandParts);
+  }
+
   static dts.Geometry? _applyMeasuring(
     dts.Geometry currentValid,
     MeasuringQuestion q,
-    GeoPoint origin,
-  ) {
-    if (q.landmarks.isEmpty) return currentValid;
+    GeoPoint origin, {
+    ElevationGrid? fallbackElevationGrid,
+  }) {
+    if (q.isSeaLevelMeasuring) {
+      dts.Geometry? closerGeom;
+      if (q.seaLevelPolygons.isNotEmpty) {
+        final parts = <dts.Geometry>[];
+        for (final poly in q.seaLevelPolygons) {
+          final dtsPoly = _geoPolygonToDtsPolygon(poly, origin);
+          if (dtsPoly != null && !dtsPoly.isEmpty()) {
+            parts.add(_ensureValid(dtsPoly));
+          }
+        }
+        closerGeom = _unionAll(parts);
+      } else {
+        final grid = (q.elevationGrid?.isValid ?? false)
+            ? q.elevationGrid
+            : ((fallbackElevationGrid?.isValid ?? false)
+                ? fallbackElevationGrid
+                : null);
+        if (grid == null) return currentValid;
+        closerGeom = _buildElevationCloserRegion(
+          grid,
+          q.seekerElevationMeters!,
+          origin,
+        );
+      }
+      if (closerGeom == null || closerGeom.isEmpty()) {
+        return q.isCloser ? _gf.createPolygon() : currentValid;
+      }
+      return q.isCloser
+          ? _safeIntersection(currentValid, closerGeom)
+          : _safeDifference(currentValid, closerGeom);
+    }
+
     final seekerDist = q.seekerNearestDistanceMeters;
     if (seekerDist <= 0) return currentValid;
+
+    if (q.borderPolygons.isNotEmpty) {
+      final bands = <dts.Geometry>[];
+      for (final ring in q.borderPolygons) {
+        final band = _buildRingBand(ring, seekerDist, origin, closed: true);
+        if (band != null && !band.isEmpty()) {
+          bands.add(_ensureValid(band));
+        }
+      }
+      final unionBand = _unionAll(bands);
+      if (unionBand == null) return currentValid;
+      return q.isCloser
+          ? _safeIntersection(currentValid, unionBand)
+          : _safeDifference(currentValid, unionBand);
+    }
+
+    if (q.waterPolylines.isNotEmpty) {
+      final bands = <dts.Geometry>[];
+      for (final line in q.waterPolylines) {
+        final band = _buildRingBand(line, seekerDist, origin, closed: false);
+        if (band != null && !band.isEmpty()) {
+          bands.add(_ensureValid(band));
+        }
+      }
+      final unionBand = _unionAll(bands);
+      if (unionBand == null) return currentValid;
+      return q.isCloser
+          ? _safeIntersection(currentValid, unionBand)
+          : _safeDifference(currentValid, unionBand);
+    }
+
+    if (q.landmarks.isEmpty) return currentValid;
 
     dts.Geometry? unionArea;
     for (final landmark in q.landmarks) {
@@ -477,6 +771,394 @@ class MapGeometryEngine {
     return q.isCloser
         ? _safeIntersection(currentValid, unionArea)
         : _safeDifference(currentValid, unionArea);
+  }
+
+  /// Extracts smoothed, simplified geographic polygons representing the region
+  /// where `elevation <= thresholdMeters` (i.e. LOWER than the Seeker),
+  /// optionally clipped to [clipPolygons] (the game area) so synced Lobby
+  /// payloads stay compact and fast to render.
+  static List<GeoPolygon> buildElevationContourPolygons({
+    required ElevationGrid grid,
+    required double thresholdMeters,
+    List<List<GeoPoint>> clipPolygons = const [],
+  }) {
+    if (!grid.isValid) return const [];
+    final validClips = clipPolygons.where((r) => r.length >= 3).toList();
+    final origin = validClips.isNotEmpty
+        ? _computeCentroid([for (final r in validClips) ...r])
+        : GeoPoint(
+            (grid.minLat + grid.maxLat) * 0.5,
+            (grid.minLng + grid.maxLng) * 0.5,
+          );
+
+    var geom = _buildElevationCloserRegion(grid, thresholdMeters, origin);
+    if (geom == null || geom.isEmpty()) return const [];
+
+    if (validClips.isNotEmpty) {
+      final clipGeoms = <dts.Geometry>[];
+      for (final ring in validClips) {
+        final p = _ringToDtsPolygon(ring, origin);
+        if (p != null) clipGeoms.add(_ensureValid(p));
+      }
+      final clipUnion = _unionAll(clipGeoms);
+      if (clipUnion != null && !clipUnion.isEmpty()) {
+        geom = _safeIntersection(_ensureValid(geom), _ensureValid(clipUnion));
+        if (geom == null || geom.isEmpty()) return const [];
+      }
+    }
+
+    return _extractPolygons(_ensureValid(geom), origin);
+  }
+
+  static dts.Geometry? _geoPolygonToDtsPolygon(
+    GeoPolygon poly,
+    GeoPoint origin,
+  ) {
+    final shell = _ringToDtsPolygon(poly.outer, origin);
+    if (shell == null) return null;
+    dts.Geometry result = _ensureValid(shell);
+    for (final h in poly.holes) {
+      if (h.length < 3) continue;
+      final holePoly = _ringToDtsPolygon(h, origin);
+      if (holePoly == null) continue;
+      final diff = _safeDifference(result, _ensureValid(holePoly));
+      if (diff != null) {
+        result = _ensureValid(diff);
+      }
+    }
+    return result;
+  }
+
+  /// Extracts the smooth contour region where `elevation <= thresholdMeters`
+  /// from [grid] using sentinel-padded, edge-stitched Marching Squares +
+  /// Chaikin curve smoothing + RDP simplification.
+  static dts.Geometry? _buildElevationCloserRegion(
+    ElevationGrid grid,
+    double thresholdMeters,
+    GeoPoint origin,
+  ) {
+    if (!grid.isValid) return null;
+    final rows = grid.rows;
+    final cols = grid.cols;
+    final dLat = (grid.maxLat - grid.minLat) / (rows - 1);
+    final dLng = (grid.maxLng - grid.minLng) / (cols - 1);
+
+    // Pad with a 1-cell +infinity sentinel border so every iso-contour loop is
+    // guaranteed to close cleanly without open boundary-walking edge cases.
+    final pRows = rows + 2;
+    final pCols = cols + 2;
+    const sentinel = 1e9;
+    final epsLat = dLat * 0.001;
+    final epsLng = dLng * 0.001;
+
+    final lats = List<double>.generate(pRows, (pr) {
+      if (pr == 0) return grid.minLat - epsLat;
+      if (pr == pRows - 1) return grid.maxLat + epsLat;
+      return grid.minLat + (pr - 1) * dLat;
+    });
+    final lngs = List<double>.generate(pCols, (pc) {
+      if (pc == 0) return grid.minLng - epsLng;
+      if (pc == pCols - 1) return grid.maxLng + epsLng;
+      return grid.minLng + (pc - 1) * dLng;
+    });
+
+    final vals = List<double>.filled(pRows * pCols, sentinel);
+    for (var r = 0; r < rows; r++) {
+      for (var c = 0; c < cols; c++) {
+        var v = grid.elevationAt(r, c).toDouble();
+        // Perturb exact threshold ties slightly inside so every straddling edge
+        // has a single well-defined crossing and zero degenerate loops.
+        if ((v - thresholdMeters).abs() < 1e-6) {
+          v = thresholdMeters - 1e-4;
+        }
+        vals[(r + 1) * pCols + (c + 1)] = v;
+      }
+    }
+
+    int hEdgeId(int pr, int pc) => (pr * pCols + pc) * 2;
+    int vEdgeId(int pr, int pc) => (pr * pCols + pc) * 2 + 1;
+
+    final edgeCoords = <int, dts.Coordinate>{};
+    final nextEdge = <int, int>{};
+
+    dts.Coordinate edgePoint(
+      int edgeId,
+      int rA,
+      int cA,
+      double vA,
+      int rB,
+      int cB,
+      double vB,
+    ) {
+      final existing = edgeCoords[edgeId];
+      if (existing != null) return existing;
+      final denom = vB - vA;
+      final t = denom.abs() < 1e-9
+          ? 0.5
+          : ((thresholdMeters - vA) / denom).clamp(0.0, 1.0);
+      final lat = lats[rA] + (lats[rB] - lats[rA]) * t;
+      final lng = lngs[cA] + (lngs[cB] - lngs[cA]) * t;
+      final coord = _toLocal(GeoPoint(lat, lng), origin);
+      edgeCoords[edgeId] = coord;
+      return coord;
+    }
+
+    for (var pr = 0; pr < pRows - 1; pr++) {
+      for (var pc = 0; pc < pCols - 1; pc++) {
+        final v0 = vals[pr * pCols + pc];
+        final v1 = vals[pr * pCols + pc + 1];
+        final v2 = vals[(pr + 1) * pCols + pc + 1];
+        final v3 = vals[(pr + 1) * pCols + pc];
+
+        final mask = (v0 <= thresholdMeters ? 1 : 0) |
+            (v1 <= thresholdMeters ? 2 : 0) |
+            (v2 <= thresholdMeters ? 4 : 0) |
+            (v3 <= thresholdMeters ? 8 : 0);
+        if (mask == 0 || mask == 15) continue;
+
+        int e0() {
+          final id = hEdgeId(pr, pc);
+          edgePoint(id, pr, pc, v0, pr, pc + 1, v1);
+          return id;
+        }
+
+        int e1() {
+          final id = vEdgeId(pr, pc + 1);
+          edgePoint(id, pr, pc + 1, v1, pr + 1, pc + 1, v2);
+          return id;
+        }
+
+        int e2() {
+          final id = hEdgeId(pr + 1, pc);
+          edgePoint(id, pr + 1, pc, v3, pr + 1, pc + 1, v2);
+          return id;
+        }
+
+        int e3() {
+          final id = vEdgeId(pr, pc);
+          edgePoint(id, pr, pc, v0, pr + 1, pc, v3);
+          return id;
+        }
+
+        void addSeg(int from, int to) {
+          nextEdge[from] = to;
+        }
+
+        // Every directed segment keeps the `elevation <= thresholdMeters`
+        // interior on its LEFT (so outer valleys are CCW and hilltop holes CW).
+        switch (mask) {
+          case 1:
+            addSeg(e0(), e3());
+          case 2:
+            addSeg(e1(), e0());
+          case 3:
+            addSeg(e1(), e3());
+          case 4:
+            addSeg(e2(), e1());
+          case 5:
+            final vCenter = (v0 + v1 + v2 + v3) * 0.25;
+            if (vCenter <= thresholdMeters) {
+              addSeg(e0(), e1());
+              addSeg(e2(), e3());
+            } else {
+              addSeg(e0(), e3());
+              addSeg(e2(), e1());
+            }
+          case 6:
+            addSeg(e2(), e0());
+          case 7:
+            addSeg(e2(), e3());
+          case 8:
+            addSeg(e3(), e2());
+          case 9:
+            addSeg(e0(), e2());
+          case 10:
+            final vCenter = (v0 + v1 + v2 + v3) * 0.25;
+            if (vCenter <= thresholdMeters) {
+              addSeg(e3(), e0());
+              addSeg(e1(), e2());
+            } else {
+              addSeg(e1(), e0());
+              addSeg(e3(), e2());
+            }
+          case 11:
+            addSeg(e1(), e2());
+          case 12:
+            addSeg(e3(), e1());
+          case 13:
+            addSeg(e0(), e1());
+          case 14:
+            addSeg(e3(), e0());
+        }
+      }
+    }
+
+    if (nextEdge.isEmpty) return null;
+
+    // Estimate cell size in meters for adaptive smoothing & speckle filtering.
+    final c00 = _toLocal(GeoPoint(grid.minLat, grid.minLng), origin);
+    final c11 = _toLocal(GeoPoint(grid.minLat + dLat, grid.minLng + dLng), origin);
+    final cellW = (c11.x - c00.x).abs();
+    final cellH = (c11.y - c00.y).abs();
+    final cellSpan = math.max(math.min(cellW, cellH), 5.0);
+    final minLoopAreaSqM = math.max(cellW * cellH * 0.15, 250.0);
+    final rdpToleranceMeters = (cellSpan * 0.12).clamp(4.0, 25.0);
+
+    // Walk all closed loops in O(E) time.
+    final visited = <int>{};
+    final loops = <({List<dts.Coordinate> coords, double signedArea})>[];
+    for (final startId in nextEdge.keys) {
+      if (!visited.add(startId)) continue;
+      final raw = <dts.Coordinate>[];
+      var cur = startId;
+      while (true) {
+        final pt = edgeCoords[cur];
+        if (pt != null) raw.add(pt);
+        final nxt = nextEdge[cur];
+        if (nxt == null || nxt == startId) break;
+        if (!visited.add(nxt)) break;
+        cur = nxt;
+      }
+      if (raw.length < 3) continue;
+      final area = _signedAreaLocal(raw);
+      if (area.abs() < minLoopAreaSqM) continue;
+
+      // Apply 2 passes of Chaikin corner-cutting to remove stair-step kinks,
+      // then simplify with local RDP to keep polygon counts light & crisp.
+      var smoothed = _chaikinSmoothClosed(raw, passes: 2);
+      smoothed = _simplifyClosedLocal(
+        smoothed,
+        toleranceMeters: rdpToleranceMeters,
+        maxPoints: 120,
+      );
+      if (smoothed.length < 3) continue;
+      loops.add((coords: smoothed, signedArea: area));
+    }
+
+    if (loops.isEmpty) return null;
+
+    // Sort largest |area| first so arbitrary nesting (valley -> hilltop hole ->
+    // crater valley) resolves cleanly via sequential union / difference.
+    loops.sort((a, b) => b.signedArea.abs().compareTo(a.signedArea.abs()));
+
+    dts.Geometry? result;
+    for (final loop in loops) {
+      final closed = List<dts.Coordinate>.from(loop.coords)
+        ..add(loop.coords.first);
+      final poly = _ensureValid(_gf.createPolygon4(closed, false));
+      if (poly.isEmpty() || poly.getArea() < 1e-2) continue;
+      if (loop.signedArea > 0) {
+        result = result == null
+            ? poly
+            : _ensureValid(_safeUnion(result, poly) ?? result);
+      } else if (result != null) {
+        final diff = _safeDifference(result, poly);
+        if (diff != null) {
+          result = _ensureValid(diff);
+        }
+      }
+    }
+    return result;
+  }
+
+  static double _signedAreaLocal(List<dts.Coordinate> ring) {
+    if (ring.length < 3) return 0;
+    var sum = 0.0;
+    for (var i = 0; i < ring.length; i++) {
+      final a = ring[i];
+      final b = ring[(i + 1) % ring.length];
+      sum += (a.x * b.y) - (b.x * a.y);
+    }
+    return sum * 0.5;
+  }
+
+  static List<dts.Coordinate> _chaikinSmoothClosed(
+    List<dts.Coordinate> ring, {
+    int passes = 2,
+  }) {
+    var current = ring;
+    for (var pass = 0; pass < passes; pass++) {
+      if (current.length < 3 || current.length > 600) break;
+      final next = <dts.Coordinate>[];
+      final n = current.length;
+      for (var i = 0; i < n; i++) {
+        final p0 = current[i];
+        final p1 = current[(i + 1) % n];
+        next.add(
+          dts.Coordinate(
+            0.75 * p0.x + 0.25 * p1.x,
+            0.75 * p0.y + 0.25 * p1.y,
+          ),
+        );
+        next.add(
+          dts.Coordinate(
+            0.25 * p0.x + 0.75 * p1.x,
+            0.25 * p0.y + 0.75 * p1.y,
+          ),
+        );
+      }
+      current = next;
+    }
+    return current;
+  }
+
+  static List<dts.Coordinate> _simplifyClosedLocal(
+    List<dts.Coordinate> ring, {
+    required double toleranceMeters,
+    int maxPoints = 120,
+  }) {
+    if (ring.length <= 4) return ring;
+
+    List<dts.Coordinate> rdp(List<dts.Coordinate> pts, double tol) {
+      if (pts.length <= 2) return pts;
+      final a = pts.first;
+      final b = pts.last;
+      final dx = b.x - a.x;
+      final dy = b.y - a.y;
+      final lenSq = dx * dx + dy * dy;
+      var maxDistSq = -1.0;
+      var maxIdx = 0;
+      for (var i = 1; i < pts.length - 1; i++) {
+        final p = pts[i];
+        double distSq;
+        if (lenSq <= 1e-12) {
+          final ex = p.x - a.x;
+          final ey = p.y - a.y;
+          distSq = ex * ex + ey * ey;
+        } else {
+          final t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq)
+              .clamp(0.0, 1.0);
+          final px = a.x + t * dx;
+          final py = a.y + t * dy;
+          final ex = p.x - px;
+          final ey = p.y - py;
+          distSq = ex * ex + ey * ey;
+        }
+        if (distSq > maxDistSq) {
+          maxDistSq = distSq;
+          maxIdx = i;
+        }
+      }
+      if (maxDistSq > tol * tol) {
+        final left = rdp(pts.sublist(0, maxIdx + 1), tol);
+        final right = rdp(pts.sublist(maxIdx), tol);
+        return [...left.sublist(0, left.length - 1), ...right];
+      }
+      return [a, b];
+    }
+
+    // Split closed loop at the pair of farthest vertices for clean RDP
+    final closed = [...ring, ring.first];
+    var tol = toleranceMeters;
+    var simplified = rdp(closed, tol);
+    while (simplified.length - 1 > maxPoints && tol < 5000.0) {
+      tol *= 1.5;
+      simplified = rdp(closed, tol);
+    }
+    if (simplified.length > 1 && simplified.first == simplified.last) {
+      simplified.removeLast();
+    }
+    return simplified.length >= 3 ? simplified : ring;
   }
 
   static List<GeoPolygon> _buildOutsideMask(

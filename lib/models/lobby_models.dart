@@ -1,5 +1,6 @@
 import '../geometry/map_geometry_engine.dart';
 import 'geo_models.dart';
+import 'question_models.dart';
 
 enum PlayerRole {
   seeker('Seeker'),
@@ -119,7 +120,9 @@ class GameLobbyState {
     this.players = const [],
   });
 
-  static const String defaultRelayBaseUrl = 'https://ntfy.sh';
+  static const String defaultRelayBaseUrl =
+      'https://jetlagapp-10c0e-default-rtdb.europe-west1.firebasedatabase.app';
+  static const String legacyNtfyRelayBaseUrl = 'https://ntfy.sh';
 
   final bool enabled;
   final bool isHost;
@@ -302,8 +305,8 @@ class AutoAnswerEngine {
     );
   }
 
-  /// Evaluates Measuring: true (Closer) if Hider's nearest landmark distance
-  /// is strictly less than Seeker's nearest landmark distance.
+  /// Evaluates Measuring: true (Closer) if Hider's distance to sea level,
+  /// nearest landmark, city border, or major body of water is strictly less than Seeker's.
   static ({
     bool isCloser,
     double seekerMinMeters,
@@ -312,7 +315,60 @@ class AutoAnswerEngine {
     required GeoPoint seekerPosition,
     required GeoPoint hiderPosition,
     required List<GeoPoint> landmarks,
+    List<List<GeoPoint>> borderPolygons = const [],
+    List<List<GeoPoint>> waterPolylines = const [],
+    double? seekerElevationMeters,
+    double? hiderElevationMeters,
+    ElevationGrid? elevationGrid,
   }) {
+    if (seekerElevationMeters != null ||
+        hiderElevationMeters != null ||
+        elevationGrid != null) {
+      final sElev =
+          seekerElevationMeters ?? elevationGrid?.sampleMeters(seekerPosition);
+      final hElev =
+          hiderElevationMeters ?? elevationGrid?.sampleMeters(hiderPosition);
+      if (sElev == null || hElev == null) return null;
+      return (
+        isCloser: hElev < sElev,
+        seekerMinMeters: sElev,
+        hiderMinMeters: hElev,
+      );
+    }
+    if (borderPolygons.isNotEmpty) {
+      final seekerNearest = GeoMath.nearestPointOnPolygonsBoundary(
+        seekerPosition,
+        borderPolygons,
+      );
+      final hiderNearest = GeoMath.nearestPointOnPolygonsBoundary(
+        hiderPosition,
+        borderPolygons,
+      );
+      if (seekerNearest == null || hiderNearest == null) return null;
+      return (
+        isCloser: hiderNearest.distanceMeters < seekerNearest.distanceMeters,
+        seekerMinMeters: seekerNearest.distanceMeters,
+        hiderMinMeters: hiderNearest.distanceMeters,
+      );
+    }
+    if (waterPolylines.isNotEmpty) {
+      final seekerNearest = GeoMath.nearestPointOnPolylines(
+        seekerPosition,
+        waterPolylines,
+        closed: false,
+      );
+      final hiderNearest = GeoMath.nearestPointOnPolylines(
+        hiderPosition,
+        waterPolylines,
+        closed: false,
+      );
+      if (seekerNearest == null || hiderNearest == null) return null;
+      return (
+        isCloser: hiderNearest.distanceMeters < seekerNearest.distanceMeters,
+        seekerMinMeters: seekerNearest.distanceMeters,
+        hiderMinMeters: hiderNearest.distanceMeters,
+      );
+    }
     if (landmarks.isEmpty) return null;
     var seekerMin = double.infinity;
     var hiderMin = double.infinity;
@@ -407,6 +463,99 @@ class AutoAnswerEngine {
       isSame: isSame,
       seekerDistrict: seekerDistrict,
       hiderDistrict: hiderDistrict,
+    );
+  }
+
+  /// Evaluates Matching (Station Name Length): true (Same) if Hider's nearest
+  /// station has the same character length as Seeker's nearest station.
+  static ({
+    bool isSame,
+    int seekerNearestIndex,
+    int hiderNearestIndex,
+    String seekerStationName,
+    String hiderStationName,
+    int seekerLength,
+    int hiderLength,
+    double seekerMinMeters,
+    double hiderMinMeters,
+  })? evaluateMatchingStationNameLength({
+    required GeoPoint seekerPosition,
+    required GeoPoint hiderPosition,
+    required List<GeoPoint> stationLocations,
+    required List<String> stationNames,
+  }) {
+    if (stationLocations.isEmpty ||
+        stationLocations.length != stationNames.length) {
+      return null;
+    }
+    final nearest = evaluateMatchingLandmark(
+      seekerPosition: seekerPosition,
+      hiderPosition: hiderPosition,
+      landmarks: stationLocations,
+    );
+    if (nearest == null) return null;
+    final seekerName = stationNames[nearest.seekerNearestIndex];
+    final hiderName = stationNames[nearest.hiderNearestIndex];
+    final seekerLen = MatchingQuestion.stationNameLength(seekerName);
+    final hiderLen = MatchingQuestion.stationNameLength(hiderName);
+    return (
+      isSame: seekerLen == hiderLen,
+      seekerNearestIndex: nearest.seekerNearestIndex,
+      hiderNearestIndex: nearest.hiderNearestIndex,
+      seekerStationName: seekerName,
+      hiderStationName: hiderName,
+      seekerLength: seekerLen,
+      hiderLength: hiderLen,
+      seekerMinMeters: nearest.seekerMinMeters,
+      hiderMinMeters: nearest.hiderMinMeters,
+    );
+  }
+
+  /// Evaluates Tentacles:
+  /// - If Hider is outside [radiusMeters] of [seekerPosition] (or no in-range
+  ///   candidates exist), returns `isInRange: false` (`"Not in range"`).
+  /// - Otherwise returns the in-range candidate closest to [hiderPosition].
+  static ({
+    bool isInRange,
+    int? matchedIndex,
+    String? matchedName,
+    double seekerToHiderMeters,
+    double? hiderToMatchedMeters,
+  }) evaluateTentacles({
+    required GeoPoint seekerPosition,
+    required GeoPoint hiderPosition,
+    required double radiusMeters,
+    required List<GeoPoint> candidateLocations,
+    required List<String> candidateNames,
+  }) {
+    final distToHider = GeoMath.haversineMeters(seekerPosition, hiderPosition);
+    if (distToHider > radiusMeters ||
+        candidateLocations.isEmpty ||
+        candidateLocations.length != candidateNames.length) {
+      return (
+        isInRange: false,
+        matchedIndex: null,
+        matchedName: null,
+        seekerToHiderMeters: distToHider,
+        hiderToMatchedMeters: null,
+      );
+    }
+    var bestIdx = 0;
+    var bestDist =
+        GeoMath.haversineMeters(hiderPosition, candidateLocations.first);
+    for (var i = 1; i < candidateLocations.length; i++) {
+      final d = GeoMath.haversineMeters(hiderPosition, candidateLocations[i]);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    return (
+      isInRange: true,
+      matchedIndex: bestIdx,
+      matchedName: candidateNames[bestIdx],
+      seekerToHiderMeters: distToHider,
+      hiderToMatchedMeters: bestDist,
     );
   }
 }
