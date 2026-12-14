@@ -194,10 +194,21 @@ class LobbySyncService {
   /// tests inject a custom mock `http.Client`).
   bool get supportsRealtimeStream => !_hasCustomClient;
 
+  /// Length of generated room codes. Codes are the only thing protecting a
+  /// room on the shared database, so they must be unguessable (~50 bits).
+  static const int roomCodeLength = 10;
+
+  /// Characters used in generated room codes (no 0/O/1/I to avoid mix-ups).
+  static const String roomCodeAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
   static String generateRoomCode() {
     final rng = math.Random.secure();
-    final digits = 1000 + rng.nextInt(9000);
-    return '$digits';
+    return String.fromCharCodes(
+      List.generate(
+        roomCodeLength,
+        (_) => roomCodeAlphabet.codeUnitAt(rng.nextInt(roomCodeAlphabet.length)),
+      ),
+    );
   }
 
   /// Normalizes a user-entered or legacy room code, stripping any old `JET-` prefix.

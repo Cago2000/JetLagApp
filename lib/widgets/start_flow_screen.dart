@@ -378,11 +378,14 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                   const SizedBox(height: 20),
                   TextField(
                     controller: _joinCodeController,
-                    keyboardType: TextInputType.number,
-                    maxLength: 4,
+                    keyboardType: TextInputType.visiblePassword,
+                    textCapitalization: TextCapitalization.characters,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    maxLength: 14,
                     decoration: const InputDecoration(
-                      labelText: '4-Digit Room Code',
-                      hintText: 'e.g. 4821',
+                      labelText: 'Room Code',
+                      hintText: 'e.g. K7M2QX9TPA',
                       counterText: '',
                       border: OutlineInputBorder(),
                     ),

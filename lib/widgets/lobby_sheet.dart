@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/lobby_models.dart';
 import '../state/game_controller.dart';
+import 'lobby_invite_sheet.dart';
 
 Future<void> showLobbySheet(BuildContext context, GameController controller) {
   return showModalBottomSheet<void>(
@@ -165,7 +166,7 @@ class _LobbyPanelState extends State<LobbyPanel> {
             if (widget.showRoomCodeSection) ...[
               if (isHostMode) ...[
                 Text(
-                  'Game setup is published automatically. Share this 4-digit room code or change it anytime.',
+                  'Game setup is published automatically. Share this room code (or the QR code) or change it anytime.',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 8),
@@ -174,11 +175,14 @@ class _LobbyPanelState extends State<LobbyPanel> {
                     Expanded(
                       child: TextField(
                         controller: _roomController,
-                        keyboardType: TextInputType.number,
-                        maxLength: 4,
+                        keyboardType: TextInputType.visiblePassword,
+                        textCapitalization: TextCapitalization.characters,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        maxLength: 14,
                         decoration: const InputDecoration(
-                          labelText: '4-Digit Room Code',
-                          hintText: 'e.g. 4821',
+                          labelText: 'Room Code',
+                          hintText: 'e.g. K7M2QX9TPA',
                           counterText: '',
                           border: OutlineInputBorder(),
                           isDense: true,
@@ -199,7 +203,20 @@ class _LobbyPanelState extends State<LobbyPanel> {
                     ),
                     const SizedBox(width: 4),
                     IconButton(
-                      tooltip: 'Generate New 4-Digit Code',
+                      tooltip: 'Show Invite QR Code',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 36,
+                        height: 36,
+                      ),
+                      padding: EdgeInsets.zero,
+                      onPressed: lobby.roomCode.trim().isEmpty
+                          ? null
+                          : () => showLobbyInviteSheet(context, controller),
+                      icon: const Icon(Icons.qr_code_2, size: 22),
+                    ),
+                    IconButton(
+                      tooltip: 'Generate New Room Code',
                       visualDensity: VisualDensity.compact,
                       constraints: const BoxConstraints.tightFor(
                         width: 36,
@@ -226,7 +243,7 @@ class _LobbyPanelState extends State<LobbyPanel> {
                 ),
               ] else ...[
                 Text(
-                  'Connected 4-digit room code. Enter another code to switch rooms.',
+                  'Connected room code. Enter another code to switch rooms.',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 8),
@@ -235,11 +252,14 @@ class _LobbyPanelState extends State<LobbyPanel> {
                     Expanded(
                       child: TextField(
                         controller: _roomController,
-                        keyboardType: TextInputType.number,
-                        maxLength: 4,
+                        keyboardType: TextInputType.visiblePassword,
+                        textCapitalization: TextCapitalization.characters,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        maxLength: 14,
                         decoration: const InputDecoration(
-                          labelText: '4-Digit Room Code',
-                          hintText: 'e.g. 4821',
+                          labelText: 'Room Code',
+                          hintText: 'e.g. K7M2QX9TPA',
                           counterText: '',
                           border: OutlineInputBorder(),
                           isDense: true,
