@@ -7,11 +7,15 @@ import 'package:material_ui/material_ui.dart';
 import '../geometry/map_geometry_engine.dart';
 import '../models/game_models.dart';
 import '../models/geo_models.dart';
+import '../models/lobby_models.dart' show GroupGpsReading;
+import '../models/map_layer_models.dart';
 import '../models/question_models.dart';
 import '../models/station_models.dart';
 import '../state/game_controller.dart';
+import 'gps_info_popup.dart';
 import 'hider_question_dialog.dart';
 import 'question_sheets.dart';
+import 'sea_level_overlay.dart';
 import 'station_sheet.dart';
 
 typedef MapCanvasBuilder = Widget Function(
@@ -950,7 +954,8 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
       );
     }
 
-    // 7.5 Lobby Team Group Pins (Seeker Group & conditional Hider Group)
+    // 7.5 Lobby Team Group Pins (Seeker Group & conditional Hider Group).
+    // Only pins that are visible are rendered, so only those are tappable.
     if (game.lobby.enabled) {
       final seekerGps = game.lobby.seekerGroupGps;
       if (seekerGps != null) {
@@ -959,16 +964,26 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
             point: _toLatLng(seekerGps.location),
             label: 'SG',
             color: Colors.blue.shade800,
+            onTap: () => _onGpsPinTap(
+              seekerGps.location,
+              title: _pinTitle(seekerGps, PlayerRole.seeker),
+              accent: Colors.blue.shade800,
+            ),
           ),
         );
       }
-      if (widget.controller.shouldShowHiderGroupPinOnMap &&
-          game.lobby.hiderGroupGps != null) {
+      final hiderGps = game.lobby.hiderGroupGps;
+      if (widget.controller.shouldShowHiderGroupPinOnMap && hiderGps != null) {
         markers.add(
           _badgeMarker(
-            point: _toLatLng(game.lobby.hiderGroupGps!.location),
+            point: _toLatLng(hiderGps.location),
             label: 'HG',
             color: Colors.green.shade700,
+            onTap: () => _onGpsPinTap(
+              hiderGps.location,
+              title: _pinTitle(hiderGps, PlayerRole.hider),
+              accent: Colors.green.shade700,
+            ),
           ),
         );
       }
@@ -980,20 +995,33 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
       markers.add(
         Marker(
           point: _toLatLng(widget.controller.currentLocation!),
-          width: 24,
-          height: 24,
-          child: Container(
-            decoration: BoxDecoration(
-              color: isMock ? Colors.amber.shade700 : Colors.blue.shade600,
-              shape: BoxShape.circle,
-              border: Border.all(color: Colors.white, width: 3),
-              boxShadow: const [
-                BoxShadow(
-                  color: Colors.black26,
-                  blurRadius: 4,
-                  offset: Offset(0, 1),
+          width: 44,
+          height: 44,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _onGpsPinTap(
+              widget.controller.currentLocation!,
+              title:
+                  'Your Position (${widget.controller.activeGame.role.label})',
+              accent: isMock ? Colors.amber.shade800 : Colors.blue.shade700,
+            ),
+            child: Center(
+              child: Container(
+                width: 24,
+                height: 24,
+                decoration: BoxDecoration(
+                  color: isMock ? Colors.amber.shade700 : Colors.blue.shade600,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.white, width: 3),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Colors.black26,
+                      blurRadius: 4,
+                      offset: Offset(0, 1),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         ),
@@ -1178,6 +1206,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     IconData? icon,
     String? tooltip,
     required Color color,
+    VoidCallback? onTap,
   }) {
     final badge = Container(
       alignment: Alignment.center,
@@ -1216,7 +1245,39 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
       point: point,
       width: 34,
       height: 34,
-      child: tooltip != null ? Tooltip(message: tooltip, child: badge) : badge,
+      child: onTap != null
+          ? GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              child: badge,
+            )
+          : (tooltip != null ? Tooltip(message: tooltip, child: badge) : badge),
+    );
+  }
+
+  /// Title for a team pin: `[Name] ([Role])`.
+  String _pinTitle(GroupGpsReading reading, PlayerRole role) {
+    final name = reading.updatedBy.trim();
+    return '${name.isEmpty ? '${role.label} Group' : name} (${role.label})';
+  }
+
+  /// Opens the info popup for a GPS pin. While a placement tool is active the
+  /// tap is treated like a normal map tap instead.
+  void _onGpsPinTap(
+    GeoPoint position, {
+    required String title,
+    required Color accent,
+  }) {
+    if (widget.controller.activeTool != MapPlacementTool.none) {
+      _onMapTap(_toLatLng(position));
+      return;
+    }
+    showGpsInfoPopup(
+      context,
+      widget.controller,
+      position: position,
+      title: title,
+      accent: accent,
     );
   }
 
@@ -1302,6 +1363,13 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                               'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                           userAgentPackageName: 'com.example.jetlag_app',
                         ),
+                        if (widget.controller.terrainLayer ==
+                                MapTerrainLayer.seaLevel &&
+                            game.hasElevationGrid)
+                          SeaLevelOverlayLayer(
+                            grid: game.elevationGrid!,
+                            areaPolygons: game.effectiveRegionPolygons,
+                          ),
                         PolygonLayer(polygons: overlays.polygons),
                         CircleLayer(circles: overlays.circles),
                         PolylineLayer(polylines: overlays.polylines),
@@ -1333,6 +1401,33 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                       style: TextStyle(fontSize: 10, color: Colors.black87),
                     ),
                   ),
+                ),
+              ),
+
+            // Terrain layer switcher (only when more than one layer has data)
+            if (widget.controller.availableTerrainLayers.length > 1)
+              Positioned(
+                bottom: (tool == MapPlacementTool.drawGameArea ||
+                        game.role != PlayerRole.seeker)
+                    ? 34
+                    : 108,
+                right: 12,
+                child: _TerrainLayerButton(
+                  selected: widget.controller.terrainLayer,
+                  layers: widget.controller.availableTerrainLayers,
+                  onSelected: widget.controller.setTerrainLayer,
+                ),
+              ),
+            if (widget.controller.terrainLayer == MapTerrainLayer.seaLevel &&
+                game.hasElevationGrid)
+              Positioned(
+                bottom: (tool == MapPlacementTool.drawGameArea ||
+                        game.role != PlayerRole.seeker)
+                    ? 8
+                    : 82,
+                left: 12,
+                child: IgnorePointer(
+                  child: SeaLevelLegend(grid: game.elevationGrid!),
                 ),
               ),
 
@@ -1511,6 +1606,47 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
           ],
         );
       },
+    );
+  }
+}
+
+/// Compact floating button that opens the terrain layer menu.
+class _TerrainLayerButton extends StatelessWidget {
+  const _TerrainLayerButton({
+    required this.selected,
+    required this.layers,
+    required this.onSelected,
+  });
+
+  final MapTerrainLayer selected;
+  final List<MapTerrainLayer> layers;
+  final ValueChanged<MapTerrainLayer> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      elevation: 4,
+      shape: const CircleBorder(),
+      color: Theme.of(context).colorScheme.surface,
+      child: PopupMenuButton<MapTerrainLayer>(
+        tooltip: 'Terrain layers',
+        initialValue: selected,
+        onSelected: onSelected,
+        icon: Icon(
+          Icons.layers,
+          color: selected == MapTerrainLayer.standard
+              ? null
+              : Colors.teal.shade700,
+        ),
+        itemBuilder: (context) => [
+          for (final layer in layers)
+            CheckedPopupMenuItem<MapTerrainLayer>(
+              value: layer,
+              checked: layer == selected,
+              child: Text(layer.label),
+            ),
+        ],
+      ),
     );
   }
 }

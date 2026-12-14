@@ -8,6 +8,8 @@ import '../geometry/map_geometry_engine.dart';
 import '../models/game_models.dart';
 import '../models/geo_models.dart';
 import '../models/lobby_models.dart';
+import '../models/location_info_models.dart';
+import '../models/map_layer_models.dart';
 import '../models/question_models.dart';
 import '../models/station_models.dart';
 import '../services/elevation_service.dart';
@@ -101,6 +103,9 @@ class GameController extends ChangeNotifier {
   DateTime? _lastLocationFetchedAt;
   String? _locationError;
   bool _useMockGps = false;
+  MapTerrainLayer _terrainLayer = MapTerrainLayer.standard;
+  bool _gpsSharingEnabled = false;
+  bool _gpsSharingOptedOut = false;
   GeoPoint _mockGpsLocation = const GeoPoint(47.3769, 8.5417);
   StreamSubscription<GeoPoint>? _locationStreamSub;
   bool _isStartingLocationStream = false;
@@ -845,12 +850,35 @@ class GameController extends ChangeNotifier {
     return res.point;
   }
 
+  /// Whether the user switched on GPS sharing in the lobby. While on, the
+  /// device position is tracked continuously and shared with the team.
+  bool get gpsSharingEnabled => _gpsSharingEnabled;
+
+  /// Turns lobby GPS sharing on or off. Turning it on fetches a fix right away
+  /// (requesting permission if needed) and starts live tracking; turning it
+  /// off stops tracking until it is re-enabled.
+  Future<void> setGpsSharingEnabled(bool enabled) async {
+    _gpsSharingEnabled = enabled;
+    _gpsSharingOptedOut = !enabled;
+    if (!enabled) {
+      await _stopBackgroundLocationTracking();
+      notifyListeners();
+      return;
+    }
+    notifyListeners();
+    await fetchCurrentLocation();
+    if (_gpsSharingEnabled) {
+      _syncBackgroundLocationTracking(requestPermission: true);
+    }
+    await publishLobbyPresence();
+  }
+
   bool get _shouldRunBackgroundLocationTracking {
     if (_isDisposed || _useMockGps) return false;
     final l = _activeGame.lobby;
-    if (!l.enabled || !l.liveSyncEnabled || l.roomCode.trim().isEmpty) {
-      return false;
-    }
+    if (!l.enabled || l.roomCode.trim().isEmpty) return false;
+    if (_gpsSharingEnabled) return true;
+    if (_gpsSharingOptedOut || !l.liveSyncEnabled) return false;
     return _activeGame.phase == GamePhase.hiding ||
         _activeGame.phase == GamePhase.selectingZone ||
         _activeGame.phase == GamePhase.playing;
@@ -922,12 +950,20 @@ class GameController extends ChangeNotifier {
     }
   }
 
+  /// Mock GPS and live device GPS are mutually exclusive: using the mock turns
+  /// the lobby's live GPS toggle off and stops device tracking.
+  void _turnOffLiveGpsForMock() {
+    _gpsSharingEnabled = false;
+    _gpsSharingOptedOut = true;
+  }
+
   void setMockGpsEnabled(bool enabled, {GeoPoint? initialLocation}) {
     _useMockGps = enabled;
     if (initialLocation != null) {
       _mockGpsLocation = initialLocation;
     }
     if (enabled) {
+      _turnOffLiveGpsForMock();
       _locationError = null;
       _currentLocation = _mockGpsLocation;
     }
@@ -937,6 +973,7 @@ class GameController extends ChangeNotifier {
 
   void setMockGpsLocation(GeoPoint point) {
     _useMockGps = true;
+    _turnOffLiveGpsForMock();
     _mockGpsLocation = point;
     _locationError = null;
     _currentLocation = point;
@@ -1962,6 +1999,28 @@ class GameController extends ChangeNotifier {
     return res.grid;
   }
 
+  /// Terrain layers that currently have data loaded. [MapTerrainLayer.standard]
+  /// is always available; [MapTerrainLayer.seaLevel] only when the game has an
+  /// elevation grid.
+  List<MapTerrainLayer> get availableTerrainLayers => [
+        MapTerrainLayer.standard,
+        if (_activeGame.hasElevationGrid) MapTerrainLayer.seaLevel,
+      ];
+
+  /// The selected layer, falling back to Standard if its data is not loaded
+  /// (visual only, not persisted).
+  MapTerrainLayer get terrainLayer =>
+      availableTerrainLayers.contains(_terrainLayer)
+          ? _terrainLayer
+          : MapTerrainLayer.standard;
+
+  /// Switches the map terrain layer; ignored if that layer has no data loaded.
+  void setTerrainLayer(MapTerrainLayer layer) {
+    if (!availableTerrainLayers.contains(layer)) return;
+    _terrainLayer = layer;
+    notifyListeners();
+  }
+
   /// Fetches exact elevation in meters for [point], falling back to the cached
   /// game elevation grid if offline.
   Future<double?> fetchElevationMeters(GeoPoint point) async {
@@ -2158,6 +2217,67 @@ class GameController extends ChangeNotifier {
     _draftMeasuringLandmarks.clear();
     _draftMeasuringLandmarkNames.clear();
     _landmarkFetchError = null;
+  }
+
+  /// Info about [point] built only from data already on the device (loaded
+  /// regions, districts, elevation grid, stations). Instant and offline.
+  GpsLocationInfo localLocationInfo(GeoPoint point) {
+    String? city;
+    for (final r in _activeGame.selectedRegions) {
+      if (r.points.length >= 3 &&
+          MapGeometryEngine.isPointInRing(point, r.points)) {
+        city = r.name;
+        break;
+      }
+    }
+
+    final polygons = _activeGame.effectiveRegionPolygons;
+    final GpsAreaStatus status;
+    if (polygons.isEmpty) {
+      status = GpsAreaStatus.noArea;
+    } else if (MapGeometryEngine.isPointInValidRegion(point, _analysis)) {
+      status = GpsAreaStatus.remaining;
+    } else if (polygons.any(
+      (ring) => ring.length >= 3 && MapGeometryEngine.isPointInRing(point, ring),
+    )) {
+      status = GpsAreaStatus.eliminated;
+    } else {
+      status = GpsAreaStatus.outside;
+    }
+
+    final station = findNearestStation(point);
+    return GpsLocationInfo(
+      position: point,
+      city: city,
+      district: findDistrictForPoint(point)?.name,
+      elevationMeters: _activeGame.elevationGrid?.sampleMeters(point),
+      nearestStationName: station?.name,
+      nearestStationMeters:
+          station == null ? null : GeoMath.haversineMeters(point, station.location),
+      areaStatus: status,
+      isMock: _useMockGps,
+      updatedAt: _useMockGps ? null : _lastLocationFetchedAt,
+    );
+  }
+
+  /// Completes [base] with city/district (reverse geocoding when the loaded
+  /// region data doesn't cover [base].position) and elevation (live lookup when
+  /// no cached grid covers it). Never throws.
+  Future<GpsLocationInfo> resolveLocationInfo(GpsLocationInfo base) async {
+    String? city = base.city;
+    String? district = base.district;
+    if (city == null || district == null) {
+      final rev = await _regionSearchService.reverseGeocode(base.position);
+      city ??= rev?.city;
+      district ??= rev?.district;
+    }
+    double? elevation = base.elevationMeters;
+    elevation ??= await _elevationService.fetchSingleElevation(base.position);
+    return base.copyWith(
+      city: city,
+      district: district,
+      elevationMeters: elevation,
+    );
   }
 
   DistrictBoundary? findDistrictForPoint(GeoPoint point) {
@@ -2825,6 +2945,7 @@ class GameController extends ChangeNotifier {
               ? _activeGame.effectiveRegionPolygons.first.first
               : _mockGpsLocation);
       _useMockGps = true;
+      _turnOffLiveGpsForMock();
       _mockGpsLocation = seed;
       _currentLocation = seed;
       _locationError = null;
@@ -2848,7 +2969,7 @@ class GameController extends ChangeNotifier {
     if (now.difference(_lastPublishedAt!) >= const Duration(seconds: 180)) {
       return true;
     }
-    return GeoMath.haversineMeters(_lastPublishedLocation!, point) >= 25.0;
+    return GeoMath.haversineMeters(_lastPublishedLocation!, point) >= 10.0;
   }
 
   void _recordPublishedLocation(
