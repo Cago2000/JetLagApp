@@ -128,25 +128,20 @@ class _LobbyPanelState extends State<LobbyPanel> {
     );
   }
 
-  Future<void> _enableMyGps(PlayerRole team) async {
-    await widget.controller.fetchCurrentLocation();
-    final loc = widget.controller.currentLocation;
-    if (loc == null) {
-      _showSnack(
-        'No device GPS fix available — enable location permissions or use Debug Mock GPS.',
-        isError: true,
-      );
+  Future<void> _toggleMyGps(bool enabled, PlayerRole team) async {
+    final controller = widget.controller;
+    await controller.setGpsSharingEnabled(enabled);
+    if (!enabled) {
+      _showSnack('GPS sharing turned off.');
       return;
     }
-    await widget.controller.setGroupGpsManual(
-      team: team,
-      location: loc,
-      sender: _nameController.text.trim().isEmpty
-          ? 'Device GPS'
-          : _nameController.text.trim(),
-      publishIfLive: widget.controller.useMockGps,
-    );
-    await widget.controller.publishLobbyPresence();
+    if (controller.currentLocation == null) {
+      final reason = controller.locationError ??
+          'No device GPS fix available — enable location permissions or use Debug Mock GPS.';
+      await controller.setGpsSharingEnabled(false);
+      _showSnack(reason, isError: true);
+      return;
+    }
     _showSnack('GPS enabled for ${team.label} team.');
   }
 
@@ -359,7 +354,9 @@ class _LobbyPanelState extends State<LobbyPanel> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            myTeamGps != null ? 'GPS Enabled' : 'GPS Not Set',
+                            controller.gpsSharingEnabled
+                                ? 'GPS On'
+                                : (myTeamGps != null ? 'GPS Paused' : 'GPS Off'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -379,30 +376,20 @@ class _LobbyPanelState extends State<LobbyPanel> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    FilledButton.tonalIcon(
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 8,
+                    if (controller.isLocating)
+                      const Padding(
+                        padding: EdgeInsets.only(right: 8),
+                        child: SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
                         ),
-                        minimumSize: const Size(0, 36),
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
-                      onPressed: controller.isLocating
+                    Switch(
+                      value: controller.gpsSharingEnabled,
+                      onChanged: controller.isLocating
                           ? null
-                          : () => _enableMyGps(role),
-                      icon: controller.isLocating
-                          ? const SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.my_location, size: 16),
-                      label: Text(
-                        myTeamGps != null ? 'Update GPS' : 'Enable GPS',
-                        maxLines: 1,
-                        softWrap: false,
-                      ),
+                          : (v) => _toggleMyGps(v, role),
                     ),
                   ],
                 ),
