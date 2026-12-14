@@ -367,6 +367,15 @@ class TrainStationService {
   }) {
     final stationType = (tags['station'] ?? '').trim().toLowerCase();
     if (stationType == 'miniature') return null;
+    // Skip heritage / tourist railways and out-of-service halts: they are not
+    // public transit stations.
+    bool isYes(String key) => (tags[key] ?? '').trim().toLowerCase() == 'yes';
+    if ((tags['usage'] ?? '').trim().toLowerCase() == 'tourism' ||
+        isYes('railway:preserved') ||
+        isYes('disused') ||
+        isYes('abandoned')) {
+      return null;
+    }
     if (!includeSubwayAndLightRail) {
       if (stationType == 'subway' ||
           stationType == 'light_rail' ||

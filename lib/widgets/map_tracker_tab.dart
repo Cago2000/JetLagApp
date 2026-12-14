@@ -1421,11 +1421,21 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
             if (widget.controller.terrainLayer == MapTerrainLayer.seaLevel &&
                 game.hasElevationGrid)
               Positioned(
+                // Seekers have the question panel at the bottom, so lift the
+                // legend above it (including the same safe-area inset the
+                // panel adds); other roles keep it at the bottom edge.
                 bottom: (tool == MapPlacementTool.drawGameArea ||
                         game.role != PlayerRole.seeker)
                     ? 8
-                    : 82,
-                left: 12,
+                    : 104 + MediaQuery.paddingOf(context).bottom,
+                // The question panel is a Card (default 4 px margin) placed
+                // 12 px from the edge, so its visible edge is at 16 px (plus
+                // the safe-area inset it sits in). Match that to stay aligned.
+                left: 16 +
+                    ((tool == MapPlacementTool.drawGameArea ||
+                            game.role != PlayerRole.seeker)
+                        ? 0
+                        : MediaQuery.paddingOf(context).left),
                 child: IgnorePointer(
                   child: SeaLevelLegend(grid: game.elevationGrid!),
                 ),

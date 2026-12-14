@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../geometry/map_geometry_engine.dart';
 import '../models/game_models.dart';
 import '../models/geo_models.dart';
+import '../models/lobby_invite.dart';
 import '../models/lobby_models.dart';
 import '../models/location_info_models.dart';
 import '../models/map_layer_models.dart';
@@ -2646,7 +2647,7 @@ class GameController extends ChangeNotifier {
     return res;
   }
 
-  /// Host changes (or regenerates) the 4-digit room code, notifies any
+  /// Host changes (or regenerates) the room code, notifies any
   /// connected players on the previous room code so they follow automatically,
   /// and automatically publishes the locked Game Setup & Host presence to the
   /// new room code.
@@ -2772,6 +2773,38 @@ class GameController extends ChangeNotifier {
     }
     return res;
   }
+
+  /// Joins the lobby from a scanned/opened invite link. If a game is already
+  /// running, the join happens in a fresh temporary game so the running game
+  /// is restored untouched when the join fails.
+  Future<GameImportResult> joinLobbyFromInvite(LobbyInvite invite) async {
+    final hadRunningGame = isSetupLocked || phase != GamePhase.setup;
+    final previousGameId = hadRunningGame ? _activeGame.id : null;
+    String? tempGameId;
+    if (hadRunningGame) {
+      await createGame(
+        name: 'Joined Hide & Seek Game',
+        size: _activeGame.size,
+      );
+      tempGameId = _activeGame.id;
+    }
+    await updateLobbyConfig(
+      enabled: true,
+      isHost: false,
+      relayBaseUrl: invite.relayBaseUrl,
+    );
+    final res = await joinLobbyAndPullSetup(invite.roomCode);
+    if (!res.isSuccess && previousGameId != null) {
+      await switchGame(previousGameId);
+      if (tempGameId != null) {
+        await deleteGame(tempGameId);
+      }
+    }
+    return res;
+  }
+
+  /// Whether joining another lobby would abort a game that is already running.
+  bool get wouldAbortGameOnJoin => isSetupLocked || phase != GamePhase.setup;
 
   Future<void> createLobbyRoom({String? roomCode}) async {
     await hostLobby(roomCode: roomCode, publishSetup: false);
