@@ -3,6 +3,8 @@ import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
 
+import 'api_cache.dart';
+
 import '../geometry/map_geometry_engine.dart';
 import '../models/geo_models.dart';
 
@@ -42,7 +44,7 @@ class RegionSearchResult {
 /// Searches cities, towns, and administrative boundaries via OpenStreetMap Nominatim.
 class RegionSearchService {
   RegionSearchService({http.Client? client})
-      : _client = client ?? http.Client();
+      : _client = client ?? CachingHttpClient(http.Client());
 
   final http.Client _client;
 
@@ -101,6 +103,62 @@ class RegionSearchService {
     } catch (e) {
       return RegionSearchResult.failure('City search failed: $e');
     }
+  }
+
+  /// Reverse-geocodes [point] into a city and district/suburb name.
+  ///
+  /// Coordinates are rounded to ~11 m so repeated lookups hit the API cache.
+  /// Returns `null` on any failure.
+  Future<({String? city, String? district})?> reverseGeocode(
+    GeoPoint point,
+  ) async {
+    try {
+      final uri = Uri.parse('https://nominatim.openstreetmap.org/reverse')
+          .replace(
+        queryParameters: {
+          'lat': point.latitude.toStringAsFixed(4),
+          'lon': point.longitude.toStringAsFixed(4),
+          'format': 'jsonv2',
+          'zoom': '14',
+          'addressdetails': '1',
+        },
+      );
+      final response = await _client.get(
+        uri,
+        headers: const {
+          'Accept': 'application/json',
+          'User-Agent': 'JetLagHideAndSeekTracker/1.0',
+        },
+      ).timeout(const Duration(seconds: 10));
+      if (response.statusCode != 200) return null;
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      if (decoded is! Map<String, dynamic>) return null;
+      return parseReverseAddress(decoded);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Extracts city and district names from a Nominatim reverse-geocode reply.
+  static ({String? city, String? district}) parseReverseAddress(
+    Map<String, dynamic> json,
+  ) {
+    final address = json['address'];
+    if (address is! Map<String, dynamic>) return (city: null, district: null);
+    String? pick(List<String> keys) {
+      for (final k in keys) {
+        final v = (address[k] as String?)?.trim();
+        if (v != null && v.isNotEmpty) return v;
+      }
+      return null;
+    }
+
+    return (
+      city: pick(const ['city', 'town', 'village', 'municipality']),
+      district: pick(
+        const ['suburb', 'neighbourhood', 'city_district', 'borough', 'quarter'],
+      ),
+    );
   }
 
   /// Parses a Nominatim JSONv2 array into simplified [RegionPlace] boundaries.

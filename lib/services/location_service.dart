@@ -17,6 +17,12 @@ class LocationResult {
 /// Thin wrapper around [Geolocator] for permission checks, one-shot GPS readings,
 /// and live background/foreground game-session GPS streams on Android & iOS.
 class LocationService {
+  /// Minimum movement before the live GPS stream reports a new position.
+  static const int liveDistanceFilterMeters = 5;
+
+  /// Minimum time between live GPS updates on Android.
+  static const Duration liveUpdateInterval = Duration(seconds: 3);
+
   Future<LocationPermission?> _ensurePermission({
     bool requestIfDenied = true,
   }) async {
@@ -88,8 +94,8 @@ class LocationService {
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         settings = AndroidSettings(
           accuracy: LocationAccuracy.high,
-          distanceFilter: 15,
-          intervalDuration: const Duration(seconds: 15),
+          distanceFilter: liveDistanceFilterMeters,
+          intervalDuration: liveUpdateInterval,
         );
       } else if (!kIsWeb &&
           (defaultTargetPlatform == TargetPlatform.iOS ||
@@ -97,7 +103,7 @@ class LocationService {
         settings = AppleSettings(
           accuracy: LocationAccuracy.high,
           activityType: ActivityType.otherNavigation,
-          distanceFilter: 15,
+          distanceFilter: liveDistanceFilterMeters,
           pauseLocationUpdatesAutomatically: false,
           showBackgroundLocationIndicator: enableBackground,
           allowBackgroundLocationUpdates: enableBackground,
@@ -105,7 +111,7 @@ class LocationService {
       } else {
         settings = const LocationSettings(
           accuracy: LocationAccuracy.high,
-          distanceFilter: 15,
+          distanceFilter: liveDistanceFilterMeters,
         );
       }
 

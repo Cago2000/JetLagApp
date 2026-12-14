@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'api_cache.dart';
+
 import '../geometry/map_geometry_engine.dart';
 import '../models/geo_models.dart';
 import '../models/station_models.dart';
@@ -22,7 +24,7 @@ class StationFetchResult {
 /// Fetches railway stations inside a geographic region using the OpenStreetMap Overpass API.
 class TrainStationService {
   TrainStationService({http.Client? client})
-      : _client = client ?? http.Client();
+      : _client = client ?? CachingHttpClient(http.Client());
 
   final http.Client _client;
 

@@ -5,6 +5,8 @@ import 'dart:ui' as ui;
 
 import 'package:http/http.dart' as http;
 
+import 'api_cache.dart';
+
 import '../models/geo_models.dart';
 
 /// Decodes PNG bytes into raw RGBA bytes plus image dimensions.
@@ -46,7 +48,7 @@ class ElevationService {
     http.Client? client,
     TileRgbaDecoder? tileDecoder,
     this.useTerrariumTiles = true,
-  })  : _client = client ?? http.Client(),
+  })  : _client = client ?? CachingHttpClient(http.Client()),
         _tileDecoder = tileDecoder ?? _defaultDecodePngToRgba;
 
   static const int maxBatchSize = 100;

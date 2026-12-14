@@ -3,6 +3,8 @@ import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
 
+import 'api_cache.dart';
+
 import '../geometry/map_geometry_engine.dart';
 import '../models/geo_models.dart';
 import '../models/question_models.dart';
@@ -41,11 +43,12 @@ class LandmarkSearchService {
   LandmarkSearchService({
     http.Client? client,
     TrainStationService? stationService,
-  })  : _client = client ?? http.Client(),
+  })  : _client = client ?? CachingHttpClient(http.Client()),
         _stationService = stationService ?? TrainStationService(client: client);
 
   final http.Client _client;
   final TrainStationService _stationService;
+  bool _lastNominatimFromCache = false;
 
   static final Uri _nominatimUri =
       Uri.parse('https://nominatim.openstreetmap.org/search');
@@ -179,7 +182,8 @@ class LandmarkSearchService {
     var requestCount = 0;
     for (final box in boxes) {
       for (final q in queries) {
-        if (requestCount > 0) {
+        // Nominatim's 1 req/s policy only matters for real network calls.
+        if (requestCount > 0 && !_lastNominatimFromCache) {
           await Future<void>.delayed(const Duration(milliseconds: 1050));
         }
         requestCount++;
@@ -240,6 +244,7 @@ class LandmarkSearchService {
     required ({double minLat, double minLng, double maxLat, double maxLng}) box,
     required String fallbackLabel,
   }) async {
+    _lastNominatimFromCache = false;
     try {
       final viewbox =
           '${box.minLng.toStringAsFixed(6)},${box.maxLat.toStringAsFixed(6)},${box.maxLng.toStringAsFixed(6)},${box.minLat.toStringAsFixed(6)}';
@@ -262,6 +267,7 @@ class LandmarkSearchService {
             },
           )
           .timeout(const Duration(seconds: 15));
+      _lastNominatimFromCache = response.headers['x-api-cache'] == 'hit';
 
       if (response.statusCode != 200) {
         return LandmarkFetchResult.failure(
