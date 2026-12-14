@@ -2263,10 +2263,13 @@ class GameController extends ChangeNotifier {
   /// Completes [base] with city/district (reverse geocoding when the loaded
   /// region data doesn't cover [base].position) and elevation (live lookup when
   /// no cached grid covers it). Never throws.
-  Future<GpsLocationInfo> resolveLocationInfo(GpsLocationInfo base) async {
+  Future<GpsLocationInfo> resolveLocationInfo(
+    GpsLocationInfo base, {
+    bool reverseGeocode = true,
+  }) async {
     String? city = base.city;
     String? district = base.district;
-    if (city == null || district == null) {
+    if (reverseGeocode && (city == null || district == null)) {
       final rev = await _regionSearchService.reverseGeocode(base.position);
       city ??= rev?.city;
       district ??= rev?.district;
