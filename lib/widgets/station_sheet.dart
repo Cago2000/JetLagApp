@@ -4,6 +4,7 @@ import '../models/game_models.dart';
 import '../models/geo_models.dart';
 import '../models/station_models.dart';
 import '../state/game_controller.dart';
+import 'gps_info_popup.dart';
 
 /// Opens the Train Stations management bottom sheet (API region fetch & custom GPS list).
 Future<void> showStationsSheet(
@@ -101,6 +102,13 @@ Future<void> showStationDetailSheet(
                   ),
             ),
           ],
+          LocationInfoRows(
+            controller: controller,
+            position: station.location,
+            // Stations come from the loaded game area, so region/district
+            // data is already local — no online lookup needed.
+            reverseGeocode: false,
+          ),
           const SizedBox(height: 14),
           if (controller.activeGame.role == PlayerRole.hider) ...[
             if (controller.phase == GamePhase.playing) ...[

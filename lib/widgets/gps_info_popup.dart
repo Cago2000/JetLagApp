@@ -1,0 +1,270 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../models/geo_models.dart';
+import '../models/location_info_models.dart';
+import '../state/game_controller.dart';
+
+/// Shows a small slide-up info sheet about a GPS pin at [position] (place and sea
+/// level; unavailable values are left out). [title] names whose pin it is,
+/// e.g. `Your Position (Seeker)` or `Alex (Hider)`.
+Future<void> showGpsInfoPopup(
+  BuildContext context,
+  GameController controller, {
+  required GeoPoint position,
+  required String title,
+  Color? accent,
+}) {
+  // Same slide-up bottom sheet as the station detail sheet.
+  return showModalBottomSheet<void>(
+    context: context,
+    useSafeArea: true,
+    builder: (_) => _GpsInfoDialog(
+      controller: controller,
+      position: position,
+      title: title,
+      accent: accent,
+    ),
+  );
+}
+
+class _GpsInfoDialog extends StatefulWidget {
+  const _GpsInfoDialog({
+    required this.controller,
+    required this.position,
+    required this.title,
+    this.accent,
+  });
+
+  final GameController controller;
+  final GeoPoint position;
+  final String title;
+  final Color? accent;
+
+  @override
+  State<_GpsInfoDialog> createState() => _GpsInfoDialogState();
+}
+
+class _GpsInfoDialogState extends State<_GpsInfoDialog> {
+  bool _resolving = true;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final accent = widget.accent ?? Colors.blue.shade700;
+    final mq = MediaQuery.of(context);
+    final systemBottom = mq.viewInsets.bottom > 0 ? 0.0 : mq.viewPadding.bottom;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        16,
+        8,
+        mq.viewInsets.bottom + systemBottom + 16,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.my_location, color: accent, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  widget.title,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (_resolving)
+                const Padding(
+                  padding: EdgeInsets.only(right: 8),
+                  child: SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                ),
+              IconButton(
+                tooltip: 'Close',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          LocationInfoRows(
+            controller: widget.controller,
+            position: widget.position,
+            emptyText: 'No details available for this position.',
+            onResolved: () {
+              if (mounted) setState(() => _resolving = false);
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Lists the place (`City-District`) and sea level of [position]. Values that
+/// are unavailable are left out. Local data is shown instantly; missing parts
+/// are filled in asynchronously (reverse geocoding / elevation lookup).
+class LocationInfoRows extends StatefulWidget {
+  const LocationInfoRows({
+    super.key,
+    required this.controller,
+    required this.position,
+    this.emptyText,
+    this.onResolved,
+    this.reverseGeocode = true,
+  });
+
+  final GameController controller;
+  final GeoPoint position;
+
+  /// Whether missing city/district may be looked up online. Disable for points
+  /// that are always inside the loaded region data (e.g. stations).
+  final bool reverseGeocode;
+
+  /// Shown when, after lookups finished, nothing could be determined.
+  final String? emptyText;
+
+  /// Called once the async lookups have finished.
+  final VoidCallback? onResolved;
+
+  @override
+  State<LocationInfoRows> createState() => _LocationInfoRowsState();
+}
+
+class _LocationInfoRowsState extends State<LocationInfoRows> {
+  GpsLocationInfo? _info;
+  bool _resolving = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _start();
+  }
+
+  @override
+  void didUpdateWidget(covariant LocationInfoRows oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.position.latitude != widget.position.latitude ||
+        oldWidget.position.longitude != widget.position.longitude) {
+      _start();
+    }
+  }
+
+  void _start() {
+    final local = widget.controller.localLocationInfo(widget.position);
+    _info = local;
+    _resolving = true;
+    unawaited(_resolve(local));
+  }
+
+  Future<void> _resolve(GpsLocationInfo base) async {
+    final resolved = await widget.controller.resolveLocationInfo(
+      base,
+      reverseGeocode: widget.reverseGeocode,
+    );
+    if (!mounted ||
+        base.position.latitude != widget.position.latitude ||
+        base.position.longitude != widget.position.longitude) {
+      return;
+    }
+    setState(() {
+      _info = resolved;
+      _resolving = false;
+    });
+    widget.onResolved?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final info = _info;
+    final rows = <Widget>[];
+    if (info != null) {
+      final place = info.placeLabel;
+      if (place != null) {
+        rows.add(
+          _InfoRow(
+            icon: Icons.location_city,
+            label: 'Place',
+            value: place,
+            emphasize: true,
+          ),
+        );
+      }
+      final elev = info.elevationMeters;
+      if (elev != null) {
+        rows.add(
+          _InfoRow(
+            icon: Icons.terrain,
+            label: 'Sea level',
+            value: '${elev.round()} m',
+          ),
+        );
+      }
+    }
+    if (rows.isEmpty) {
+      if (!_resolving && widget.emptyText != null) {
+        return Padding(
+          padding: const EdgeInsets.only(top: 4, bottom: 8, right: 8),
+          child: Text(widget.emptyText!),
+        );
+      }
+      return const SizedBox.shrink();
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: rows,
+    );
+  }
+}
+
+class _InfoRow extends StatelessWidget {
+  const _InfoRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+    this.emphasize = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+  final bool emphasize;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, right: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: theme.colorScheme.onSurfaceVariant),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: theme.textTheme.labelSmall),
+                Text(
+                  value,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: emphasize ? FontWeight.w700 : null,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
