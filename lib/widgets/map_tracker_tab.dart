@@ -549,11 +549,15 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
       }
     }
 
-    // 6. Draft Question Previews (Radar radius, Thermometer bisector, Landmarks)
+    // 6. Draft Question Previews (Radar radius, Thermometer bisector, Landmarks, District, Tentacles)
+    final activePreview = widget.controller.activeQuestionPreview;
     final draftRadarCenter = widget.controller.draftRadarCenter;
     final draftRadarRadius = widget.controller.draftRadarRadiusMeters;
     final activeTool = widget.controller.activeTool;
     final isPlacingRadar = activeTool == MapPlacementTool.radarCenter;
+    final showRadarPreview = showGuides ||
+        isPlacingRadar ||
+        activePreview == QuestionMapPreviewType.radar;
     final radarPreviewCenter = draftRadarCenter ??
         (draftRadarRadius != null
             ? (widget.controller.effectiveSeekerGroupLocation ??
@@ -566,7 +570,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
           (enabledRadar.isNotEmpty
               ? enabledRadar.first
               : game.size.radarPresetsMeters.first);
-      if (previewRadius > 0 && (showGuides || isPlacingRadar)) {
+      if (previewRadius > 0 && showRadarPreview) {
         circles.add(
           CircleMarker(
             point: _toLatLng(radarPreviewCenter),
@@ -586,7 +590,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
           ),
         );
       }
-      if (previewHiderLoc != null && previewRadius > 0 && showGuides) {
+      if (previewHiderLoc != null && previewRadius > 0 && showRadarPreview) {
         final d = GeoMath.haversineMeters(radarPreviewCenter, previewHiderLoc);
         final isHit = d <= previewRadius;
         final lineColor = isHit ? Colors.teal.shade700 : Colors.red.shade700;
@@ -607,7 +611,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
         );
       }
     }
-    if (draftRadarCenter != null && (showGuides || isPlacingRadar)) {
+    if (draftRadarCenter != null && showRadarPreview) {
       markers.add(
         _badgeMarker(
           point: _toLatLng(draftRadarCenter),
@@ -622,6 +626,9 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     final thermoTarget = widget.controller.draftThermoTargetMeters;
     final isPlacingThermo = activeTool == MapPlacementTool.thermometerStart ||
         activeTool == MapPlacementTool.thermometerEnd;
+    final showThermoPreview = showGuides ||
+        isPlacingThermo ||
+        activePreview == QuestionMapPreviewType.thermometer;
     final GeoPoint? thermoRangeOrigin = switch (activeTool) {
       MapPlacementTool.thermometerStart => draftEnd ?? draftStart,
       MapPlacementTool.thermometerEnd => draftStart ?? draftEnd,
@@ -638,7 +645,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
           : (thermoRangeOrigin == draftEnd
               ? Colors.deepOrange.shade700
               : Colors.blue.shade700);
-      if (showGuides || isPlacingThermo) {
+      if (showThermoPreview) {
         circles.add(
           CircleMarker(
             point: _toLatLng(thermoRangeOrigin),
@@ -663,7 +670,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
         );
       }
     }
-    if (draftStart != null && (showGuides || isPlacingThermo)) {
+    if (draftStart != null && showThermoPreview) {
       markers.add(
         _badgeMarker(
           point: _toLatLng(draftStart),
@@ -672,7 +679,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
         ),
       );
     }
-    if (draftEnd != null && (showGuides || isPlacingThermo)) {
+    if (draftEnd != null && showThermoPreview) {
       markers.add(
         _badgeMarker(
           point: _toLatLng(draftEnd),
@@ -681,7 +688,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
         ),
       );
     }
-    if (draftStart != null && draftEnd != null && showGuides) {
+    if (draftStart != null && draftEnd != null && showThermoPreview) {
       final abDist = GeoMath.haversineMeters(draftStart, draftEnd);
       polylines.add(
         Polyline(
@@ -741,7 +748,11 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     }
 
     final measuringSeeker = widget.controller.draftMeasuringSeeker;
-    if (measuringSeeker != null && showMatchedMeasuring) {
+    if (measuringSeeker != null &&
+        (showMatchedMeasuring ||
+            activePreview == QuestionMapPreviewType.measuring ||
+            activePreview == QuestionMapPreviewType.matching ||
+            activePreview == QuestionMapPreviewType.tentacles)) {
       markers.add(
         _badgeMarker(
           point: _toLatLng(measuringSeeker),
@@ -859,6 +870,195 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
           category: lm.category,
           seekerLoc: effectiveSeeker,
           hiderLoc: previewHiderLoc,
+        ),
+      );
+    }
+
+    // Active question map previews (Measuring border/water/nearest, Matching District/Transit, Tentacles)
+    if (activePreview == QuestionMapPreviewType.measuring &&
+        effectiveSeeker != null) {
+      final mCat = widget.controller.previewLandmarkCategory;
+      if (mCat == MeasuringCategory.border &&
+          game.effectiveRegionPolygons.isNotEmpty) {
+        final nearest = GeoMath.nearestPointOnPolygonsBoundary(
+          effectiveSeeker,
+          game.effectiveRegionPolygons,
+        );
+        if (nearest != null) {
+          polylines.add(
+            Polyline(
+              points: [_toLatLng(effectiveSeeker), _toLatLng(nearest.point)],
+              color: Colors.indigo.shade600,
+              strokeWidth: 2.2,
+              pattern: StrokePattern.dashed(segments: const [8, 5]),
+            ),
+          );
+          markers.add(
+            _pillLabelMarker(
+              point: _midpointLatLng(effectiveSeeker, nearest.point),
+              label: 'Border: ${GeoMath.formatMeters(nearest.distanceMeters)}',
+              color: Colors.indigo.shade700,
+            ),
+          );
+        }
+      } else if (mCat == MeasuringCategory.coastlineOrWater) {
+        for (final line in game.allWaterPolylines) {
+          if (line.length < 2) continue;
+          polylines.add(
+            Polyline(
+              points: line.map(_toLatLng).toList(),
+              color: Colors.blue.shade600.withValues(alpha: 0.78),
+              strokeWidth: 2.5,
+            ),
+          );
+        }
+        final nearest = GeoMath.nearestPointOnPolylines(
+          effectiveSeeker,
+          game.allWaterPolylines,
+          closed: false,
+        );
+        if (nearest != null) {
+          polylines.add(
+            Polyline(
+              points: [_toLatLng(effectiveSeeker), _toLatLng(nearest.point)],
+              color: Colors.blue.shade700,
+              strokeWidth: 2.2,
+              pattern: StrokePattern.dashed(segments: const [8, 5]),
+            ),
+          );
+          markers.add(
+            _pillLabelMarker(
+              point: _midpointLatLng(effectiveSeeker, nearest.point),
+              label: 'Water: ${GeoMath.formatMeters(nearest.distanceMeters)}',
+              color: Colors.blue.shade800,
+            ),
+          );
+        }
+      } else if (mCat == MeasuringCategory.seaLevel && game.hasElevationGrid) {
+        final elev = game.elevationGrid!.sampleMeters(effectiveSeeker);
+        if (elev != null) {
+          markers.add(
+            _pillLabelMarker(
+              point: _toLatLng(effectiveSeeker),
+              label: 'Elevation: ~${elev.round()} m',
+              color: Colors.teal.shade800,
+              yOffset: 26,
+            ),
+          );
+        }
+      } else if (allPreviewLandmarks.isNotEmpty) {
+        _addLandmarkClosestDistancePreview(
+          seeker: effectiveSeeker,
+          landmarks: allPreviewLandmarks,
+          polylines: polylines,
+          circles: circles,
+          markers: markers,
+        );
+      }
+    }
+
+    final previewDistrict = widget.controller.draftPreviewDistrict ??
+        ((activePreview == QuestionMapPreviewType.matching &&
+                widget.controller.draftMatchingMode ==
+                    MatchingPreviewMode.district &&
+                effectiveSeeker != null)
+            ? widget.controller.findDistrictForPoint(effectiveSeeker)
+            : null);
+    if (previewDistrict != null && previewDistrict.points.length >= 3) {
+      polygons.add(
+        Polygon(
+          points: previewDistrict.points.map(_toLatLng).toList(),
+          color: Colors.indigo.withValues(alpha: 0.14),
+          borderColor: Colors.indigo.shade700,
+          borderStrokeWidth: 2.5,
+        ),
+      );
+      final ring = previewDistrict.points.map(_toLatLng).toList()
+        ..add(_toLatLng(previewDistrict.points.first));
+      polylines.add(
+        Polyline(
+          points: ring,
+          color: Colors.indigo.shade700,
+          strokeWidth: 2.5,
+          pattern: StrokePattern.dashed(segments: const [8, 5]),
+        ),
+      );
+      final labelLoc = effectiveSeeker ??
+          GeoPoint(
+            previewDistrict.points
+                    .map((p) => p.latitude)
+                    .reduce((a, b) => a + b) /
+                previewDistrict.points.length,
+            previewDistrict.points
+                    .map((p) => p.longitude)
+                    .reduce((a, b) => a + b) /
+                previewDistrict.points.length,
+          );
+      markers.add(
+        _pillLabelMarker(
+          point: _toLatLng(labelLoc),
+          label: 'District: ${previewDistrict.name}',
+          color: Colors.indigo.shade700,
+          yOffset: 26,
+        ),
+      );
+    }
+
+    if (activePreview == QuestionMapPreviewType.matching &&
+        effectiveSeeker != null) {
+      final mode = widget.controller.draftMatchingMode;
+      if (mode == MatchingPreviewMode.transitStationNameLength) {
+        final nearest = widget.controller.findNearestStation(effectiveSeeker);
+        if (nearest != null) {
+          final len = MatchingQuestion.stationNameLength(nearest.name);
+          polylines.add(
+            Polyline(
+              points: [_toLatLng(effectiveSeeker), _toLatLng(nearest.location)],
+              color: Colors.indigo.shade500,
+              strokeWidth: 2.2,
+              pattern: StrokePattern.dashed(segments: const [8, 5]),
+            ),
+          );
+          markers.add(
+            _pillLabelMarker(
+              point: _midpointLatLng(effectiveSeeker, nearest.location),
+              label: '${nearest.name} ($len)',
+              color: Colors.indigo.shade700,
+            ),
+          );
+        }
+      } else if ((mode == MatchingPreviewMode.transitAirport ||
+              mode == MatchingPreviewMode.landmarks) &&
+          allPreviewLandmarks.isNotEmpty) {
+        _addLandmarkClosestDistancePreview(
+          seeker: effectiveSeeker,
+          landmarks: allPreviewLandmarks,
+          polylines: polylines,
+          circles: circles,
+          markers: markers,
+        );
+      }
+    }
+
+    final previewTentacle = widget.controller.draftPreviewTentacleCategory;
+    if (previewTentacle != null && effectiveSeeker != null) {
+      circles.add(
+        CircleMarker(
+          point: _toLatLng(effectiveSeeker),
+          radius: previewTentacle.radiusMeters,
+          useRadiusInMeter: true,
+          color: Colors.teal.withValues(alpha: 0.08),
+          borderColor: Colors.teal.shade700,
+          borderStrokeWidth: 2.2,
+        ),
+      );
+      markers.add(
+        _pillLabelMarker(
+          point: _toLatLng(effectiveSeeker),
+          label:
+              '${previewTentacle.label}: ${GeoMath.formatMeters(previewTentacle.radiusMeters)}',
+          color: Colors.teal.shade700,
+          yOffset: 26,
         ),
       );
     }
@@ -1082,6 +1282,54 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     );
   }
 
+  /// Draws the dashed line from [seeker] to the closest landmark plus a circle
+  /// of that distance around every landmark in [landmarks] (shared by Measure
+  /// and Matching Landmarks previews).
+  void _addLandmarkClosestDistancePreview({
+    required GeoPoint seeker,
+    required List<({GeoPoint location, String name, MeasuringCategory category})>
+        landmarks,
+    required List<Polyline> polylines,
+    required List<CircleMarker> circles,
+    required List<Marker> markers,
+  }) {
+    final nearest = _nearestByLocation(
+      seeker,
+      landmarks,
+      (lm) => lm.location,
+    );
+    final minDist = GeoMath.haversineMeters(seeker, nearest.location);
+    if (minDist > 0) {
+      for (final lm in landmarks) {
+        circles.add(
+          CircleMarker(
+            point: _toLatLng(lm.location),
+            radius: minDist,
+            useRadiusInMeter: true,
+            color: Colors.indigo.withValues(alpha: 0.06),
+            borderColor: Colors.indigo.shade400.withValues(alpha: 0.78),
+            borderStrokeWidth: 1.5,
+          ),
+        );
+      }
+    }
+    polylines.add(
+      Polyline(
+        points: [_toLatLng(seeker), _toLatLng(nearest.location)],
+        color: Colors.indigo.shade500,
+        strokeWidth: 2.2,
+        pattern: StrokePattern.dashed(segments: const [8, 5]),
+      ),
+    );
+    markers.add(
+      _pillLabelMarker(
+        point: _midpointLatLng(seeker, nearest.location),
+        label: 'Nearest: ${GeoMath.formatMeters(minDist)}',
+        color: Colors.indigo.shade700,
+      ),
+    );
+  }
+
   T _nearestByLocation<T>(
     GeoPoint origin,
     Iterable<T> items,
@@ -1286,19 +1534,13 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     widget.controller.handleMapTap(_toGeoPoint(latLng));
 
     if (!mounted) return;
-    if (prevTool == MapPlacementTool.radarCenter) {
-      showRadarSheet(
-        context,
-        widget.controller,
-        fallbackCenter: _toGeoPoint(_cameraCenter),
-      );
-    } else if (prevTool == MapPlacementTool.thermometerEnd ||
+    if (prevTool == MapPlacementTool.thermometerEnd ||
         (prevTool == MapPlacementTool.thermometerStart &&
             widget.controller.activeTool == MapPlacementTool.none)) {
       showThermometerSheet(context, widget.controller);
     } else if (prevTool == MapPlacementTool.measuringSeeker &&
         widget.controller.activeTool == MapPlacementTool.none) {
-      showMeasuringSheet(context, widget.controller);
+      _reopenPendingSeekerSheet();
     } else if (prevTool == MapPlacementTool.seekerGroupGps ||
         prevTool == MapPlacementTool.hiderGroupGps) {
       final teamLabel = prevTool == MapPlacementTool.seekerGroupGps
@@ -1310,6 +1552,38 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     }
   }
 
+  void _reopenPendingSeekerSheet() {
+    final target = widget.controller.pendingSeekerReturnSheet;
+    widget.controller.setPendingSeekerReturnSheet(null);
+    if (target == QuestionMapPreviewType.matching) {
+      showMatchingSheet(context, widget.controller);
+    } else if (target == QuestionMapPreviewType.tentacles) {
+      showTentaclesSheet(context, widget.controller);
+    } else {
+      showMeasuringSheet(context, widget.controller);
+    }
+  }
+
+  void _reopenFromPreview(QuestionMapPreviewType type) {
+    widget.controller.pauseQuestionPreviewForReopen();
+    switch (type) {
+      case QuestionMapPreviewType.radar:
+        showRadarSheet(
+          context,
+          widget.controller,
+          fallbackCenter: _toGeoPoint(_cameraCenter),
+        );
+      case QuestionMapPreviewType.thermometer:
+        showThermometerSheet(context, widget.controller);
+      case QuestionMapPreviewType.measuring:
+        showMeasuringSheet(context, widget.controller);
+      case QuestionMapPreviewType.matching:
+        showMatchingSheet(context, widget.controller);
+      case QuestionMapPreviewType.tentacles:
+        showTentaclesSheet(context, widget.controller);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -1318,6 +1592,23 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
         final game = widget.controller.activeGame;
         final analysis = widget.controller.analysis;
         final tool = widget.controller.activeTool;
+        final activePreview = widget.controller.activeQuestionPreview;
+        final isPreviewing = activePreview != null;
+        final isQuestionPlacement = tool == MapPlacementTool.radarCenter ||
+            tool == MapPlacementTool.thermometerStart ||
+            tool == MapPlacementTool.thermometerEnd ||
+            tool == MapPlacementTool.measuringSeeker ||
+            tool == MapPlacementTool.measuringLandmark;
+        final hideBottomPanel = tool == MapPlacementTool.drawGameArea ||
+            isPreviewing ||
+            isQuestionPlacement ||
+            game.role != PlayerRole.seeker;
+        final hideLayersButton = isPreviewing || isQuestionPlacement;
+        final showSeaLevelOverlay = game.hasElevationGrid &&
+            (widget.controller.terrainLayer == MapTerrainLayer.seaLevel ||
+                (activePreview == QuestionMapPreviewType.measuring &&
+                    widget.controller.previewLandmarkCategory ==
+                        MeasuringCategory.seaLevel));
         final overlays = _buildMapOverlays();
 
         return Stack(
@@ -1363,9 +1654,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                               'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                           userAgentPackageName: 'com.example.jetlag_app',
                         ),
-                        if (widget.controller.terrainLayer ==
-                                MapTerrainLayer.seaLevel &&
-                            game.hasElevationGrid)
+                        if (showSeaLevelOverlay)
                           SeaLevelOverlayLayer(
                             grid: game.elevationGrid!,
                             areaPolygons: game.effectiveRegionPolygons,
@@ -1381,10 +1670,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
             // OpenStreetMap attribution chip
             if (widget.mapBuilder == null)
               Positioned(
-                bottom: (tool == MapPlacementTool.drawGameArea ||
-                        game.role != PlayerRole.seeker)
-                    ? 8
-                    : 82,
+                bottom: hideBottomPanel ? 8 : 82,
                 right: 12,
                 child: IgnorePointer(
                   child: Container(
@@ -1404,13 +1690,11 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                 ),
               ),
 
-            // Terrain layer switcher (only when more than one layer has data)
-            if (widget.controller.availableTerrainLayers.length > 1)
+            // Terrain layer switcher (hidden during map preview & when only Standard exists)
+            if (widget.controller.availableTerrainLayers.length > 1 &&
+                !hideLayersButton)
               Positioned(
-                bottom: (tool == MapPlacementTool.drawGameArea ||
-                        game.role != PlayerRole.seeker)
-                    ? 34
-                    : 108,
+                bottom: hideBottomPanel ? 34 : 108,
                 right: 12,
                 child: _TerrainLayerButton(
                   selected: widget.controller.terrainLayer,
@@ -1418,24 +1702,19 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                   onSelected: widget.controller.setTerrainLayer,
                 ),
               ),
-            if (widget.controller.terrainLayer == MapTerrainLayer.seaLevel &&
-                game.hasElevationGrid)
+            if (showSeaLevelOverlay)
               Positioned(
                 // Seekers have the question panel at the bottom, so lift the
                 // legend above it (including the same safe-area inset the
-                // panel adds); other roles keep it at the bottom edge.
-                bottom: (tool == MapPlacementTool.drawGameArea ||
-                        game.role != PlayerRole.seeker)
+                // panel adds); other roles & preview mode keep it at the bottom edge.
+                bottom: hideBottomPanel
                     ? 8
                     : 104 + MediaQuery.paddingOf(context).bottom,
                 // The question panel is a Card (default 4 px margin) placed
                 // 12 px from the edge, so its visible edge is at 16 px (plus
                 // the safe-area inset it sits in). Match that to stay aligned.
                 left: 16 +
-                    ((tool == MapPlacementTool.drawGameArea ||
-                            game.role != PlayerRole.seeker)
-                        ? 0
-                        : MediaQuery.paddingOf(context).left),
+                    (hideBottomPanel ? 0 : MediaQuery.paddingOf(context).left),
                 child: IgnorePointer(
                   child: SeaLevelLegend(grid: game.elevationGrid!),
                 ),
@@ -1481,13 +1760,27 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                       controller: widget.controller,
                     ),
                   ],
+                  if (tool == MapPlacementTool.none && isPreviewing) ...[
+                    const SizedBox(height: 8),
+                    _QuestionPreviewBanner(
+                      previewType: activePreview,
+                      controller: widget.controller,
+                      onGoBack: () => _reopenFromPreview(activePreview),
+                    ),
+                  ],
                   if (tool != MapPlacementTool.none) ...[
                     const SizedBox(height: 8),
                     _PlacementBanner(
                       tool: tool,
                       controller: widget.controller,
+                      onReopenRadar: () => showRadarSheet(
+                        context,
+                        widget.controller,
+                        fallbackCenter: _toGeoPoint(_cameraCenter),
+                      ),
                       onReopenMeasuring: () =>
                           showMeasuringSheet(context, widget.controller),
+                      onReopenSeekerTarget: _reopenPendingSeekerSheet,
                       onReopenThermo: () =>
                           showThermometerSheet(context, widget.controller),
                       onReopenStations: () => showStationsSheet(
@@ -1503,9 +1796,8 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
               ),
             ),
 
-            // Bottom Action Bar (Seekers only; Hiders cannot ask questions)
-            if (tool != MapPlacementTool.drawGameArea &&
-                game.role == PlayerRole.seeker)
+            // Bottom Action Bar (Seekers only; hidden in preview & Draw Game Area)
+            if (!hideBottomPanel)
               Positioned(
                 bottom: 12,
                 left: 12,
@@ -1976,11 +2268,108 @@ class _HudPillButton extends StatelessWidget {
   }
 }
 
+class _QuestionPreviewBanner extends StatelessWidget {
+  const _QuestionPreviewBanner({
+    required this.previewType,
+    required this.controller,
+    required this.onGoBack,
+  });
+
+  final QuestionMapPreviewType previewType;
+  final GameController controller;
+  final VoidCallback onGoBack;
+
+  String _title() {
+    switch (previewType) {
+      case QuestionMapPreviewType.radar:
+        final r = controller.draftRadarRadiusMeters;
+        return r != null && r > 0
+            ? 'Previewing Radar (${GeoMath.formatMeters(r)})'
+            : 'Previewing Radar';
+      case QuestionMapPreviewType.thermometer:
+        final d = controller.draftThermoTargetMeters;
+        return d != null && d > 0
+            ? 'Previewing Thermo (${GeoMath.formatMeters(d)})'
+            : 'Previewing Thermo';
+      case QuestionMapPreviewType.measuring:
+        final cat = controller.previewLandmarkCategory;
+        return cat != null
+            ? 'Previewing Measure: ${cat.label}'
+            : 'Previewing Measure';
+      case QuestionMapPreviewType.matching:
+        final mode = controller.draftMatchingMode;
+        if (mode == MatchingPreviewMode.district) {
+          final d = controller.draftPreviewDistrict;
+          return d != null
+              ? 'Previewing Matching: ${d.name}'
+              : 'Previewing Matching: District';
+        }
+        if (mode == MatchingPreviewMode.transitStationNameLength) {
+          return 'Previewing Matching: Station Name Length';
+        }
+        if (mode == MatchingPreviewMode.transitAirport) {
+          return 'Previewing Matching: Commercial Airport';
+        }
+        final cat = controller.draftMatchingLandmarkCategory;
+        return cat != null
+            ? 'Previewing Matching: ${cat.label}'
+            : 'Previewing Matching';
+      case QuestionMapPreviewType.tentacles:
+        final cat = controller.draftPreviewTentacleCategory;
+        return cat != null
+            ? 'Previewing Tentacles: ${cat.label}'
+            : 'Previewing Tentacles';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Card(
+      color: cs.primaryContainer,
+      elevation: 4,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: Row(
+          children: [
+            Icon(
+              Icons.visibility_outlined,
+              size: 18,
+              color: cs.onPrimaryContainer,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _title(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: cs.onPrimaryContainer,
+                    ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            IconButton.filledTonal(
+              tooltip: 'Return',
+              visualDensity: VisualDensity.compact,
+              onPressed: onGoBack,
+              icon: const Icon(Icons.arrow_back, size: 18),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _PlacementBanner extends StatelessWidget {
   const _PlacementBanner({
     required this.tool,
     required this.controller,
+    required this.onReopenRadar,
     required this.onReopenMeasuring,
+    required this.onReopenSeekerTarget,
     required this.onReopenThermo,
     required this.onReopenStations,
     required this.onGameAreaSaved,
@@ -1988,7 +2377,9 @@ class _PlacementBanner extends StatelessWidget {
 
   final MapPlacementTool tool;
   final GameController controller;
+  final VoidCallback onReopenRadar;
   final VoidCallback onReopenMeasuring;
+  final VoidCallback onReopenSeekerTarget;
   final VoidCallback onReopenThermo;
   final VoidCallback onReopenStations;
   final VoidCallback onGameAreaSaved;
@@ -2094,14 +2485,36 @@ class _PlacementBanner extends StatelessWidget {
                     icon: const Icon(Icons.check, size: 18),
                     label: const Text('Done Adding'),
                   ),
-                if (tool == MapPlacementTool.thermometerStart ||
+                if (tool == MapPlacementTool.radarCenter)
+                  IconButton.filledTonal(
+                    tooltip: 'Return',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () {
+                      controller.setActiveTool(MapPlacementTool.none);
+                      onReopenRadar();
+                    },
+                    icon: const Icon(Icons.arrow_back, size: 18),
+                  )
+                else if (tool == MapPlacementTool.thermometerStart ||
                     tool == MapPlacementTool.thermometerEnd)
-                  FilledButton(
+                  IconButton.filledTonal(
+                    tooltip: 'Return',
+                    visualDensity: VisualDensity.compact,
                     onPressed: () {
                       controller.setActiveTool(MapPlacementTool.none);
                       onReopenThermo();
                     },
-                    child: const Text('Back to Thermo'),
+                    icon: const Icon(Icons.arrow_back, size: 18),
+                  )
+                else if (tool == MapPlacementTool.measuringSeeker)
+                  IconButton.filledTonal(
+                    tooltip: 'Return',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () {
+                      controller.setActiveTool(MapPlacementTool.none);
+                      onReopenSeekerTarget();
+                    },
+                    icon: const Icon(Icons.arrow_back, size: 18),
                   )
                 else
                   TextButton(

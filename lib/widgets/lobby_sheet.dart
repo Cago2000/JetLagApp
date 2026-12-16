@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../models/lobby_invite.dart';
 import '../models/lobby_models.dart';
 import '../state/game_controller.dart';
 import 'lobby_invite_sheet.dart';
@@ -126,6 +127,24 @@ class _LobbyPanelState extends State<LobbyPanel> {
         content: Text(message),
         backgroundColor: isError ? Colors.red.shade700 : null,
       ),
+    );
+  }
+
+  Future<void> _joinFromInput(String raw) async {
+    final controller = widget.controller;
+    final parsed = LobbyInvite.tryParseString(raw);
+    if (parsed != null && parsed.relayBaseUrl != null) {
+      await controller.updateLobbyConfig(relayBaseUrl: parsed.relayBaseUrl);
+    }
+    final res = await controller.joinLobbyAndPullSetup(parsed?.roomCode ?? raw);
+    if (res.isSuccess) {
+      _roomController.text = controller.lobby.roomCode;
+    }
+    _showSnack(
+      res.isSuccess
+          ? 'Joined room ${controller.lobby.roomCode}!'
+          : (res.errorMessage ?? 'Join failed'),
+      isError: !res.isSuccess,
     );
   }
 
@@ -256,7 +275,7 @@ class _LobbyPanelState extends State<LobbyPanel> {
                         textCapitalization: TextCapitalization.characters,
                         autocorrect: false,
                         enableSuggestions: false,
-                        maxLength: 14,
+                        maxLength: 160,
                         decoration: const InputDecoration(
                           labelText: 'Room Code',
                           hintText: 'e.g. K7M2QX9TPA',
@@ -264,16 +283,7 @@ class _LobbyPanelState extends State<LobbyPanel> {
                           border: OutlineInputBorder(),
                           isDense: true,
                         ),
-                        onSubmitted: (val) async {
-                          final res =
-                              await controller.joinLobbyAndPullSetup(val);
-                          _showSnack(
-                            res.isSuccess
-                                ? 'Joined room ${controller.lobby.roomCode}!'
-                                : (res.errorMessage ?? 'Join failed'),
-                            isError: !res.isSuccess,
-                          );
-                        },
+                        onSubmitted: _joinFromInput,
                       ),
                     ),
                     const SizedBox(width: 6),
@@ -286,18 +296,23 @@ class _LobbyPanelState extends State<LobbyPanel> {
                       ),
                       onPressed: controller.isSyncingLobby
                           ? null
-                          : () async {
-                              final res = await controller
-                                  .joinLobbyAndPullSetup(_roomController.text);
-                              _showSnack(
-                                res.isSuccess
-                                    ? 'Joined room ${controller.lobby.roomCode}!'
-                                    : (res.errorMessage ?? 'Join failed'),
-                                isError: !res.isSuccess,
-                              );
-                            },
+                          : () => _joinFromInput(_roomController.text),
                       icon: const Icon(Icons.login, size: 16),
                       label: const Text('Join', maxLines: 1, softWrap: false),
+                    ),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      tooltip: 'Show Invite QR Code',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 36,
+                        height: 36,
+                      ),
+                      padding: EdgeInsets.zero,
+                      onPressed: lobby.roomCode.trim().isEmpty
+                          ? null
+                          : () => showLobbyInviteSheet(context, controller),
+                      icon: const Icon(Icons.qr_code_2, size: 22),
                     ),
                   ],
                 ),

@@ -12,13 +12,82 @@ double _sheetBottomPadding(BuildContext context, {double extra = 16}) {
   return mq.viewInsets.bottom + systemBottom + extra;
 }
 
+enum _SheetCloseReason {
+  pickOnMap,
+  previewOnMap,
+  submitted,
+}
+
+class _MapPreviewButton extends StatelessWidget {
+  const _MapPreviewButton({
+    required this.onPressed,
+    this.label = 'Preview on Map',
+  });
+
+  final VoidCallback onPressed;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextButton.icon(
+      style: TextButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        minimumSize: const Size(0, 32),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      onPressed: onPressed,
+      icon: const Icon(Icons.map, size: 16),
+      label: Text(label, maxLines: 1, softWrap: false),
+    );
+  }
+}
+
+/// Chip that shows a place name alongside its distance from the seeker,
+/// truncating only the name when narrow so the distance always stays visible.
+class _DistanceChip extends StatelessWidget {
+  const _DistanceChip({required this.name, this.distanceMeters});
+
+  final String name;
+  final double? distanceMeters;
+
+  @override
+  Widget build(BuildContext context) {
+    return Chip(
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      label: distanceMeters == null
+          ? Text(name, maxLines: 1, overflow: TextOverflow.ellipsis)
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                Text(
+                  ' (${GeoMath.formatMeters(distanceMeters!)})',
+                  maxLines: 1,
+                  softWrap: false,
+                ),
+              ],
+            ),
+    );
+  }
+}
+
 /// Shows the Radar question builder bottom sheet.
+///
+/// Clears the draft radius preview when dismissed without sending, unless the
+/// user explicitly asked to pick a point on or preview the ring on the map.
 Future<void> showRadarSheet(
   BuildContext context,
   GameController controller, {
   required GeoPoint fallbackCenter,
-}) {
-  return showModalBottomSheet<void>(
+}) async {
+  final reason = await showModalBottomSheet<_SheetCloseReason>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
@@ -27,32 +96,43 @@ Future<void> showRadarSheet(
       fallbackCenter: fallbackCenter,
     ),
   );
+  if (reason == null) {
+    controller.clearDraftRadar();
+  }
 }
 
 /// Shows the Thermometer question builder bottom sheet.
+///
+/// Clears unsubmitted draft A/B pins, lines, and target ring when dismissed.
 Future<void> showThermometerSheet(
   BuildContext context,
   GameController controller,
-) {
-  return showModalBottomSheet<void>(
+) async {
+  final reason = await showModalBottomSheet<_SheetCloseReason>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     builder: (ctx) => _ThermometerSheet(controller: controller),
   );
+  if (reason == null) {
+    controller.clearDraftThermo();
+  }
 }
 
 /// Shows the Measuring question builder bottom sheet.
 Future<void> showMeasuringSheet(
   BuildContext context,
   GameController controller,
-) {
-  return showModalBottomSheet<void>(
+) async {
+  final reason = await showModalBottomSheet<_SheetCloseReason>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     builder: (ctx) => _MeasuringSheet(controller: controller),
   );
+  if (reason == null) {
+    controller.clearDraftMeasuring();
+  }
 }
 
 enum MatchingCategoryGroup {
@@ -91,26 +171,32 @@ enum TransitMatchingOption {
 Future<void> showMatchingSheet(
   BuildContext context,
   GameController controller,
-) {
-  return showModalBottomSheet<void>(
+) async {
+  final reason = await showModalBottomSheet<_SheetCloseReason>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     builder: (ctx) => _MatchingSheet(controller: controller),
   );
+  if (reason == null) {
+    controller.clearDraftMatching();
+  }
 }
 
 /// Shows the Tentacles question builder bottom sheet.
 Future<void> showTentaclesSheet(
   BuildContext context,
   GameController controller,
-) {
-  return showModalBottomSheet<void>(
+) async {
+  final reason = await showModalBottomSheet<_SheetCloseReason>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     builder: (ctx) => _TentaclesSheet(controller: controller),
   );
+  if (reason == null) {
+    controller.clearDraftTentacles();
+  }
 }
 
 /// Shows the Photo question selector bottom sheet (tracking & timer only;
@@ -154,11 +240,22 @@ class _RadarSheetState extends State<_RadarSheet> {
     final game = widget.controller.activeGame;
     final presets = game.enabledRadarPresetsMeters;
     final customEnabled = game.isCustomRadarEnabled;
-    if (presets.isEmpty && customEnabled) {
+    final draft = widget.controller.draftRadarRadiusMeters;
+    if (widget.controller.draftRadarIsCustom &&
+        customEnabled &&
+        draft != null &&
+        draft > 0) {
+      _useCustom = true;
+      _customInKm = draft >= 1000;
+      final value = _customInKm ? draft / 1000.0 : draft;
+      _customController.text = value == value.roundToDouble()
+          ? value.toStringAsFixed(0)
+          : value.toStringAsFixed(2);
+      _radiusMeters = presets.isNotEmpty ? presets.first : 0;
+    } else if (presets.isEmpty && customEnabled) {
       _useCustom = true;
       _radiusMeters = 0;
     } else if (presets.isNotEmpty) {
-      final draft = widget.controller.draftRadarRadiusMeters;
       _radiusMeters = (draft != null && presets.contains(draft))
           ? draft
           : (presets.length > 2 ? presets[2] : presets.first);
@@ -167,7 +264,10 @@ class _RadarSheetState extends State<_RadarSheet> {
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        widget.controller.setDraftRadarRadius(_effectiveRadiusMeters);
+        widget.controller.setDraftRadarRadius(
+          _effectiveRadiusMeters,
+          isCustom: _useCustom,
+        );
       }
     });
   }
@@ -256,7 +356,7 @@ class _RadarSheetState extends State<_RadarSheet> {
                   onPickOnMap: () {
                     widget.controller
                         .setActiveTool(MapPlacementTool.radarCenter);
-                    Navigator.of(context).pop();
+                    Navigator.of(context).pop(_SheetCloseReason.pickOnMap);
                   },
                 ),
                 const SizedBox(height: 12),
@@ -285,7 +385,10 @@ class _RadarSheetState extends State<_RadarSheet> {
                             _useCustom = false;
                             _radiusMeters = r;
                           });
-                          widget.controller.setDraftRadarRadius(r);
+                          widget.controller.setDraftRadarRadius(
+                            r,
+                            isCustom: false,
+                          );
                         },
                       ),
                     if (customEnabled)
@@ -302,8 +405,10 @@ class _RadarSheetState extends State<_RadarSheet> {
                         selected: _useCustom,
                         onSelected: (_) {
                           setState(() => _useCustom = true);
-                          widget.controller
-                              .setDraftRadarRadius(_effectiveRadiusMeters);
+                          widget.controller.setDraftRadarRadius(
+                            _effectiveRadiusMeters,
+                            isCustom: true,
+                          );
                         },
                       ),
                   ],
@@ -325,8 +430,10 @@ class _RadarSheetState extends State<_RadarSheet> {
                           ),
                           onChanged: (_) {
                             setState(() {});
-                            widget.controller
-                                .setDraftRadarRadius(_effectiveRadiusMeters);
+                            widget.controller.setDraftRadarRadius(
+                              _effectiveRadiusMeters,
+                              isCustom: true,
+                            );
                           },
                         ),
                       ),
@@ -350,8 +457,10 @@ class _RadarSheetState extends State<_RadarSheet> {
                         selected: {_customInKm},
                         onSelectionChanged: (val) {
                           setState(() => _customInKm = val.first);
-                          widget.controller
-                              .setDraftRadarRadius(_effectiveRadiusMeters);
+                          widget.controller.setDraftRadarRadius(
+                            _effectiveRadiusMeters,
+                            isCustom: true,
+                          );
                         },
                       ),
                     ],
@@ -400,7 +509,7 @@ class _RadarSheetState extends State<_RadarSheet> {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(content: Text(msg)),
                       );
-                      Navigator.of(context).pop();
+                      Navigator.of(context).pop(_SheetCloseReason.submitted);
                     },
                   ),
                 ] else
@@ -427,7 +536,8 @@ class _RadarSheetState extends State<_RadarSheet> {
                                     isCustomRadius: _useCustom,
                                   );
                                   if (context.mounted) {
-                                    Navigator.of(context).pop();
+                                    Navigator.of(context)
+                                        .pop(_SheetCloseReason.submitted);
                                   }
                                 },
                           icon: const Icon(Icons.check_circle_outline, size: 18),
@@ -463,7 +573,8 @@ class _RadarSheetState extends State<_RadarSheet> {
                                     isCustomRadius: _useCustom,
                                   );
                                   if (context.mounted) {
-                                    Navigator.of(context).pop();
+                                    Navigator.of(context)
+                                        .pop(_SheetCloseReason.submitted);
                                   }
                                 },
                           icon: const Icon(Icons.cancel_outlined, size: 18),
@@ -521,28 +632,22 @@ class _RadarSheetState extends State<_RadarSheet> {
                   Text(
                     'Hider is ${GeoMath.formatMeters(eval.distanceMeters)} away → ${eval.isHit ? 'INSIDE (YES)' : 'OUTSIDE (NO)'}',
                     style: Theme.of(context).textTheme.bodySmall,
-                  )
-                else
-                  Text(
-                    'Tap Preview to see the ${GeoMath.formatMeters(radiusMeters)} ring on the map.',
-                    style: Theme.of(context).textTheme.bodySmall,
                   ),
               ],
             ),
           ),
-          TextButton.icon(
-            style: TextButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              minimumSize: const Size(0, 32),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
+          _MapPreviewButton(
+            label: 'Map',
             onPressed: () {
               widget.controller.setDraftRadarCenter(center);
-              widget.controller.setDraftRadarRadius(radiusMeters);
-              Navigator.of(context).pop();
+              widget.controller.setDraftRadarRadius(
+                radiusMeters,
+                isCustom: _useCustom,
+              );
+              widget.controller
+                  .startQuestionPreview(QuestionMapPreviewType.radar);
+              Navigator.of(context).pop(_SheetCloseReason.previewOnMap);
             },
-            icon: const Icon(Icons.map, size: 16),
-            label: const Text('Map', maxLines: 1, softWrap: false),
           ),
         ],
       ),
@@ -684,7 +789,7 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
                     );
                     widget.controller
                         .setActiveTool(MapPlacementTool.thermometerStart);
-                    Navigator.of(context).pop();
+                    Navigator.of(context).pop(_SheetCloseReason.pickOnMap);
                   },
                 ),
                 const SizedBox(height: 8),
@@ -708,7 +813,7 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
                     );
                     widget.controller
                         .setActiveTool(MapPlacementTool.thermometerEnd);
-                    Navigator.of(context).pop();
+                    Navigator.of(context).pop(_SheetCloseReason.pickOnMap);
                   },
                 ),
                 if (((start != null) != (end != null)) &&
@@ -724,24 +829,22 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
                       children: [
                         Expanded(
                           child: Text(
-                            'Minimum travel ring (${GeoMath.formatMeters(_targetDistanceMeters!)}) around ${start != null ? 'Start (A)' : 'End (B)'} is previewed on the map.',
-                            style: Theme.of(context).textTheme.bodySmall,
+                            'Thermo Preview (${GeoMath.formatMeters(_targetDistanceMeters!)})',
+                            style: Theme.of(context).textTheme.labelLarge,
                           ),
                         ),
-                        TextButton.icon(
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            minimumSize: const Size(0, 32),
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
+                        _MapPreviewButton(
+                          label: 'Map',
                           onPressed: () {
                             widget.controller.setDraftThermoTargetMeters(
                               _targetDistanceMeters,
                             );
-                            Navigator.of(context).pop();
+                            widget.controller.startQuestionPreview(
+                              QuestionMapPreviewType.thermometer,
+                            );
+                            Navigator.of(context)
+                                .pop(_SheetCloseReason.previewOnMap);
                           },
-                          icon: const Icon(Icons.map, size: 16),
-                          label: const Text('Map', maxLines: 1, softWrap: false),
                         ),
                       ],
                     ),
@@ -785,31 +888,24 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
                                     style:
                                         Theme.of(context).textTheme.bodyMedium,
                                   ),
-                                  Text(
-                                    eval != null
-                                        ? 'Hider: ${GeoMath.formatMeters(eval.startDistanceMeters)} from A vs ${GeoMath.formatMeters(eval.endDistanceMeters)} from B → ${eval.isHotter ? 'HOTTER' : 'COLDER'}'
-                                        : 'Perpendicular bisector preview is drawn on the map.',
-                                    style:
-                                        Theme.of(context).textTheme.bodySmall,
-                                  ),
+                                  if (eval != null)
+                                    Text(
+                                      'Hider: ${GeoMath.formatMeters(eval.startDistanceMeters)} from A vs ${GeoMath.formatMeters(eval.endDistanceMeters)} from B → ${eval.isHotter ? 'HOTTER' : 'COLDER'}',
+                                      style:
+                                          Theme.of(context).textTheme.bodySmall,
+                                    ),
                                 ],
                               ),
                             ),
-                            TextButton.icon(
-                              style: TextButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                ),
-                                minimumSize: const Size(0, 32),
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              ),
-                              onPressed: () => Navigator.of(context).pop(),
-                              icon: const Icon(Icons.map, size: 16),
-                              label: const Text(
-                                'Map',
-                                maxLines: 1,
-                                softWrap: false,
-                              ),
+                            _MapPreviewButton(
+                              label: 'Map',
+                              onPressed: () {
+                                widget.controller.startQuestionPreview(
+                                  QuestionMapPreviewType.thermometer,
+                                );
+                                Navigator.of(context)
+                                    .pop(_SheetCloseReason.previewOnMap);
+                              },
                             ),
                           ],
                         ),
@@ -856,7 +952,7 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(content: Text(msg)),
                       );
-                      Navigator.of(context).pop();
+                      Navigator.of(context).pop(_SheetCloseReason.submitted);
                     },
                   ),
                 ] else
@@ -883,7 +979,8 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
                                     notes: _notesController.text,
                                   );
                                   if (context.mounted) {
-                                    Navigator.of(context).pop();
+                                    Navigator.of(context)
+                                        .pop(_SheetCloseReason.submitted);
                                   }
                                 },
                           icon: const Icon(
@@ -922,7 +1019,8 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
                                     notes: _notesController.text,
                                   );
                                   if (context.mounted) {
-                                    Navigator.of(context).pop();
+                                    Navigator.of(context)
+                                        .pop(_SheetCloseReason.submitted);
                                   }
                                 },
                           icon: const Icon(Icons.ac_unit, size: 18),
@@ -965,7 +1063,10 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
   void initState() {
     super.initState();
     final enabled = widget.controller.activeGame.enabledMeasuringCategories;
-    if (enabled.isNotEmpty && !enabled.contains(_category)) {
+    final savedCat = widget.controller.previewLandmarkCategory;
+    if (savedCat != null && enabled.contains(savedCat)) {
+      _category = savedCat;
+    } else if (enabled.isNotEmpty && !enabled.contains(_category)) {
       _category = enabled.first;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1142,40 +1243,104 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                     }
                   },
                   onPickOnMap: () {
+                    widget.controller.setPendingSeekerReturnSheet(
+                      QuestionMapPreviewType.measuring,
+                    );
                     widget.controller
                         .setActiveTool(MapPlacementTool.measuringSeeker);
-                    Navigator.of(context).pop();
+                    Navigator.of(context).pop(_SheetCloseReason.pickOnMap);
                   },
                 ),
                 const SizedBox(height: 10),
                 if (isBorder) ...[
-                  Text(
-                    borderPolygons.isEmpty
-                        ? 'No city or play region border loaded during Game Setup.'
-                        : () {
-                            final regions =
-                                widget.controller.activeGame.selectedRegions;
-                            if (regions.isNotEmpty) {
-                              final names =
-                                  regions.map((r) => r.name).join(', ');
-                              return 'Loaded City Border (${regions.length}): $names';
-                            }
-                            return 'Loaded City Border (${borderPolygons.length})';
-                          }(),
-                    style: borderPolygons.isEmpty
-                        ? Theme.of(context).textTheme.bodySmall
-                        : Theme.of(context).textTheme.labelLarge,
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          borderPolygons.isEmpty
+                              ? 'No city or play region border loaded during Game Setup.'
+                              : () {
+                                  final regions = widget
+                                      .controller.activeGame.selectedRegions;
+                                  if (regions.isNotEmpty) {
+                                    final names =
+                                        regions.map((r) => r.name).join(', ');
+                                    return 'Loaded City Border (${regions.length}): $names';
+                                  }
+                                  return 'Loaded City Border (${borderPolygons.length})';
+                                }(),
+                          style: borderPolygons.isEmpty
+                              ? Theme.of(context).textTheme.bodySmall
+                              : Theme.of(context).textTheme.labelLarge,
+                        ),
+                      ),
+                      if (borderPolygons.isNotEmpty)
+                        _MapPreviewButton(
+                          onPressed: () {
+                            widget.controller.setPreviewLandmarkCategory(
+                              _category,
+                            );
+                            widget.controller.startQuestionPreview(
+                              QuestionMapPreviewType.measuring,
+                            );
+                            Navigator.of(context)
+                                .pop(_SheetCloseReason.previewOnMap);
+                          },
+                        ),
+                    ],
                   ),
                 ] else if (isSeaLevel) ...[
-                  if (elevationGrid == null || !elevationGrid.isValid)
-                    Text(
-                      'Elevation data will load automatically when you send this question.',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: (elevationGrid == null || !elevationGrid.isValid)
+                            ? Text(
+                                'Elevation data will load automatically when you send this question.',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              )
+                            : Text(
+                                'Elevation data loaded for region',
+                                style: Theme.of(context).textTheme.labelLarge,
+                              ),
+                      ),
+                      if (elevationGrid != null && elevationGrid.isValid)
+                        _MapPreviewButton(
+                          onPressed: () {
+                            widget.controller.setPreviewLandmarkCategory(
+                              _category,
+                            );
+                            widget.controller.startQuestionPreview(
+                              QuestionMapPreviewType.measuring,
+                            );
+                            Navigator.of(context)
+                                .pop(_SheetCloseReason.previewOnMap);
+                          },
+                        ),
+                    ],
+                  ),
                 ] else if (isWater) ...[
-                  Text(
-                    'Loaded ${_category.label} (${waterFeatures.length})',
-                    style: Theme.of(context).textTheme.labelLarge,
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Loaded ${_category.label} (${waterFeatures.length})',
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
+                      ),
+                      if (waterFeatures.isNotEmpty)
+                        _MapPreviewButton(
+                          onPressed: () {
+                            widget.controller.setPreviewLandmarkCategory(
+                              _category,
+                            );
+                            widget.controller.startQuestionPreview(
+                              QuestionMapPreviewType.measuring,
+                            );
+                            Navigator.of(context)
+                                .pop(_SheetCloseReason.previewOnMap);
+                          },
+                        ),
+                    ],
                   ),
                   if (waterFeatures.isEmpty) ...[
                     const SizedBox(height: 6),
@@ -1193,25 +1358,15 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                           runSpacing: 6,
                           children: [
                             for (final wf in waterFeatures)
-                              Chip(
-                                visualDensity: VisualDensity.compact,
-                                materialTapTargetSize:
-                                    MaterialTapTargetSize.shrinkWrap,
-                                label: Text(
-                                  () {
-                                    if (seeker == null) return wf.name;
-                                    final d = GeoMath.nearestPointOnPolylines(
-                                      seeker,
-                                      wf.polylines,
-                                      closed: false,
-                                    )?.distanceMeters;
-                                    return d == null
-                                        ? wf.name
-                                        : '${wf.name} (${GeoMath.formatMeters(d)})';
-                                  }(),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
+                              _DistanceChip(
+                                name: wf.name,
+                                distanceMeters: seeker == null
+                                    ? null
+                                    : GeoMath.nearestPointOnPolylines(
+                                        seeker,
+                                        wf.polylines,
+                                        closed: false,
+                                      )?.distanceMeters,
                               ),
                           ],
                         ),
@@ -1228,19 +1383,17 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                         ),
                       ),
                       if (landmarks.isNotEmpty)
-                        TextButton.icon(
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            minimumSize: const Size(0, 32),
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                          onPressed: () => Navigator.of(context).pop(),
-                          icon: const Icon(Icons.map, size: 16),
-                          label: const Text(
-                            'Preview on Map',
-                            maxLines: 1,
-                            softWrap: false,
-                          ),
+                        _MapPreviewButton(
+                          onPressed: () {
+                            widget.controller.setPreviewLandmarkCategory(
+                              _category,
+                            );
+                            widget.controller.startQuestionPreview(
+                              QuestionMapPreviewType.measuring,
+                            );
+                            Navigator.of(context)
+                                .pop(_SheetCloseReason.previewOnMap);
+                          },
                         ),
                     ],
                   ),
@@ -1263,16 +1416,16 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                           runSpacing: 6,
                           children: [
                             for (var i = 0; i < landmarks.length; i++)
-                              Chip(
-                                visualDensity: VisualDensity.compact,
-                                materialTapTargetSize:
-                                    MaterialTapTargetSize.shrinkWrap,
-                                label: Text(
-                                  '${i < landmarkNames.length ? landmarkNames[i] : 'Pin ${i + 1}'}'
-                                  '${seeker == null ? '' : ' (${GeoMath.formatMeters(GeoMath.haversineMeters(seeker, landmarks[i]))})'}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
+                              _DistanceChip(
+                                name: i < landmarkNames.length
+                                    ? landmarkNames[i]
+                                    : 'Pin ${i + 1}',
+                                distanceMeters: seeker == null
+                                    ? null
+                                    : GeoMath.haversineMeters(
+                                        seeker,
+                                        landmarks[i],
+                                      ),
                               ),
                           ],
                         ),
@@ -1413,7 +1566,7 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(content: Text(msg)),
                         );
-                        Navigator.of(context).pop();
+                        Navigator.of(context).pop(_SheetCloseReason.submitted);
                       } finally {
                         if (mounted && _isSubmittingSeaLevel) {
                           setState(() => _isSubmittingSeaLevel = false);
@@ -1478,7 +1631,8 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                                     notes: _notesController.text,
                                   );
                                   if (context.mounted) {
-                                    Navigator.of(context).pop();
+                                    Navigator.of(context)
+                                        .pop(_SheetCloseReason.submitted);
                                   }
                                 },
                           icon: Icon(
@@ -1552,7 +1706,8 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                                     notes: _notesController.text,
                                   );
                                   if (context.mounted) {
-                                    Navigator.of(context).pop();
+                                    Navigator.of(context)
+                                        .pop(_SheetCloseReason.submitted);
                                   }
                                 },
                           icon: Icon(
@@ -1805,6 +1960,69 @@ class _MatchingSheetState extends State<_MatchingSheet> {
   final TextEditingController _notesController = TextEditingController();
 
   @override
+  void initState() {
+    super.initState();
+    final mode = widget.controller.draftMatchingMode;
+    if (mode != null) {
+      switch (mode) {
+        case MatchingPreviewMode.transitAirport:
+          _inTransitBuilder = true;
+          _transitOption = TransitMatchingOption.commercialAirport;
+        case MatchingPreviewMode.transitStationNameLength:
+          _inTransitBuilder = true;
+          _transitOption = TransitMatchingOption.stationNameLength;
+        case MatchingPreviewMode.district:
+          _inDistrictBuilder = true;
+        case MatchingPreviewMode.landmarks:
+          _inLandmarksBuilder = true;
+          final cat = widget.controller.draftMatchingLandmarkCategory;
+          if (cat != null) _landmarkCategory = cat;
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncMatchingPreviewContext();
+      });
+    }
+  }
+
+  void _syncMatchingPreviewContext() {
+    if (_inDistrictBuilder) {
+      final seeker = widget.controller.draftMeasuringSeeker ??
+          widget.controller.effectiveSeekerGroupLocation ??
+          widget.controller.currentLocation;
+      final district = seeker == null
+          ? null
+          : widget.controller.findDistrictForPoint(seeker);
+      widget.controller.setDraftMatchingContext(
+        mode: MatchingPreviewMode.district,
+        district: district,
+      );
+    } else if (_inTransitBuilder) {
+      final isAirport =
+          _transitOption == TransitMatchingOption.commercialAirport;
+      widget.controller.setDraftMatchingContext(
+        mode: isAirport
+            ? MatchingPreviewMode.transitAirport
+            : MatchingPreviewMode.transitStationNameLength,
+        landmarkCategory:
+            isAirport ? MeasuringCategory.commercialAirport : null,
+      );
+    } else if (_inLandmarksBuilder) {
+      widget.controller.setDraftMatchingContext(
+        mode: MatchingPreviewMode.landmarks,
+        landmarkCategory: _landmarkCategory,
+      );
+    } else {
+      widget.controller.setDraftMatchingContext();
+    }
+  }
+
+  void _openPreviewOnMap() {
+    _syncMatchingPreviewContext();
+    widget.controller.startQuestionPreview(QuestionMapPreviewType.matching);
+    Navigator.of(context).pop(_SheetCloseReason.previewOnMap);
+  }
+
+  @override
   void dispose() {
     _notesController.dispose();
     super.dispose();
@@ -1907,6 +2125,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                         _inDistrictBuilder = true;
                       }
                     });
+                    _syncMatchingPreviewContext();
                   },
                   child: Padding(
                     padding: const EdgeInsets.all(12),
@@ -2036,8 +2255,10 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                         height: 36,
                       ),
                       padding: EdgeInsets.zero,
-                      onPressed: () =>
-                          setState(() => _inTransitBuilder = false),
+                      onPressed: () {
+                        setState(() => _inTransitBuilder = false);
+                        _syncMatchingPreviewContext();
+                      },
                       icon: const Icon(Icons.arrow_back),
                     ),
                     const SizedBox(width: 4),
@@ -2093,6 +2314,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                           _transitOption = val;
                           _confirmedOffTransitAtStation = false;
                         });
+                        _syncMatchingPreviewContext();
                       }
                     },
                   )
@@ -2114,9 +2336,13 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                     }
                   },
                   onPickOnMap: () {
+                    _syncMatchingPreviewContext();
+                    widget.controller.setPendingSeekerReturnSheet(
+                      QuestionMapPreviewType.matching,
+                    );
                     widget.controller
                         .setActiveTool(MapPlacementTool.measuringSeeker);
-                    Navigator.of(context).pop();
+                    Navigator.of(context).pop(_SheetCloseReason.pickOnMap);
                   },
                 ),
                 const SizedBox(height: 12),
@@ -2158,18 +2384,28 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                             color: Colors.teal.withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(8),
                           ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                          child: Row(
                             children: [
-                              Text(
-                                'Seeker nearest Commercial Airport: $nearestName (${GeoMath.formatMeters(best)})',
-                                style: Theme.of(context).textTheme.bodyMedium,
-                              ),
-                              if (eval != null)
-                                Text(
-                                  'Hider nearest: ${airportNames[eval.hiderNearestIndex]} → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
-                                  style: Theme.of(context).textTheme.bodySmall,
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Seeker nearest Commercial Airport: $nearestName (${GeoMath.formatMeters(best)})',
+                                      style:
+                                          Theme.of(context).textTheme.bodyMedium,
+                                    ),
+                                    if (eval != null)
+                                      Text(
+                                        'Hider nearest: ${airportNames[eval.hiderNearestIndex]} → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall,
+                                      ),
+                                  ],
                                 ),
+                              ),
+                              _MapPreviewButton(onPressed: _openPreviewOnMap),
                             ],
                           ),
                         );
@@ -2216,33 +2452,46 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                             color: Colors.teal.withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(8),
                           ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                          child: Row(
                             children: [
-                              Text(
-                                'Your nearest station: ${nearestStation.name} (${GeoMath.formatMeters(nearestStationDist)})',
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .bodyMedium
-                                    ?.copyWith(fontWeight: FontWeight.w600),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                'Name length: $len ${len == 1 ? 'letter' : 'letters'} (spaces & hyphens count)',
-                                style: Theme.of(context).textTheme.bodyMedium,
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '$matchingCount of ${stations.length} stations have $len ${len == 1 ? 'letter' : 'letters'}',
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                              if (eval != null) ...[
-                                const SizedBox(height: 2),
-                                Text(
-                                  'Hider nearest: ${eval.hiderStationName} (${eval.hiderLength} ${eval.hiderLength == 1 ? 'letter' : 'letters'}) → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
-                                  style: Theme.of(context).textTheme.bodySmall,
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Your nearest station: ${nearestStation.name} (${GeoMath.formatMeters(nearestStationDist)})',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.copyWith(
+                                              fontWeight: FontWeight.w600),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Name length: $len ${len == 1 ? 'letter' : 'letters'} (spaces & hyphens count)',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium,
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '$matchingCount of ${stations.length} stations have $len ${len == 1 ? 'letter' : 'letters'}',
+                                      style:
+                                          Theme.of(context).textTheme.bodySmall,
+                                    ),
+                                    if (eval != null) ...[
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        'Hider nearest: ${eval.hiderStationName} (${eval.hiderLength} ${eval.hiderLength == 1 ? 'letter' : 'letters'}) → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall,
+                                      ),
+                                    ],
+                                  ],
                                 ),
-                              ],
+                              ),
+                              _MapPreviewButton(onPressed: _openPreviewOnMap),
                             ],
                           ),
                         );
@@ -2323,7 +2572,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                           SnackBar(content: Text(msg)),
                         );
                       }
-                      Navigator.of(context).pop();
+                      Navigator.of(context).pop(_SheetCloseReason.submitted);
                     },
                   )
                 else
@@ -2386,8 +2635,10 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                         height: 36,
                       ),
                       padding: EdgeInsets.zero,
-                      onPressed: () =>
-                          setState(() => _inLandmarksBuilder = false),
+                      onPressed: () {
+                        setState(() => _inLandmarksBuilder = false);
+                        _syncMatchingPreviewContext();
+                      },
                       icon: const Icon(Icons.arrow_back),
                     ),
                     const SizedBox(width: 4),
@@ -2443,6 +2694,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                     onChanged: (val) {
                       if (val != null) {
                         setState(() => _landmarkCategory = val);
+                        _syncMatchingPreviewContext();
                       }
                     },
                   )
@@ -2464,9 +2716,13 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                     }
                   },
                   onPickOnMap: () {
+                    _syncMatchingPreviewContext();
+                    widget.controller.setPendingSeekerReturnSheet(
+                      QuestionMapPreviewType.matching,
+                    );
                     widget.controller
                         .setActiveTool(MapPlacementTool.measuringSeeker);
-                    Navigator.of(context).pop();
+                    Navigator.of(context).pop(_SheetCloseReason.pickOnMap);
                   },
                 ),
                 const SizedBox(height: 12),
@@ -2506,18 +2762,27 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                           color: Colors.teal.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(8),
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                        child: Row(
                           children: [
-                            Text(
-                              'Seeker nearest ${_landmarkCategory.label}: $nearestName (${GeoMath.formatMeters(best)})',
-                              style: Theme.of(context).textTheme.bodyMedium,
-                            ),
-                            if (eval != null)
-                              Text(
-                                'Hider nearest: ${landmarkNames[eval.hiderNearestIndex]} → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
-                                style: Theme.of(context).textTheme.bodySmall,
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Seeker nearest ${_landmarkCategory.label}: $nearestName (${GeoMath.formatMeters(best)})',
+                                    style:
+                                        Theme.of(context).textTheme.bodyMedium,
+                                  ),
+                                  if (eval != null)
+                                    Text(
+                                      'Hider nearest: ${landmarkNames[eval.hiderNearestIndex]} → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
+                                      style:
+                                          Theme.of(context).textTheme.bodySmall,
+                                    ),
+                                ],
                               ),
+                            ),
+                            _MapPreviewButton(onPressed: _openPreviewOnMap),
                           ],
                         ),
                       );
@@ -2562,7 +2827,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(content: Text(msg)),
                       );
-                      Navigator.of(context).pop();
+                      Navigator.of(context).pop(_SheetCloseReason.submitted);
                     },
                   )
                 else
@@ -2626,8 +2891,10 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                         height: 36,
                       ),
                       padding: EdgeInsets.zero,
-                      onPressed: () =>
-                          setState(() => _inDistrictBuilder = false),
+                      onPressed: () {
+                        setState(() => _inDistrictBuilder = false);
+                        _syncMatchingPreviewContext();
+                      },
                       icon: const Icon(Icons.arrow_back),
                     ),
                     const SizedBox(width: 4),
@@ -2660,12 +2927,17 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                     final gps = await widget.controller.fetchCurrentLocation();
                     if (gps != null) {
                       widget.controller.setDraftMeasuringSeeker(gps);
+                      _syncMatchingPreviewContext();
                     }
                   },
                   onPickOnMap: () {
+                    _syncMatchingPreviewContext();
+                    widget.controller.setPendingSeekerReturnSheet(
+                      QuestionMapPreviewType.matching,
+                    );
                     widget.controller
                         .setActiveTool(MapPlacementTool.measuringSeeker);
-                    Navigator.of(context).pop();
+                    Navigator.of(context).pop(_SheetCloseReason.pickOnMap);
                   },
                 ),
                 const SizedBox(height: 12),
@@ -2690,18 +2962,25 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                       color: Colors.teal.withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(8),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    child: Row(
                       children: [
-                        Text(
-                          'Seeker district: ${selectedDistrict.name}',
-                          style: Theme.of(context).textTheme.bodyMedium,
-                        ),
-                        if (eval != null)
-                          Text(
-                            'Hider district: ${eval.hiderDistrict?.name ?? 'Outside'} → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
-                            style: Theme.of(context).textTheme.bodySmall,
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Seeker district: ${selectedDistrict.name}',
+                                style: Theme.of(context).textTheme.bodyMedium,
+                              ),
+                              if (eval != null)
+                                Text(
+                                  'Hider district: ${eval.hiderDistrict?.name ?? 'Outside'} → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                            ],
                           ),
+                        ),
+                        _MapPreviewButton(onPressed: _openPreviewOnMap),
                       ],
                     ),
                   ),
@@ -2745,7 +3024,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(content: Text(msg)),
                       );
-                      Navigator.of(context).pop();
+                      Navigator.of(context).pop(_SheetCloseReason.submitted);
                     },
                   )
                 else
@@ -2779,9 +3058,17 @@ class _TentaclesSheetState extends State<_TentaclesSheet> {
   void initState() {
     super.initState();
     final enabled = widget.controller.activeGame.enabledTentacleCategories;
-    if (enabled.isNotEmpty && !enabled.contains(_category)) {
+    final savedCat = widget.controller.draftPreviewTentacleCategory;
+    if (savedCat != null && enabled.contains(savedCat)) {
+      _category = savedCat;
+    } else if (enabled.isNotEmpty && !enabled.contains(_category)) {
       _category = enabled.first;
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        widget.controller.setDraftTentacleCategory(_category);
+      }
+    });
   }
 
   @override
@@ -2887,6 +3174,7 @@ class _TentaclesSheetState extends State<_TentaclesSheet> {
                     onChanged: (val) {
                       if (val != null) {
                         setState(() => _category = val);
+                        widget.controller.setDraftTentacleCategory(val);
                       }
                     },
                   )
@@ -2908,61 +3196,114 @@ class _TentaclesSheetState extends State<_TentaclesSheet> {
                     }
                   },
                   onPickOnMap: () {
+                    widget.controller.setDraftTentacleCategory(_category);
+                    widget.controller.setPendingSeekerReturnSheet(
+                      QuestionMapPreviewType.tentacles,
+                    );
                     widget.controller
                         .setActiveTool(MapPlacementTool.measuringSeeker);
-                    Navigator.of(context).pop();
+                    Navigator.of(context).pop(_SheetCloseReason.pickOnMap);
                   },
                 ),
                 const SizedBox(height: 12),
                 if (allPreloaded.isEmpty)
-                  Text(
-                    'No ${_category.label.toLowerCase()} were loaded during Game Setup.',
-                    style: Theme.of(context).textTheme.bodySmall,
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'No ${_category.label.toLowerCase()} were loaded during Game Setup.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      if (seeker != null)
+                        _MapPreviewButton(
+                          onPressed: () {
+                            widget.controller
+                                .setDraftTentacleCategory(_category);
+                            widget.controller.startQuestionPreview(
+                              QuestionMapPreviewType.tentacles,
+                            );
+                            Navigator.of(context)
+                                .pop(_SheetCloseReason.previewOnMap);
+                          },
+                        ),
+                    ],
                   )
                 else if (seeker == null)
                   Text(
                     'Set Seeker Position to check ${_category.label.toLowerCase()} within ${GeoMath.formatMeters(_category.radiusMeters)}.',
                     style: Theme.of(context).textTheme.bodySmall,
                   )
-                else if (inRange.isEmpty)
+                else if (inRange.isEmpty) ...[
                   Text(
                     'No ${_category.label.toLowerCase()} within ${GeoMath.formatMeters(_category.radiusMeters)} of Seeker position (${allPreloaded.length} loaded in region).',
                     style: Theme.of(context).textTheme.bodySmall,
-                  )
-                else
+                  ),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: _MapPreviewButton(
+                      onPressed: () {
+                        widget.controller.setDraftTentacleCategory(_category);
+                        widget.controller.startQuestionPreview(
+                          QuestionMapPreviewType.tentacles,
+                        );
+                        Navigator.of(context)
+                            .pop(_SheetCloseReason.previewOnMap);
+                      },
+                    ),
+                  ),
+                ] else
                   Container(
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
                       color: Colors.teal.withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(8),
                     ),
-                    child: Column(
+                    child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          '${inRange.length} ${_category.label.toLowerCase()} within ${GeoMath.formatMeters(_category.radiusMeters)}',
-                          style: Theme.of(context)
-                              .textTheme
-                              .bodyMedium
-                              ?.copyWith(fontWeight: FontWeight.w600),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          inRange.take(5).map((p) => p.name).join(', ') +
-                              (inRange.length > 5
-                                  ? ' +${inRange.length - 5} more'
-                                  : ''),
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                        if (eval != null) ...[
-                          const SizedBox(height: 4),
-                          Text(
-                            eval.isInRange
-                                ? 'Hider: ${eval.matchedName} (${GeoMath.formatMeters(eval.hiderToMatchedMeters ?? 0)})'
-                                : 'Hider: Not in range (${GeoMath.formatMeters(eval.seekerToHiderMeters)} away)',
-                            style: Theme.of(context).textTheme.bodySmall,
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${inRange.length} ${_category.label.toLowerCase()} within ${GeoMath.formatMeters(_category.radiusMeters)}',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodyMedium
+                                    ?.copyWith(fontWeight: FontWeight.w600),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                inRange.take(5).map((p) => p.name).join(', ') +
+                                    (inRange.length > 5
+                                        ? ' +${inRange.length - 5} more'
+                                        : ''),
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                              if (eval != null) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  eval.isInRange
+                                      ? 'Hider: ${eval.matchedName} (${GeoMath.formatMeters(eval.hiderToMatchedMeters ?? 0)})'
+                                      : 'Hider: Not in range (${GeoMath.formatMeters(eval.seekerToHiderMeters)} away)',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              ],
+                            ],
                           ),
-                        ],
+                        ),
+                        _MapPreviewButton(
+                          onPressed: () {
+                            widget.controller
+                                .setDraftTentacleCategory(_category);
+                            widget.controller.startQuestionPreview(
+                              QuestionMapPreviewType.tentacles,
+                            );
+                            Navigator.of(context)
+                                .pop(_SheetCloseReason.previewOnMap);
+                          },
+                        ),
                       ],
                     ),
                   ),
@@ -3005,7 +3346,7 @@ class _TentaclesSheetState extends State<_TentaclesSheet> {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(content: Text(msg)),
                       );
-                      Navigator.of(context).pop();
+                      Navigator.of(context).pop(_SheetCloseReason.submitted);
                     },
                   )
                 else
