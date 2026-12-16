@@ -41,4 +41,13 @@ class LobbyInvite {
       relayBaseUrl: relay.isEmpty ? null : relay,
     );
   }
+
+  /// Parses an invite URI from arbitrary user input (returns `null` if [raw] is
+  /// just a plain room code rather than a `jetlag://join?...` link).
+  static LobbyInvite? tryParseString(String raw) {
+    final trimmed = raw.trim();
+    if (!trimmed.toLowerCase().startsWith('$scheme://')) return null;
+    final uri = Uri.tryParse(trimmed);
+    return uri == null ? null : tryParse(uri);
+  }
 }

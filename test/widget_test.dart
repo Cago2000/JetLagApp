@@ -1,12 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import 'package:jetlag_app/main.dart';
 import 'package:jetlag_app/models/game_models.dart';
 import 'package:jetlag_app/models/geo_models.dart';
+import 'package:jetlag_app/models/lobby_invite.dart';
 import 'package:jetlag_app/models/question_models.dart';
 import 'package:jetlag_app/models/station_models.dart';
 import 'package:jetlag_app/services/game_transfer_service.dart';
@@ -1179,6 +1182,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(capturedCircles.isNotEmpty, isTrue);
     expect(capturedPolylines.isNotEmpty, isTrue);
+    // Preview mode hides the questions panel & Close button, showing Return arrow
+    expect(find.byTooltip('Return'), findsOneWidget);
+    expect(find.text('Close'), findsNothing);
+    expect(find.text('Thermo'), findsNothing);
+    await tester.tap(find.byTooltip('Return'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(find.text('Thermo'), findsOneWidget);
 
     // Verify Thermometer min-range circle around starting point & bisector + A->B preview lines
     controller.setDraftThermoStart(const GeoPoint(47.3769, 8.5417));
@@ -1202,7 +1214,7 @@ void main() {
       find.text('Tap map to set Thermometer End (B) · Min 3.50 km from A'),
       findsOneWidget,
     );
-    expect(find.text('Back to Thermo'), findsOneWidget);
+    expect(find.byTooltip('Return'), findsOneWidget);
     expect(find.text('Cancel'), findsNothing);
     controller.setShowQuestionLines(false);
     await tester.pumpAndSettle();
@@ -2074,7 +2086,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.isSetupLocked, isTrue);
     expect(controller.phase, GamePhase.lobby);
-    expect(RegExp(r'^\d{4}$').hasMatch(controller.lobby.roomCode), isTrue);
+    expect(
+      RegExp(r'^[A-HJ-NP-Z2-9]{10}$').hasMatch(controller.lobby.roomCode),
+      isTrue,
+    );
     expect(find.text('Lobby'), findsOneWidget);
     expect(find.text('Locked Game Setup'), findsOneWidget);
     expect(find.text('Multiplayer Lobby & 2-Group GPS'), findsNothing);
@@ -3107,5 +3122,444 @@ void main() {
 
     hider.dispose();
     seeker.dispose();
+  });
+
+  testWidgets(
+      'Host can show invite QR code and guest opening jetlag://join link joins lobby automatically',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final db = <String, dynamic>{};
+    final client = MockClient((req) async {
+      var path = req.url.path;
+      if (path.endsWith('.json')) {
+        path = path.substring(0, path.length - 5);
+      }
+      final segs = path.split('/').where((s) => s.isNotEmpty).toList();
+      dynamic getAt() {
+        dynamic cur = db;
+        for (final s in segs) {
+          if (cur is Map<String, dynamic>) {
+            cur = cur[s];
+          } else {
+            return null;
+          }
+        }
+        return cur;
+      }
+
+      void setAt(dynamic val) {
+        dynamic cur = db;
+        for (var i = 0; i < segs.length - 1; i++) {
+          final next = cur[segs[i]];
+          if (next is Map<String, dynamic>) {
+            cur = next;
+          } else {
+            final created = <String, dynamic>{};
+            cur[segs[i]] = created;
+            cur = created;
+          }
+        }
+        cur[segs.last] = val;
+      }
+
+      if (req.method == 'PUT') {
+        setAt(jsonDecode(req.body));
+        return http.Response(req.body, 200);
+      }
+      if (req.method == 'GET') {
+        return http.Response(jsonEncode(getAt()), 200);
+      }
+      return http.Response('ok', 200);
+    });
+
+    final host = GameController(
+      locationService: _FakeLocationService(),
+      lobbySyncService: LobbySyncService(client: client),
+    );
+    await host.initialize();
+    await host.setStationSourceMode(StationSourceMode.custom);
+    await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+    await host.finishHostSetupAndOpenLobby();
+    final roomCode = host.lobby.roomCode;
+    expect(RegExp(r'^[A-HJ-NP-Z2-9]{10}$').hasMatch(roomCode), isTrue);
+
+    // Host opens the QR invite sheet from the Lobby Waiting Room
+    await tester.pumpWidget(
+      JetLagApp(key: const ValueKey('host_app'), controller: host),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Show Invite QR Code').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Invite Players'), findsOneWidget);
+    expect(find.byType(QrImageView), findsOneWidget);
+    expect(find.byTooltip('Increase brightness'), findsOneWidget);
+    await tester.tap(find.byTooltip('Increase brightness'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Reset brightness'), findsOneWidget);
+    expect(find.text(roomCode), findsWidgets);
+    await tester.tap(find.byTooltip('Close').last);
+    await tester.pumpAndSettle();
+
+    // Guest receives the jetlag://join?room=<CODE> deep link on cold/main menu
+    final guest = GameController(
+      locationService: _FakeLocationService(),
+      lobbySyncService: LobbySyncService(client: client),
+    );
+    await guest.initialize();
+    final linkStream = StreamController<Uri>();
+
+    await tester.pumpWidget(
+      JetLagApp(
+        key: const ValueKey('guest_app'),
+        controller: guest,
+        startOnMainMenu: true,
+        inviteUriStream: linkStream.stream,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Host Lobby'), findsOneWidget);
+
+    linkStream.add(LobbyInvite(roomCode: roomCode).toUri());
+    await tester.pumpAndSettle();
+
+    expect(guest.lobby.enabled, isTrue);
+    expect(guest.lobby.roomCode, roomCode);
+    expect(guest.phase, GamePhase.lobby);
+    expect(guest.activeGame.activeStations.length, 1);
+    expect(find.text('Locked Game Setup'), findsOneWidget);
+
+    await linkStream.close();
+    host.dispose();
+    guest.dispose();
+  });
+
+  testWidgets(
+      'Closing Radar sheet without sending clears the radius preview from the map',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = GameController(
+      locationService: _FakeLocationService(),
+      transferService: _NoFileScanTransferService(),
+    );
+    await controller.initialize();
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      5000,
+    );
+    await controller.completeSetup();
+    await controller.fetchCurrentLocation();
+
+    var capturedCircles = <dynamic>[];
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) {
+          capturedCircles = circles;
+          return Container(key: const Key('mock_osm_map'));
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(capturedCircles, isEmpty);
+
+    await tester.tap(find.text('Radar'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1.60 km'));
+    await tester.pumpAndSettle();
+
+    expect(controller.draftRadarRadiusMeters, 1600.0);
+    expect(capturedCircles.any((c) => c.radius == 1600.0), isTrue);
+
+    // Dismissing the sheet without sending clears the preview ring
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+
+    expect(controller.draftRadarRadiusMeters, isNull);
+    expect(controller.draftRadarCenter, isNull);
+    expect(capturedCircles, isEmpty);
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Thermo preview disappears on dismiss, Measure preview shows all relevant pins with Go Back, and Matching District outlines current district while hiding panel & layers',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final seedGame = JetLagGame.createDefault(
+      id: 'preview-test-g1',
+      name: 'Preview Test',
+      size: GameSize.medium,
+    ).copyWith(
+      gameAreaPoints: const [
+        GeoPoint(47.350, 8.480),
+        GeoPoint(47.350, 8.580),
+        GeoPoint(47.400, 8.580),
+        GeoPoint(47.400, 8.480),
+      ],
+      districts: const [
+        DistrictBoundary(
+          id: 'd1',
+          name: 'Kreis 1',
+          points: [
+            GeoPoint(47.370, 8.530),
+            GeoPoint(47.370, 8.555),
+            GeoPoint(47.385, 8.555),
+            GeoPoint(47.385, 8.530),
+          ],
+        ),
+      ],
+      cachedLandmarks: const {
+        'hospital': [
+          LandmarkPin(
+            name: 'Universitätsspital Zürich Very Long Hospital Name That Truncates',
+            location: GeoPoint(47.3777, 8.5508),
+          ),
+          LandmarkPin(
+            name: 'Stadtspital Triemli',
+            location: GeoPoint(47.3679, 8.4979),
+          ),
+        ],
+      },
+      elevationGrid: const ElevationGrid(
+        minLat: 47.35,
+        maxLat: 47.40,
+        minLng: 8.48,
+        maxLng: 8.58,
+        rows: 3,
+        cols: 3,
+        elevationsMeters: [400, 410, 420, 405, 415, 425, 410, 420, 430],
+      ),
+      isSetupComplete: true,
+      phase: GamePhase.playing,
+    );
+    final controller = GameController(
+      locationService: _FakeLocationService(),
+      transferService: _NoFileScanTransferService(),
+    );
+    await controller.initialize();
+    await controller.importGamesFromJson(
+      GameTransferService().encodeGame(seedGame),
+    );
+    await controller.fetchCurrentLocation();
+    await controller.updateLobbyConfig(enabled: true, isHost: true);
+    await controller.setGroupGpsManual(
+      team: PlayerRole.seeker,
+      location: const GeoPoint(47.3769, 8.5417),
+    );
+
+    var capturedPolygons = <dynamic>[];
+    var capturedPolylines = <dynamic>[];
+    var capturedCircles = <dynamic>[];
+    var capturedMarkers = <dynamic>[];
+
+    dynamic capturedOnTap;
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) {
+          capturedPolygons = polygons;
+          capturedPolylines = polylines;
+          capturedCircles = circles;
+          capturedMarkers = markers;
+          capturedOnTap = onTap;
+          return Container(key: const Key('mock_osm_map'));
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Terrain layers button & questions panel visible initially
+    expect(find.byTooltip('Terrain layers'), findsOneWidget);
+    expect(find.text('Thermo'), findsOneWidget);
+
+    // 1. Thermometer: setting A, then dismissing sheet clears preview
+    await tester.tap(find.text('Thermo'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Use current GPS').first);
+    await tester.pumpAndSettle();
+    expect(controller.draftThermoStart, isNotNull);
+    expect(find.textContaining('Thermo Preview ('), findsOneWidget);
+    expect(capturedCircles.isNotEmpty, isTrue);
+
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(controller.draftThermoStart, isNull);
+    expect(controller.draftThermoTargetMeters, isNull);
+    expect(capturedCircles, isEmpty);
+
+    // 2. Measure: Preview on Map shows all Hospital pins even with showLandmarkPreviewsOnMap == false,
+    // hides Questions Panel & Terrain Layers, and Go Back reopens Measure on Hospital.
+    expect(controller.showLandmarkPreviewsOnMap, isFalse);
+    await tester.tap(find.text('Measure'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rail Station'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Hospital').last);
+    await tester.pumpAndSettle();
+    // Distance text is rendered in its own non-truncating Text widget inside the chip
+    expect(find.textContaining('Universitätsspital Zürich'), findsWidgets);
+    expect(
+      find.byWidgetPredicate(
+        (w) =>
+            w is Text &&
+            w.softWrap == false &&
+            (w.data ?? '').contains('m)') &&
+            w.overflow == null,
+      ),
+      findsWidgets,
+    );
+    await tester.tap(find.text('Preview on Map'));
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('Return'), findsOneWidget);
+    expect(find.text('Close'), findsNothing);
+    expect(find.byTooltip('Terrain layers'), findsNothing);
+    expect(find.text('Radar'), findsNothing);
+    expect(
+      capturedMarkers.any((m) => (m.point.latitude - 47.3777).abs() < 1e-4),
+      isTrue,
+    );
+    expect(
+      capturedMarkers.any((m) => (m.point.latitude - 47.3679).abs() < 1e-4),
+      isTrue,
+    );
+    // Measure preview draws radius around EACH landmark equal to distance to closest pin
+    final expectedRadius = GeoMath.haversineMeters(
+      const GeoPoint(47.3769, 8.5417),
+      const GeoPoint(47.3777, 8.5508),
+    );
+    expect(
+      capturedCircles.any(
+        (c) =>
+            (c.point.latitude - 47.3777).abs() < 1e-4 &&
+            (c.radius - expectedRadius).abs() < 1.0,
+      ),
+      isTrue,
+    );
+    expect(
+      capturedCircles.any(
+        (c) =>
+            (c.point.latitude - 47.3679).abs() < 1e-4 &&
+            (c.radius - expectedRadius).abs() < 1.0,
+      ),
+      isTrue,
+    );
+
+    await tester.tap(find.byTooltip('Return'));
+    await tester.pumpAndSettle();
+    expect(find.text('Measuring Question'), findsOneWidget);
+    expect(find.text('Hospital'), findsWidgets);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+
+    // 3. Matching District: outlines current district ("Kreis 1"), hides panel & layers, Return returns to District
+    await tester.tap(find.text('Matching'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('District'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Seeker district: Kreis 1'), findsOneWidget);
+    await tester.tap(find.text('Preview on Map'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Previewing Matching: Kreis 1'), findsOneWidget);
+    expect(find.byTooltip('Return'), findsOneWidget);
+    expect(find.byTooltip('Terrain layers'), findsNothing);
+    expect(find.text('Radar'), findsNothing);
+    expect(capturedPolygons.any((p) => p.points.length == 4), isTrue);
+    expect(capturedPolylines.isNotEmpty, isTrue);
+
+    await tester.tap(find.byTooltip('Return'));
+    await tester.pumpAndSettle();
+    expect(find.text('Matching: District'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(controller.draftPreviewDistrict, isNull);
+
+    // 4. Matching Landmarks: also draws radius around each landmark based on distance to closest pin
+    await tester.tap(find.text('Matching'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Landmarks'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Preview on Map'));
+    await tester.pumpAndSettle();
+    expect(
+      capturedCircles.any(
+        (c) =>
+            (c.point.latitude - 47.3777).abs() < 1e-4 &&
+            (c.radius - expectedRadius).abs() < 1.0,
+      ),
+      isTrue,
+    );
+    expect(
+      capturedCircles.any(
+        (c) =>
+            (c.point.latitude - 47.3679).abs() < 1e-4 &&
+            (c.radius - expectedRadius).abs() < 1.0,
+      ),
+      isTrue,
+    );
+    await tester.tap(find.byTooltip('Return'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+
+    // 5. Tentacles: has Preview on Map even when category has no preloaded pins
+    await tester.tap(find.text('Tentacles'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Preview on Map'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Previewing Tentacles'), findsOneWidget);
+    expect(find.byTooltip('Return'), findsOneWidget);
+    await tester.tap(find.byTooltip('Return'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+
+    // 6. Radar Tap Map: tapping map moves center & stays on map preview until Return icon is pressed
+    await tester.tap(find.text('Radar'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tap Map'));
+    await tester.pumpAndSettle();
+    expect(controller.activeTool, MapPlacementTool.radarCenter);
+    expect(find.byTooltip('Return'), findsOneWidget);
+
+    capturedOnTap(capturedCircles.first.point);
+    await tester.pumpAndSettle();
+    // Still in preview / placement on the map (Radar sheet did not auto-reopen)
+    expect(find.text('Radar Question'), findsNothing);
+    expect(controller.activeTool, MapPlacementTool.radarCenter);
+
+    await tester.tap(find.byTooltip('Return'));
+    await tester.pumpAndSettle();
+    expect(find.text('Radar Question'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('Terrain layers'), findsOneWidget);
+    expect(find.text('Radar'), findsOneWidget);
+
+    controller.dispose();
   });
 }

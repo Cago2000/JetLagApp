@@ -38,6 +38,21 @@ enum MapPlacementTool {
   hiderGroupGps,
 }
 
+enum QuestionMapPreviewType {
+  radar,
+  thermometer,
+  measuring,
+  matching,
+  tentacles,
+}
+
+enum MatchingPreviewMode {
+  transitAirport,
+  transitStationNameLength,
+  district,
+  landmarks,
+}
+
 /// Summary returned by [GameController.loadSelectedRegionData].
 class RegionDataLoadResult {
   const RegionDataLoadResult({
@@ -175,7 +190,14 @@ class GameController extends ChangeNotifier {
   final List<GeoPoint> _draftMeasuringLandmarks = [];
   final List<String> _draftMeasuringLandmarkNames = [];
   double? _draftRadarRadiusMeters;
+  bool _draftRadarIsCustom = false;
   MeasuringCategory? _previewLandmarkCategory;
+  QuestionMapPreviewType? _activeQuestionPreview;
+  QuestionMapPreviewType? _pendingSeekerReturnSheet;
+  MatchingPreviewMode? _draftMatchingMode;
+  MeasuringCategory? _draftMatchingLandmarkCategory;
+  DistrictBoundary? _draftPreviewDistrict;
+  TentacleCategory? _draftPreviewTentacleCategory;
   bool _debugRevealHiderToSeeker = false;
   bool _showLandmarkPreviewsOnMap = false;
   bool _showQuestionIcons = true;
@@ -237,6 +259,7 @@ class GameController extends ChangeNotifier {
   List<GeoPoint> get draftAreaPoints => List.unmodifiable(_draftAreaPoints);
   GeoPoint? get draftRadarCenter => _draftRadarCenter;
   double? get draftRadarRadiusMeters => _draftRadarRadiusMeters;
+  bool get draftRadarIsCustom => _draftRadarIsCustom;
   GeoPoint? get draftThermoStart => _draftThermoStart;
   GeoPoint? get draftThermoEnd => _draftThermoEnd;
   double? get draftThermoTargetMeters => _draftThermoTargetMeters;
@@ -246,6 +269,16 @@ class GameController extends ChangeNotifier {
   List<String> get draftMeasuringLandmarkNames =>
       List.unmodifiable(_draftMeasuringLandmarkNames);
   MeasuringCategory? get previewLandmarkCategory => _previewLandmarkCategory;
+  QuestionMapPreviewType? get activeQuestionPreview => _activeQuestionPreview;
+  bool get isPreviewingQuestionOnMap => _activeQuestionPreview != null;
+  QuestionMapPreviewType? get pendingSeekerReturnSheet =>
+      _pendingSeekerReturnSheet;
+  MatchingPreviewMode? get draftMatchingMode => _draftMatchingMode;
+  MeasuringCategory? get draftMatchingLandmarkCategory =>
+      _draftMatchingLandmarkCategory;
+  DistrictBoundary? get draftPreviewDistrict => _draftPreviewDistrict;
+  TentacleCategory? get draftPreviewTentacleCategory =>
+      _draftPreviewTentacleCategory;
   bool get debugRevealHiderToSeeker => _debugRevealHiderToSeeker;
   bool get showLandmarkPreviewsOnMap => _showLandmarkPreviewsOnMap;
   bool get showQuestionIcons => _showQuestionIcons;
@@ -357,9 +390,60 @@ class GameController extends ChangeNotifier {
     ];
   }
 
-  /// Named landmarks to render on the map when all-landmark icons are enabled.
+  /// Named landmarks to render on the map when all-landmark icons are enabled
+  /// or when previewing Measuring/Matching/Tentacles on the map.
   List<({GeoPoint location, String name, MeasuringCategory category})>
       get previewLandmarksForMap {
+    if (_activeQuestionPreview == QuestionMapPreviewType.tentacles &&
+        _draftPreviewTentacleCategory != null) {
+      final cat = _draftPreviewTentacleCategory!;
+      final seeker = _draftMeasuringSeeker ??
+          effectiveSeekerGroupLocation ??
+          currentLocation;
+      if (seeker == null) return const [];
+      return [
+        for (final lm in tentacleCandidatesInRange(
+          seekerPosition: seeker,
+          category: cat,
+        ))
+          (
+            location: lm.location,
+            name: lm.name,
+            category: cat.landmarkCategory,
+          ),
+      ];
+    }
+    if (_activeQuestionPreview == QuestionMapPreviewType.matching) {
+      if (_draftMatchingMode == MatchingPreviewMode.district ||
+          _draftMatchingMode == MatchingPreviewMode.transitStationNameLength) {
+        return const [];
+      }
+      final cat = _draftMatchingMode == MatchingPreviewMode.transitAirport
+          ? MeasuringCategory.commercialAirport
+          : _draftMatchingLandmarkCategory;
+      if (cat == null) return const [];
+      if (cat == MeasuringCategory.railStation &&
+          _activeGame.landmarksForCategory(cat).isEmpty) {
+        return [
+          for (final st in _activeGame.activeStations)
+            (location: st.location, name: st.name, category: cat),
+        ];
+      }
+      return [
+        for (final lm in _activeGame.landmarksForCategory(cat))
+          (location: lm.location, name: lm.name, category: cat),
+      ];
+    }
+    if (_activeQuestionPreview == QuestionMapPreviewType.measuring) {
+      final cat = _previewLandmarkCategory;
+      if (cat == null ||
+          cat == MeasuringCategory.border ||
+          cat == MeasuringCategory.coastlineOrWater ||
+          cat == MeasuringCategory.seaLevel) {
+        return const [];
+      }
+      return allCandidateLandmarksForMap;
+    }
     if (!_showLandmarkPreviewsOnMap) return const [];
     return allCandidateLandmarksForMap;
   }
@@ -1013,6 +1097,30 @@ class GameController extends ChangeNotifier {
   }
 
   void cancelPlacement() {
+    switch (_activeTool) {
+      case MapPlacementTool.radarCenter:
+        _draftRadarCenter = null;
+        _draftRadarRadiusMeters = null;
+        _draftRadarIsCustom = false;
+      case MapPlacementTool.thermometerStart:
+      case MapPlacementTool.thermometerEnd:
+        _draftThermoStart = null;
+        _draftThermoEnd = null;
+        _draftThermoTargetMeters = null;
+      case MapPlacementTool.measuringSeeker:
+      case MapPlacementTool.measuringLandmark:
+        _draftMeasuringSeeker = null;
+        _draftMeasuringLandmarks.clear();
+        _draftMeasuringLandmarkNames.clear();
+        _previewLandmarkCategory = null;
+        _draftMatchingMode = null;
+        _draftMatchingLandmarkCategory = null;
+        _draftPreviewDistrict = null;
+        _draftPreviewTentacleCategory = null;
+        _pendingSeekerReturnSheet = null;
+      default:
+        break;
+    }
     _activeTool = MapPlacementTool.none;
     _draftAreaPoints = [];
     notifyListeners();
@@ -1027,7 +1135,8 @@ class GameController extends ChangeNotifier {
         notifyListeners();
       case MapPlacementTool.radarCenter:
         _draftRadarCenter = point;
-        _activeTool = MapPlacementTool.none;
+        // Stay on the map previewing the radius at the tapped spot until the
+        // user presses the return icon to go back to the Radar sheet.
         notifyListeners();
       case MapPlacementTool.thermometerStart:
         _draftThermoStart = point;
@@ -1041,9 +1150,23 @@ class GameController extends ChangeNotifier {
         notifyListeners();
       case MapPlacementTool.measuringSeeker:
         _draftMeasuringSeeker = point;
-        _activeTool = _draftMeasuringLandmarks.isEmpty
-            ? MapPlacementTool.measuringLandmark
-            : MapPlacementTool.none;
+        final returnToOtherSheet = _pendingSeekerReturnSheet != null &&
+            _pendingSeekerReturnSheet != QuestionMapPreviewType.measuring;
+        if (returnToOtherSheet) {
+          if (_pendingSeekerReturnSheet == QuestionMapPreviewType.matching &&
+              _draftMatchingMode == MatchingPreviewMode.district) {
+            _draftPreviewDistrict = findDistrictForPoint(point);
+          }
+          _activeTool = MapPlacementTool.none;
+        } else {
+          _activeTool = (_draftMeasuringLandmarks.isEmpty &&
+                  _previewLandmarkCategory != MeasuringCategory.border &&
+                  _previewLandmarkCategory !=
+                      MeasuringCategory.coastlineOrWater &&
+                  _previewLandmarkCategory != MeasuringCategory.seaLevel)
+              ? MapPlacementTool.measuringLandmark
+              : MapPlacementTool.none;
+        }
         notifyListeners();
       case MapPlacementTool.measuringLandmark:
         _draftMeasuringLandmarks.add(point);
@@ -1546,10 +1669,150 @@ class GameController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setDraftRadarRadius(double? meters) {
-    if (_draftRadarRadiusMeters == meters) return;
+  void setDraftRadarRadius(double? meters, {bool? isCustom}) {
+    final nextCustom = isCustom ?? _draftRadarIsCustom;
+    if (_draftRadarRadiusMeters == meters && _draftRadarIsCustom == nextCustom) {
+      return;
+    }
     _draftRadarRadiusMeters = meters;
+    _draftRadarIsCustom = nextCustom;
     notifyListeners();
+  }
+
+  /// Clears any unsubmitted Radar center/radius preview from the map.
+  void clearDraftRadar() {
+    final clearedPreview = _activeQuestionPreview == QuestionMapPreviewType.radar;
+    if (_draftRadarCenter == null &&
+        _draftRadarRadiusMeters == null &&
+        !_draftRadarIsCustom &&
+        !clearedPreview) {
+      return;
+    }
+    _draftRadarCenter = null;
+    _draftRadarRadiusMeters = null;
+    _draftRadarIsCustom = false;
+    if (clearedPreview) _activeQuestionPreview = null;
+    notifyListeners();
+  }
+
+  /// Clears any unsubmitted Thermometer draft markers/lines/circle from the map.
+  void clearDraftThermo() {
+    final clearedPreview =
+        _activeQuestionPreview == QuestionMapPreviewType.thermometer;
+    if (_draftThermoStart == null &&
+        _draftThermoEnd == null &&
+        _draftThermoTargetMeters == null &&
+        !clearedPreview) {
+      return;
+    }
+    _draftThermoStart = null;
+    _draftThermoEnd = null;
+    _draftThermoTargetMeters = null;
+    if (clearedPreview) _activeQuestionPreview = null;
+    notifyListeners();
+  }
+
+  /// Clears any unsubmitted Measuring seeker/landmarks/category draft.
+  void clearDraftMeasuring() {
+    final clearedPreview =
+        _activeQuestionPreview == QuestionMapPreviewType.measuring;
+    if (_draftMeasuringSeeker == null &&
+        _draftMeasuringLandmarks.isEmpty &&
+        _draftMeasuringLandmarkNames.isEmpty &&
+        _previewLandmarkCategory == null &&
+        !clearedPreview) {
+      return;
+    }
+    _draftMeasuringSeeker = null;
+    _draftMeasuringLandmarks.clear();
+    _draftMeasuringLandmarkNames.clear();
+    _previewLandmarkCategory = null;
+    _pendingSeekerReturnSheet = null;
+    if (clearedPreview) _activeQuestionPreview = null;
+    notifyListeners();
+  }
+
+  /// Updates the active Matching draft preview context (e.g. current district
+  /// outline or landmark/airport category) without notifying unnecessarily.
+  void setDraftMatchingContext({
+    MatchingPreviewMode? mode,
+    MeasuringCategory? landmarkCategory,
+    DistrictBoundary? district,
+  }) {
+    final changed = _draftMatchingMode != mode ||
+        _draftMatchingLandmarkCategory != landmarkCategory ||
+        _draftPreviewDistrict?.id != district?.id;
+    if (!changed) return;
+    _draftMatchingMode = mode;
+    _draftMatchingLandmarkCategory = landmarkCategory;
+    _draftPreviewDistrict = district;
+    notifyListeners();
+  }
+
+  /// Clears any unsubmitted Matching preview/draft state from the map.
+  void clearDraftMatching() {
+    final clearedPreview =
+        _activeQuestionPreview == QuestionMapPreviewType.matching;
+    if (_draftMeasuringSeeker == null &&
+        _draftMatchingMode == null &&
+        _draftMatchingLandmarkCategory == null &&
+        _draftPreviewDistrict == null &&
+        !clearedPreview) {
+      return;
+    }
+    _draftMeasuringSeeker = null;
+    _draftMatchingMode = null;
+    _draftMatchingLandmarkCategory = null;
+    _draftPreviewDistrict = null;
+    _pendingSeekerReturnSheet = null;
+    if (clearedPreview) _activeQuestionPreview = null;
+    notifyListeners();
+  }
+
+  void setDraftTentacleCategory(TentacleCategory? category) {
+    if (_draftPreviewTentacleCategory == category) return;
+    _draftPreviewTentacleCategory = category;
+    notifyListeners();
+  }
+
+  /// Clears any unsubmitted Tentacles preview/draft state from the map.
+  void clearDraftTentacles() {
+    final clearedPreview =
+        _activeQuestionPreview == QuestionMapPreviewType.tentacles;
+    if (_draftMeasuringSeeker == null &&
+        _draftPreviewTentacleCategory == null &&
+        !clearedPreview) {
+      return;
+    }
+    _draftMeasuringSeeker = null;
+    _draftPreviewTentacleCategory = null;
+    _pendingSeekerReturnSheet = null;
+    if (clearedPreview) _activeQuestionPreview = null;
+    notifyListeners();
+  }
+
+  void setPendingSeekerReturnSheet(QuestionMapPreviewType? sheet) {
+    _pendingSeekerReturnSheet = sheet;
+  }
+
+  /// Enters map preview mode for [type], hiding the bottom questions panel and
+  /// terrain layer switcher while showing a "Go Back" banner.
+  void startQuestionPreview(QuestionMapPreviewType type) {
+    _activeQuestionPreview = type;
+    notifyListeners();
+  }
+
+  /// Exits the map preview banner so the user can return to the question sheet
+  /// while keeping the draft inputs intact.
+  void pauseQuestionPreviewForReopen() {
+    if (_activeQuestionPreview == null) return;
+    _activeQuestionPreview = null;
+    notifyListeners();
+  }
+
+  /// Cancels an active map preview and clears all unsubmitted question drafts.
+  void cancelQuestionPreview() {
+    clearQuestionDrafts();
   }
 
   void setDraftThermoStart(GeoPoint point) {
@@ -2050,12 +2313,20 @@ class GameController extends ChangeNotifier {
   void clearQuestionDrafts() {
     _draftRadarCenter = null;
     _draftRadarRadiusMeters = null;
+    _draftRadarIsCustom = false;
     _draftThermoStart = null;
     _draftThermoEnd = null;
     _draftThermoTargetMeters = null;
     _draftMeasuringSeeker = null;
     _draftMeasuringLandmarks.clear();
     _draftMeasuringLandmarkNames.clear();
+    _previewLandmarkCategory = null;
+    _draftMatchingMode = null;
+    _draftMatchingLandmarkCategory = null;
+    _draftPreviewDistrict = null;
+    _draftPreviewTentacleCategory = null;
+    _activeQuestionPreview = null;
+    _pendingSeekerReturnSheet = null;
     _landmarkFetchError = null;
     _redoQuestions.clear();
     _activeTool = MapPlacementTool.none;
@@ -2093,6 +2364,10 @@ class GameController extends ChangeNotifier {
     await _appendQuestion(question);
     _draftRadarCenter = null;
     _draftRadarRadiusMeters = null;
+    _draftRadarIsCustom = false;
+    if (_activeQuestionPreview == QuestionMapPreviewType.radar) {
+      _activeQuestionPreview = null;
+    }
   }
 
   Future<void> addThermometerQuestion({
@@ -2121,6 +2396,9 @@ class GameController extends ChangeNotifier {
     _draftThermoStart = null;
     _draftThermoEnd = null;
     _draftThermoTargetMeters = null;
+    if (_activeQuestionPreview == QuestionMapPreviewType.thermometer) {
+      _activeQuestionPreview = null;
+    }
   }
 
   Future<void> addMeasuringQuestion({
@@ -2187,6 +2465,11 @@ class GameController extends ChangeNotifier {
     _draftMeasuringSeeker = null;
     _draftMeasuringLandmarks.clear();
     _draftMeasuringLandmarkNames.clear();
+    _previewLandmarkCategory = null;
+    _pendingSeekerReturnSheet = null;
+    if (_activeQuestionPreview == QuestionMapPreviewType.measuring) {
+      _activeQuestionPreview = null;
+    }
     _landmarkFetchError = null;
   }
 
@@ -2217,6 +2500,13 @@ class GameController extends ChangeNotifier {
     _draftMeasuringSeeker = null;
     _draftMeasuringLandmarks.clear();
     _draftMeasuringLandmarkNames.clear();
+    _draftMatchingMode = null;
+    _draftMatchingLandmarkCategory = null;
+    _draftPreviewDistrict = null;
+    _pendingSeekerReturnSheet = null;
+    if (_activeQuestionPreview == QuestionMapPreviewType.matching) {
+      _activeQuestionPreview = null;
+    }
     _landmarkFetchError = null;
   }
 
@@ -2336,6 +2626,13 @@ class GameController extends ChangeNotifier {
     );
     await _appendQuestion(question);
     _draftMeasuringSeeker = null;
+    _draftMatchingMode = null;
+    _draftMatchingLandmarkCategory = null;
+    _draftPreviewDistrict = null;
+    _pendingSeekerReturnSheet = null;
+    if (_activeQuestionPreview == QuestionMapPreviewType.matching) {
+      _activeQuestionPreview = null;
+    }
     _landmarkFetchError = null;
   }
 
@@ -2363,6 +2660,13 @@ class GameController extends ChangeNotifier {
     );
     await _appendQuestion(question);
     _draftMeasuringSeeker = null;
+    _draftMatchingMode = null;
+    _draftMatchingLandmarkCategory = null;
+    _draftPreviewDistrict = null;
+    _pendingSeekerReturnSheet = null;
+    if (_activeQuestionPreview == QuestionMapPreviewType.matching) {
+      _activeQuestionPreview = null;
+    }
     _landmarkFetchError = null;
   }
 
@@ -2391,6 +2695,11 @@ class GameController extends ChangeNotifier {
     );
     await _appendQuestion(question);
     _draftMeasuringSeeker = null;
+    _draftPreviewTentacleCategory = null;
+    _pendingSeekerReturnSheet = null;
+    if (_activeQuestionPreview == QuestionMapPreviewType.tentacles) {
+      _activeQuestionPreview = null;
+    }
     _landmarkFetchError = null;
   }
 
@@ -5201,12 +5510,20 @@ class GameController extends ChangeNotifier {
     }
     _draftRadarCenter = null;
     _draftRadarRadiusMeters = null;
+    _draftRadarIsCustom = false;
     _draftThermoStart = null;
     _draftThermoEnd = null;
     _draftThermoTargetMeters = null;
     _draftMeasuringSeeker = null;
     _draftMeasuringLandmarks.clear();
     _draftMeasuringLandmarkNames.clear();
+    _previewLandmarkCategory = null;
+    _draftMatchingMode = null;
+    _draftMatchingLandmarkCategory = null;
+    _draftPreviewDistrict = null;
+    _draftPreviewTentacleCategory = null;
+    _activeQuestionPreview = null;
+    _pendingSeekerReturnSheet = null;
     _activeTool = MapPlacementTool.none;
 
     await _updateActiveGame(

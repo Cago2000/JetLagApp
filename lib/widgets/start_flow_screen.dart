@@ -1,9 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../models/game_models.dart';
+import '../models/lobby_invite.dart';
 import '../state/game_controller.dart';
 import 'debug_menu_sheet.dart';
 import 'game_setup_screen.dart';
+import 'lobby_invite_sheet.dart';
 import 'lobby_sheet.dart';
 import 'map_tracker_tab.dart';
 
@@ -165,9 +167,14 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
       );
       tempGameId = widget.controller.activeGame.id;
     }
-    await widget.controller.updateLobbyConfig(enabled: true, isHost: false);
-    final res = await widget.controller
-        .joinLobbyAndPullSetup(_joinCodeController.text);
+    final parsedInvite = LobbyInvite.tryParseString(_joinCodeController.text);
+    final roomCode = parsedInvite?.roomCode ?? _joinCodeController.text;
+    await widget.controller.updateLobbyConfig(
+      enabled: true,
+      isHost: false,
+      relayBaseUrl: parsedInvite?.relayBaseUrl,
+    );
+    final res = await widget.controller.joinLobbyAndPullSetup(roomCode);
     if (!res.isSuccess && previousGameId != null) {
       await widget.controller.switchGame(previousGameId);
       if (tempGameId != null) {
@@ -382,10 +389,10 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                     textCapitalization: TextCapitalization.characters,
                     autocorrect: false,
                     enableSuggestions: false,
-                    maxLength: 14,
+                    maxLength: 160,
                     decoration: const InputDecoration(
                       labelText: 'Room Code',
-                      hintText: 'e.g. K7M2QX9TPA',
+                      hintText: 'e.g. K7M2QX9TPA or invite link',
                       counterText: '',
                       border: OutlineInputBorder(),
                     ),
@@ -496,10 +503,12 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                             ),
                           ),
                           if (lobby.roomCode.trim().isNotEmpty)
-                            Chip(
+                            ActionChip(
                               visualDensity: VisualDensity.compact,
                               materialTapTargetSize:
                                   MaterialTapTargetSize.shrinkWrap,
+                              avatar: const Icon(Icons.qr_code_2, size: 16),
+                              tooltip: 'Show Invite QR Code',
                               label: Text(
                                 lobby.roomCode,
                                 maxLines: 1,
@@ -507,6 +516,10 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                                 style: const TextStyle(
                                   fontWeight: FontWeight.w700,
                                 ),
+                              ),
+                              onPressed: () => showLobbyInviteSheet(
+                                context,
+                                widget.controller,
                               ),
                             ),
                         ],

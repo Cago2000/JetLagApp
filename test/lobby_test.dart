@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jetlag_app/models/game_models.dart';
 import 'package:jetlag_app/models/geo_models.dart';
+import 'package:jetlag_app/models/lobby_invite.dart';
 import 'package:jetlag_app/models/lobby_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
 import 'package:jetlag_app/models/station_models.dart';
@@ -1969,12 +1970,17 @@ void main() {
       seeker.dispose();
     });
 
-    test('generates 4-digit room codes and auto-publishes/migrates guests when Host changes room code',
+    test('generates unguessable room codes and auto-publishes/migrates guests when Host changes room code',
         () async {
       for (var i = 0; i < 10; i++) {
         final code = LobbySyncService.generateRoomCode();
-        expect(RegExp(r'^\d{4}$').hasMatch(code), isTrue);
+        expect(RegExp(r'^[A-HJ-NP-Z2-9]{10}$').hasMatch(code), isTrue);
         expect(code.startsWith('JET-'), isFalse);
+        expect(
+          RegExp(r'^jetlag-hs-[a-z0-9]{10,}$')
+              .hasMatch(LobbySyncService.topicForRoom(code)),
+          isTrue,
+        );
       }
       expect(LobbySyncService.normalizeRoomCode('JET-4821'), '4821');
       expect(LobbySyncService.normalizeRoomCode(' 4821 '), '4821');
@@ -2742,6 +2748,35 @@ void main() {
       expect(c2.defaultRelayBaseUrl, fbUrl);
       expect(c2.activeGame.lobby.relayBaseUrl, fbUrl);
       c2.dispose();
+    });
+
+    test('LobbyInvite encodes and parses jetlag://join links with optional relay',
+        () {
+      const invite = LobbyInvite(roomCode: 'K7M2QX9TPA');
+      final uri = invite.toUri();
+      expect(uri.toString(), 'jetlag://join?room=K7M2QX9TPA');
+
+      final parsed = LobbyInvite.tryParse(uri);
+      expect(parsed, isNotNull);
+      expect(parsed!.roomCode, 'K7M2QX9TPA');
+      expect(parsed.relayBaseUrl, isNull);
+
+      const customInvite = LobbyInvite(
+        roomCode: 'ABCD2345EF',
+        relayBaseUrl: 'https://custom-rtdb.firebaseio.com',
+      );
+      final parsedCustom =
+          LobbyInvite.tryParseString(customInvite.toString());
+      expect(parsedCustom, isNotNull);
+      expect(parsedCustom!.roomCode, 'ABCD2345EF');
+      expect(
+        parsedCustom.relayBaseUrl,
+        'https://custom-rtdb.firebaseio.com',
+      );
+
+      expect(LobbyInvite.tryParse(Uri.parse('https://example.com')), isNull);
+      expect(LobbyInvite.tryParse(Uri.parse('jetlag://join')), isNull);
+      expect(LobbyInvite.tryParseString('K7M2QX9TPA'), isNull);
     });
   });
 }

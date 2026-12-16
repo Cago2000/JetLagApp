@@ -1,8 +1,12 @@
+import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:app_links/app_links.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'models/game_models.dart';
+import 'models/lobby_invite.dart';
+import 'services/lobby_sync_service.dart';
 import 'services/local_notification_service.dart';
 import 'services/notification_action_bridge.dart';
 import 'state/game_controller.dart';
@@ -28,6 +32,7 @@ class JetLagApp extends StatefulWidget {
     this.controller,
     this.mapBuilder,
     this.startOnMainMenu,
+    this.inviteUriStream,
   });
 
   final GameController? controller;
@@ -36,6 +41,9 @@ class JetLagApp extends StatefulWidget {
   /// Whether the app opens on the Main Menu (showing a Resume card when a game
   /// is already running). Defaults to `true` for normal app launches.
   final bool? startOnMainMenu;
+
+  /// Optional override stream of incoming invite deep links (used in tests).
+  final Stream<Uri>? inviteUriStream;
 
   @override
   State<JetLagApp> createState() => _JetLagAppState();
@@ -47,6 +55,11 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
       GlobalKey<ScaffoldMessengerState>();
   final Set<String> _promptedPendingQuestionIds = <String>{};
   bool _showingAlertPopup = false;
+  StreamSubscription<Uri>? _inviteLinkSub;
+  LobbyInvite? _pendingInvite;
+  bool _isHandlingInvite = false;
+  String? _lastHandledInviteKey;
+  DateTime? _lastHandledInviteAt;
 
   late final GameController _controller;
   late final bool _ownsController;
@@ -69,7 +82,154 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
         actionId: actionId,
       ),
     );
-    _controller.initialize();
+    _controller.initialize().then((_) {
+      if (mounted) _flushPendingInvite();
+    });
+    _initDeepLinks();
+  }
+
+  void _initDeepLinks() {
+    if (widget.inviteUriStream != null) {
+      _inviteLinkSub = widget.inviteUriStream!.listen(
+        _onIncomingUri,
+        onError: (_) {},
+      );
+      return;
+    }
+    try {
+      final appLinks = AppLinks();
+      _inviteLinkSub = appLinks.uriLinkStream.listen(
+        _onIncomingUri,
+        onError: (_) {},
+      );
+      unawaited(
+        appLinks.getInitialLink().then(
+          (uri) {
+            if (uri != null) _onIncomingUri(uri);
+          },
+          onError: (_) {},
+        ),
+      );
+    } catch (_) {
+      // Deep linking plugin may be unavailable in headless/test environments.
+    }
+  }
+
+  void _onIncomingUri(Uri uri) {
+    if (!mounted) return;
+    final invite = LobbyInvite.tryParse(uri);
+    if (invite == null) return;
+
+    final key = '${LobbySyncService.normalizeRoomCode(invite.roomCode)}|${invite.relayBaseUrl ?? ''}';
+    final now = DateTime.now();
+    if (_lastHandledInviteKey == key &&
+        _lastHandledInviteAt != null &&
+        now.difference(_lastHandledInviteAt!) < const Duration(seconds: 2)) {
+      return;
+    }
+    _lastHandledInviteKey = key;
+    _lastHandledInviteAt = now;
+
+    if (!_controller.isInitialized || _isHandlingInvite) {
+      _pendingInvite = invite;
+      return;
+    }
+    unawaited(_processInvite(invite));
+  }
+
+  void _flushPendingInvite() {
+    final pending = _pendingInvite;
+    if (pending == null || !_controller.isInitialized || _isHandlingInvite) {
+      return;
+    }
+    _pendingInvite = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_processInvite(pending));
+    });
+  }
+
+  Future<void> _processInvite(LobbyInvite invite) async {
+    if (!mounted || _isHandlingInvite) return;
+    _isHandlingInvite = true;
+    try {
+      final normalizedTarget =
+          LobbySyncService.normalizeRoomCode(invite.roomCode);
+      final currentCode =
+          LobbySyncService.normalizeRoomCode(_controller.lobby.roomCode);
+      if (_controller.lobby.enabled &&
+          _controller.isSetupLocked &&
+          currentCode == normalizedTarget) {
+        _navigatorKey.currentState?.popUntil((route) => route.isFirst);
+        if (_showingHome) {
+          setState(() => _showingHome = false);
+        }
+        _scaffoldMessengerKey.currentState?.showSnackBar(
+          SnackBar(content: Text('Already in lobby $normalizedTarget.')),
+        );
+        return;
+      }
+
+      if (_controller.wouldAbortGameOnJoin) {
+        final navCtx = _navigatorKey.currentContext;
+        if (navCtx == null || !mounted) return;
+        final runningName = _controller.activeGame.name;
+        final confirmed = await showDialog<bool>(
+          context: navCtx,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Join new lobby?'),
+            content: Text(
+              'Joining lobby $normalizedTarget will abort your currently running game "$runningName". Are you sure?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: Colors.red.shade700,
+                ),
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('Join Lobby'),
+              ),
+            ],
+          ),
+        );
+        if (confirmed != true || !mounted) return;
+      }
+
+      _scaffoldMessengerKey.currentState
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text('Joining lobby $normalizedTarget…')),
+        );
+      final res = await _controller.joinLobbyFromInvite(invite);
+      if (!mounted) return;
+
+      _scaffoldMessengerKey.currentState
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              res.isSuccess
+                  ? 'Joined ${_controller.lobby.roomCode} & loaded host setup!'
+                  : (res.errorMessage ?? 'Could not join lobby.'),
+            ),
+            backgroundColor: res.isSuccess ? null : Colors.red.shade700,
+          ),
+        );
+      if (res.isSuccess) {
+        _navigatorKey.currentState?.popUntil((route) => route.isFirst);
+        if (_showingHome) {
+          setState(() => _showingHome = false);
+        }
+      }
+    } finally {
+      _isHandlingInvite = false;
+      if (_pendingInvite != null && mounted) {
+        _flushPendingInvite();
+      }
+    }
   }
 
   @override
@@ -81,6 +241,7 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _inviteLinkSub?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _controller.removeListener(_maybeShowAlertPopup);
     _controller.setOnNotificationResponse(null);

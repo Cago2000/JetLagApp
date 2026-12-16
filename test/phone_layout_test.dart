@@ -308,7 +308,8 @@ void main() {
     expect(find.text('GPS Question Evaluation'), findsNothing);
     expect(find.byTooltip('Copy Room Code'), findsNothing);
     expect(find.byTooltip('Apply Room Code'), findsNothing);
-    expect(find.byTooltip('Generate New 4-Digit Code'), findsOneWidget);
+    expect(find.byTooltip('Show Invite QR Code'), findsOneWidget);
+    expect(find.byTooltip('Generate New Room Code'), findsOneWidget);
     expect(find.text('Debug Mode'), findsOneWidget);
     Navigator.of(ctx).pop();
     await tester.pumpAndSettle();
