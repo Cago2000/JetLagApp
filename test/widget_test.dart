@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
@@ -1146,7 +1147,7 @@ void main() {
       findsNothing,
     );
     final gpsCardRow = find
-        .ancestor(of: find.text('GPS Paused'), matching: find.byType(Row))
+        .ancestor(of: find.text('GPS'), matching: find.byType(Row))
         .first;
     final gpsIcon = tester.widget<Icon>(
       find.descendant(
@@ -1161,7 +1162,10 @@ void main() {
     expect(find.text('Seeker Group GPS'), findsNothing);
     expect(find.text('Hider Group GPS'), findsNothing);
     expect(find.text('Push My GPS'), findsNothing);
-    expect(find.text('GPS Paused'), findsOneWidget);
+    expect(find.text('GPS'), findsOneWidget);
+    expect(find.text('GPS On'), findsNothing);
+    expect(find.text('GPS Off'), findsNothing);
+    expect(find.text('GPS Paused'), findsNothing);
     expect(
       find.descendant(
         of: find.byType(BottomSheet),
@@ -1169,7 +1173,7 @@ void main() {
       ),
       findsAtLeastNWidgets(1),
     );
-    Navigator.of(tester.element(find.text('GPS Paused'))).pop();
+    Navigator.of(tester.element(find.text('GPS'))).pop();
     await tester.pumpAndSettle();
 
     // Seekers see Seeker group marker while Hider group marker stays hidden
@@ -2453,6 +2457,9 @@ void main() {
     expect(controller.isTeamsLocked, isFalse);
     expect(controller.activeGame.hidingStation, isNull);
     expect(find.text('Start Round 2'), findsOneWidget);
+    expect(find.textContaining('hiding timer starts first'), findsNothing);
+    expect(find.textContaining('Assign at least 1 Hider above'), findsNothing);
+    expect(find.textContaining('waiting for Host to start'), findsNothing);
 
     controller.dispose();
   });
@@ -2495,8 +2502,12 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Debug Menu is hidden by default; Host sees Debug Mode switch in Lobby
+    // Debug Menu is hidden by default; Debug Mode lives in Settings (not Lobby) for the Host
     expect(find.byTooltip('Debug Menu'), findsNothing);
+    expect(find.text('Debug Mode'), findsNothing);
+
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
     final debugSwitch = find.text('Debug Mode');
     await tester.scrollUntilVisible(
       debugSwitch,
@@ -2511,13 +2522,19 @@ void main() {
     await tester.tap(debugSwitch);
     await tester.pumpAndSettle();
     expect(controller.isDebugModeEnabled, isTrue);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
     expect(find.byTooltip('Debug Menu'), findsOneWidget);
 
-    // Non-host guest does not see the Debug Mode toggle, but still sees Debug Menu when enabled
+    // Non-host guest does not see the Debug Mode toggle in Settings, but sees Debug Menu when enabled
     await controller.updateLobbyConfig(isHost: false);
     await tester.pumpAndSettle();
-    expect(find.text('Debug Mode'), findsNothing);
     expect(find.byTooltip('Debug Menu'), findsOneWidget);
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Debug Mode'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
     // Enter playing phase as Hider and add a curse -> Hider sees no Clear button
     await controller.updateLobbyConfig(isHost: true);
@@ -3433,10 +3450,33 @@ void main() {
     expect(find.text('Invite Players'), findsOneWidget);
     expect(find.byType(QrImageView), findsOneWidget);
     expect(find.byTooltip('Increase brightness'), findsOneWidget);
+    String? sharedText;
+    const shareChannel = MethodChannel('dev.fluttercommunity.plus/share');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(shareChannel, (call) async {
+      if (call.method == 'share') {
+        sharedText = (call.arguments as Map?)?['text'] as String?;
+      }
+      return 'dev.fluttercommunity.plus/share/success';
+    });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(shareChannel, null);
+    });
+
     await tester.tap(find.byTooltip('Increase brightness'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Reset brightness'), findsOneWidget);
     expect(find.text(roomCode), findsWidgets);
+    await tester.ensureVisible(find.text('Share'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Share'));
+    await tester.pumpAndSettle();
+    expect(
+      sharedText,
+      LobbyInvite(roomCode: roomCode, lobbyName: host.activeGame.name)
+          .toShareLink(),
+    );
     await tester.tap(find.byTooltip('Close').last);
     await tester.pumpAndSettle();
 

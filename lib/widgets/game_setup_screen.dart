@@ -681,43 +681,85 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                             style: theme.textTheme.labelMedium,
                           ),
                         ),
-                        TextButton(
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            minimumSize: const Size(0, 30),
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                          onPressed: widget.controller.isLoadingRegionData
-                              ? null
-                              : () => setState(() {
-                                    if (mode != StationSourceMode.custom) {
-                                      _loadTrainStations = true;
-                                    }
-                                    _loadDistricts = true;
-                                    _selectedLandmarkCategories
-                                      ..clear()
-                                      ..addAll(
+                        const SizedBox(width: 8),
+                        Builder(
+                          builder: (context) {
+                            final allSelected =
+                                (mode == StationSourceMode.custom ||
+                                        _loadTrainStations) &&
+                                    _loadDistricts &&
+                                    _selectedLandmarkCategories.length ==
                                         LandmarkSearchService
-                                            .preloadableCategories,
-                                      );
-                                  }),
-                          child: const Text('All', maxLines: 1, softWrap: false),
-                        ),
-                        TextButton(
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            minimumSize: const Size(0, 30),
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                          onPressed: widget.controller.isLoadingRegionData
-                              ? null
-                              : () => setState(() {
-                                    _loadTrainStations = false;
-                                    _loadDistricts = false;
-                                    _selectedLandmarkCategories.clear();
-                                  }),
-                          child:
-                              const Text('None', maxLines: 1, softWrap: false),
+                                            .preloadableCategories.length;
+                            final noneSelected =
+                                (mode == StationSourceMode.custom ||
+                                        !_loadTrainStations) &&
+                                    !_loadDistricts &&
+                                    _selectedLandmarkCategories.isEmpty;
+                            final selectedSet = allSelected
+                                ? const <bool>{true}
+                                : (noneSelected
+                                    ? const <bool>{false}
+                                    : const <bool>{});
+                            return SegmentedButton<bool>(
+                              showSelectedIcon: false,
+                              emptySelectionAllowed: true,
+                              style: _segmentedButtonStyle(
+                                cs,
+                                isDark: isDark,
+                              ).copyWith(
+                                tapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              segments: const [
+                                ButtonSegment<bool>(
+                                  value: true,
+                                  label: Text(
+                                    'All',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                  ),
+                                ),
+                                ButtonSegment<bool>(
+                                  value: false,
+                                  label: Text(
+                                    'None',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                  ),
+                                ),
+                              ],
+                              selected: selectedSet,
+                              onSelectionChanged:
+                                  widget.controller.isLoadingRegionData
+                                      ? null
+                                      : (next) {
+                                          final pickAll = next.contains(true);
+                                          final pickNone = next.contains(false);
+                                          if (!pickAll && !pickNone) return;
+                                          setState(() {
+                                            if (pickAll) {
+                                              if (mode !=
+                                                  StationSourceMode.custom) {
+                                                _loadTrainStations = true;
+                                              }
+                                              _loadDistricts = true;
+                                              _selectedLandmarkCategories
+                                                ..clear()
+                                                ..addAll(
+                                                  LandmarkSearchService
+                                                      .preloadableCategories,
+                                                );
+                                            } else {
+                                              _loadTrainStations = false;
+                                              _loadDistricts = false;
+                                              _selectedLandmarkCategories
+                                                  .clear();
+                                            }
+                                          });
+                                        },
+                            );
+                          },
                         ),
                       ],
                     ),

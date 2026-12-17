@@ -451,6 +451,11 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                     isSyncingLobby: widget.controller.isSyncingLobby,
                     onSyncLobby: () =>
                         widget.controller.syncLobbyNow(forcePoll: true),
+                    roundElapsedSeconds:
+                        widget.controller.effectiveRunElapsedSeconds,
+                    showRoundTime: game.phase == GamePhase.hiding ||
+                        game.phase == GamePhase.selectingZone ||
+                        game.phase == GamePhase.playing,
                   ),
                   if ((widget.controller.isQuestionWaitActive ||
                           widget.controller.hasQuestionHeldForGps) &&

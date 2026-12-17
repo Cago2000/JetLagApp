@@ -132,13 +132,23 @@ mixin _GameControllerSession on _GameControllerBase {
             ? GamePhase.playing
             : _activeGame.phase)
         : GamePhase.setup;
+    final startLocalRoundTimer = complete &&
+        _activeGame.phase == GamePhase.setup &&
+        !_activeGame.lobby.enabled &&
+        !_activeGame.runTimerRunning;
     await _updateActiveGame(
       _activeGame.copyWith(
         isSetupComplete: complete,
         phase: nextPhase,
+        runElapsedSeconds: startLocalRoundTimer ? 0 : null,
+        runTimerRunning: startLocalRoundTimer ? true : null,
+        runLastStartedAtEpochMs: startLocalRoundTimer
+            ? DateTime.now().millisecondsSinceEpoch
+            : null,
       ),
     );
     _activeTool = MapPlacementTool.none;
+    _syncTicker();
     _syncLobbyTicker();
     if (complete &&
         _activeGame.lobby.enabled &&
@@ -272,6 +282,7 @@ mixin _GameControllerSession on _GameControllerBase {
             lastStartedAtEpochMs: nowMs,
           );
     final hidingEndsAtMs = skipTimer ? null : (nowMs + hidingSeconds * 1000);
+    final roundStartedAtMs = skipTimer ? nowMs : null;
 
     await _updateActiveGame(
       _activeGame.copyWith(
@@ -279,6 +290,10 @@ mixin _GameControllerSession on _GameControllerBase {
         phase: nextPhase,
         clearHidingStation: true,
         hidingTimer: nextHidingTimer,
+        runElapsedSeconds: 0,
+        runTimerRunning: skipTimer,
+        runLastStartedAtEpochMs: roundStartedAtMs,
+        clearRunStart: !skipTimer,
         lobby: nextLobby,
       ),
     );
@@ -297,6 +312,8 @@ mixin _GameControllerSession on _GameControllerBase {
         senderId: localPlayerId,
         players: nextLobby.players,
         hidingEndsAtEpochMs: hidingEndsAtMs,
+        roundStartedAtEpochMs: roundStartedAtMs,
+        roundHistory: _activeGame.roundHistory,
         debugModeEnabled: nextLobby.debugModeEnabled,
       ),
     );
@@ -315,6 +332,11 @@ mixin _GameControllerSession on _GameControllerBase {
       final nowMs = broadcastToLobby
           ? _nextMonotonicControlTs()
           : DateTime.now().millisecondsSinceEpoch;
+      final timerStart = _activeGame.hidingTimer.lastStartedAtEpochMs;
+      final expectedEndMs = !broadcastToLobby && timerStart != null
+          ? timerStart + _activeGame.hidingTimer.remainingSeconds * 1000
+          : nowMs;
+      final roundStartMs = expectedEndMs <= nowMs ? expectedEndMs : nowMs;
       await _updateActiveGame(
         _activeGame.copyWith(
           phase: GamePhase.selectingZone,
@@ -323,6 +345,9 @@ mixin _GameControllerSession on _GameControllerBase {
             isRunning: false,
             clearStart: true,
           ),
+          runElapsedSeconds: 0,
+          runTimerRunning: true,
+          runLastStartedAtEpochMs: roundStartMs,
         ),
       );
       _syncTicker();
@@ -340,6 +365,8 @@ mixin _GameControllerSession on _GameControllerBase {
               ts: nowMs,
               eventId: _uuid.v4(),
               senderId: localPlayerId,
+              roundStartedAtEpochMs: roundStartMs,
+              roundHistory: _activeGame.roundHistory,
               debugModeEnabled: l.debugModeEnabled,
             ),
           ),
@@ -389,14 +416,22 @@ mixin _GameControllerSession on _GameControllerBase {
     }
 
     final nowMs = _nextMonotonicControlTs();
+    final roundStartMs = _activeGame.runTimerRunning &&
+            _activeGame.runLastStartedAtEpochMs != null
+        ? _activeGame.runLastStartedAtEpochMs!
+        : nowMs;
     await _updateActiveGame(
       _activeGame.copyWith(
         hidingStation: matchingStation.location,
         phase: GamePhase.playing,
         isSetupComplete: true,
+        runElapsedSeconds: _activeGame.runTimerRunning ? null : 0,
+        runTimerRunning: true,
+        runLastStartedAtEpochMs: roundStartMs,
       ),
     );
     _activeTool = MapPlacementTool.none;
+    _syncTicker();
     notifyListeners();
 
     final l = _activeGame.lobby;
@@ -409,6 +444,8 @@ mixin _GameControllerSession on _GameControllerBase {
         eventId: _uuid.v4(),
         senderId: localPlayerId,
         hidingStation: matchingStation.location,
+        roundStartedAtEpochMs: roundStartMs,
+        roundHistory: _activeGame.roundHistory,
         debugModeEnabled: l.debugModeEnabled,
       ),
     );
@@ -431,6 +468,18 @@ mixin _GameControllerSession on _GameControllerBase {
 
     final nowMs = _nextMonotonicControlTs();
     final currentLobby = _withLocalPlayerUpserted(_activeGame.lobby);
+    final finishedElapsed = _activeGame.effectiveRunElapsedSeconds();
+    final roundHiders = currentLobby.hiderPlayers
+        .map((p) => p.displayName)
+        .toList();
+    final nextRoundHistory = [
+      ..._activeGame.roundHistory,
+      RoundRecord(
+        roundNumber: _activeGame.roundNumber,
+        hiderTeamNames: roundHiders,
+        durationSeconds: finishedElapsed,
+      ),
+    ];
     final rotatedPlayers = GameLobbyState.rotateTeamsRoundRobin(
       currentLobby.players,
     ).map((p) => p.copyWith(updatedAtEpochMs: nowMs)).toList();
@@ -499,6 +548,7 @@ mixin _GameControllerSession on _GameControllerBase {
         runElapsedSeconds: 0,
         runTimerRunning: false,
         clearRunStart: true,
+        roundHistory: nextRoundHistory,
         lobby: nextLobby,
       ),
       recompute: true,
@@ -516,6 +566,7 @@ mixin _GameControllerSession on _GameControllerBase {
         eventId: _uuid.v4(),
         senderId: localPlayerId,
         players: rotatedPlayers,
+        roundHistory: nextRoundHistory,
         debugModeEnabled: nextLobby.debugModeEnabled,
       ),
     );

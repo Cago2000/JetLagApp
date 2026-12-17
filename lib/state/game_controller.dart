@@ -880,6 +880,12 @@ abstract class _GameControllerBase extends ChangeNotifier {
     return MapGeometryEngine.isPointInValidRegion(station.location, _analysis);
   }
 
+  int get effectiveRunElapsedSeconds =>
+      _activeGame.effectiveRunElapsedSeconds();
+  bool get isRoundTimerRunning => _activeGame.runTimerRunning;
+  List<RoundRecord> get roundHistory =>
+      List.unmodifiable(_activeGame.roundHistory);
+
   int get validActiveStationCount {
     final stations = activeStations;
     if (!_activeGame.hasGameArea) return stations.length;
@@ -965,6 +971,12 @@ abstract class _GameControllerBase extends ChangeNotifier {
 
     if (_activeGame.phase == GamePhase.hiding &&
         _activeGame.hidingTimer.effectiveRemainingSeconds() <= 0) {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final timerStart = _activeGame.hidingTimer.lastStartedAtEpochMs;
+      final expectedEndMs = timerStart != null
+          ? timerStart + _activeGame.hidingTimer.remainingSeconds * 1000
+          : nowMs;
+      final roundStartMs = expectedEndMs <= nowMs ? expectedEndMs : nowMs;
       _activeGame = _activeGame.copyWith(
         phase: GamePhase.selectingZone,
         hidingTimer: _activeGame.hidingTimer.copyWith(
@@ -972,6 +984,12 @@ abstract class _GameControllerBase extends ChangeNotifier {
           isRunning: false,
           clearStart: true,
         ),
+        runElapsedSeconds: 0,
+        runTimerRunning: true,
+        runLastStartedAtEpochMs:
+            _activeGame.runTimerRunning && _activeGame.runLastStartedAtEpochMs != null
+                ? _activeGame.runLastStartedAtEpochMs
+                : roundStartMs,
       );
       _games = _games
           .map((g) => g.id == _activeGame.id ? _activeGame : g)
@@ -1224,8 +1242,12 @@ abstract class _GameControllerBase extends ChangeNotifier {
   void _syncTicker() {
     final hasActiveQuestionCountdown =
         _activeGame.questions.any((q) => q.answerAvailableAtEpochMs != null);
+    final isActiveRoundRunning = _activeGame.runTimerRunning &&
+        (_activeGame.phase == GamePhase.selectingZone ||
+            _activeGame.phase == GamePhase.playing);
     final needsTick = _activeGame.questionTimer.isRunning ||
         hasActiveQuestionCountdown ||
+        isActiveRoundRunning ||
         (_activeGame.phase == GamePhase.hiding &&
             _activeGame.hidingTimer.isRunning);
     if (needsTick && _ticker == null) {

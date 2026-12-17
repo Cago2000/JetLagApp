@@ -1467,32 +1467,40 @@ void main() {
       expect(guestHider.isDebugModeEnabled, isTrue);
       expect(guestSeeker.isDebugModeEnabled, isTrue);
 
-      // Host starts game -> all devices enter hiding timer phase and teams lock
+      // Host starts game -> all devices enter hiding timer phase and teams lock;
+      // round timer remains paused at 00:00 until hiding countdown finishes.
       final startRes = await host.startGameFromLobby();
       expect(startRes.isSuccess, isTrue);
       expect(host.phase, GamePhase.hiding);
       expect(host.activeGame.hidingTimer.isRunning, isTrue);
+      expect(host.isRoundTimerRunning, isFalse);
+      expect(host.effectiveRunElapsedSeconds, 0);
       expect(host.isTeamsLocked, isTrue);
 
       await guestHider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
       await guestSeeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
       expect(guestHider.phase, GamePhase.hiding);
       expect(guestHider.activeGame.hidingTimer.isRunning, isTrue);
+      expect(guestHider.isRoundTimerRunning, isFalse);
       expect(guestSeeker.phase, GamePhase.hiding);
       expect(guestSeeker.activeGame.hidingTimer.isRunning, isTrue);
+      expect(guestSeeker.isRoundTimerRunning, isFalse);
       expect(guestSeeker.leadHider?.name, 'Alice');
 
       // Teams cannot be changed after game starts
       await guestSeeker.setRole(PlayerRole.hider);
       expect(guestSeeker.activeGame.role, PlayerRole.seeker);
 
-      // Once hiding timer completes, devices advance to selectingZone
+      // Once hiding timer completes, devices advance to selectingZone and round timer begins
       await host.completeHidingTimerNow();
       await guestHider.completeHidingTimerNow();
       await guestSeeker.completeHidingTimerNow();
       expect(host.phase, GamePhase.selectingZone);
+      expect(host.isRoundTimerRunning, isTrue);
       expect(guestHider.phase, GamePhase.selectingZone);
+      expect(guestHider.isRoundTimerRunning, isTrue);
       expect(guestSeeker.phase, GamePhase.selectingZone);
+      expect(guestSeeker.isRoundTimerRunning, isTrue);
 
       // Non-lead hider and seeker cannot confirm the hiding zone
       final bobAttempt = await guestHider.confirmHidingZoneAndStartPlaying(
@@ -1541,6 +1549,12 @@ void main() {
       expect(host.roundNumber, 2);
       expect(host.isSetupLocked, isTrue);
       expect(host.isTeamsLocked, isFalse);
+      expect(host.isRoundTimerRunning, isFalse);
+      expect(host.effectiveRunElapsedSeconds, 0);
+      expect(host.roundHistory.length, 1);
+      expect(host.roundHistory.single.roundNumber, 1);
+      expect(host.roundHistory.single.hiderTeamNames, ['Alice', 'Bob']);
+      expect(host.roundHistory.single.durationSeconds, greaterThanOrEqualTo(0));
       expect(host.activeGame.questions, isEmpty);
       expect(host.activeGame.cards, isEmpty);
       expect(host.activeGame.hidingStation, isNull);
@@ -1556,6 +1570,9 @@ void main() {
       expect(guestSeeker.roundNumber, 2);
       expect(guestSeeker.activeGame.role, PlayerRole.hider);
       expect(guestSeeker.isLeadHider, isTrue);
+      expect(guestSeeker.isRoundTimerRunning, isFalse);
+      expect(guestSeeker.roundHistory.length, 1);
+      expect(guestSeeker.roundHistory.single.hiderTeamNames, ['Alice', 'Bob']);
       expect(guestSeeker.activeGame.questions, isEmpty);
       expect(guestSeeker.activeGame.cards, isEmpty);
 
@@ -1563,7 +1580,12 @@ void main() {
       expect(guestHider.roundNumber, 2);
       expect(guestHider.activeGame.role, PlayerRole.seeker);
       expect(guestHider.isLeadHider, isFalse);
+      expect(guestHider.isRoundTimerRunning, isFalse);
+      expect(guestHider.roundHistory.length, 1);
       expect(guestHider.activeGame.hidingStation, isNull);
+      expect(JetLagGame.formatRoundDuration(0), '00:00');
+      expect(JetLagGame.formatRoundDuration(65), '01:05');
+      expect(JetLagGame.formatRoundDuration(3661), '1:01:01');
 
       host.dispose();
       guestHider.dispose();
@@ -2810,16 +2832,27 @@ void main() {
       c2.dispose();
     });
 
-    test('LobbyInvite encodes and parses jetlag://join links with optional relay',
+    test(
+        'LobbyInvite encodes and parses jetlag://join and HTTPS share links with optional relay',
         () {
       const invite = LobbyInvite(roomCode: 'K7M2QX9TPA');
       final uri = invite.toUri();
       expect(uri.toString(), 'jetlag://join?room=K7M2QX9TPA');
+      expect(
+        invite.toShareLink(),
+        'https://your-project.web.app/join?room=K7M2QX9TPA',
+      );
 
       final parsed = LobbyInvite.tryParse(uri);
       expect(parsed, isNotNull);
       expect(parsed!.roomCode, 'K7M2QX9TPA');
       expect(parsed.relayBaseUrl, isNull);
+
+      final parsedWeb = LobbyInvite.tryParseString(
+        'Join lobby: https://your-project.web.app/join?ROOM=K7M2QX9TPA',
+      );
+      expect(parsedWeb, isNotNull);
+      expect(parsedWeb!.roomCode, 'K7M2QX9TPA');
 
       const customInvite = LobbyInvite(
         roomCode: 'ABCD2345EF',
@@ -2833,6 +2866,27 @@ void main() {
         parsedCustom.relayBaseUrl,
         'https://custom-rtdb.firebaseio.com',
       );
+      final parsedCustomWeb =
+          LobbyInvite.tryParseString(customInvite.toShareLink());
+      expect(parsedCustomWeb, isNotNull);
+      expect(parsedCustomWeb!.roomCode, 'ABCD2345EF');
+      expect(
+        parsedCustomWeb.relayBaseUrl,
+        'https://custom-rtdb.firebaseio.com',
+      );
+
+      const namedInvite = LobbyInvite(
+        roomCode: 'K7M2QX9TPA',
+        lobbyName: 'Essen Hunt',
+      );
+      expect(
+        namedInvite.toShareMessage(),
+        'Join Lobby: Essen Hunt\nhttps://your-project.web.app/join?room=K7M2QX9TPA&name=Essen+Hunt',
+      );
+      final parsedNamed = LobbyInvite.tryParseString(namedInvite.toShareMessage());
+      expect(parsedNamed, isNotNull);
+      expect(parsedNamed!.roomCode, 'K7M2QX9TPA');
+      expect(parsedNamed.lobbyName, 'Essen Hunt');
 
       expect(LobbyInvite.tryParse(Uri.parse('https://example.com')), isNull);
       expect(LobbyInvite.tryParse(Uri.parse('jetlag://join')), isNull);

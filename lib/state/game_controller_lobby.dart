@@ -808,6 +808,11 @@ mixin _GameControllerLobby on _GameControllerBase {
     var nextHidingStation = _activeGame.hidingStation;
     var clearHidingStation = false;
     var roundWasReset = false;
+    var nextRoundHistory = _activeGame.roundHistory;
+    int? nextRunElapsedSeconds;
+    bool? nextRunTimerRunning;
+    int? nextRunLastStartedAtEpochMs;
+    var clearRunStart = false;
     CountdownTimerState? syncedHidingTimer;
 
     final incomingControls = poll.controlEvents ??
@@ -866,9 +871,16 @@ mixin _GameControllerLobby on _GameControllerBase {
             roleOverride: nextRole,
           );
         }
+        if (control.roundHistory != null) {
+          nextRoundHistory = control.roundHistory!;
+        }
         nextHidingStation = null;
         clearHidingStation = true;
         roundWasReset = true;
+        nextRunElapsedSeconds = null;
+        nextRunTimerRunning = null;
+        nextRunLastStartedAtEpochMs = null;
+        clearRunStart = false;
         _resetLocalRoundStateForSync(control.ts);
       } else if (control.action == 'start_game') {
         nextPhase = control.phase;
@@ -887,6 +899,10 @@ mixin _GameControllerLobby on _GameControllerBase {
             ),
           );
         }
+        if (control.roundHistory != null &&
+            control.roundHistory!.length >= nextRoundHistory.length) {
+          nextRoundHistory = control.roundHistory!;
+        }
         nextHidingStation = null;
         clearHidingStation = true;
         final synced = _hidingTimerForStartEvent(control);
@@ -894,24 +910,69 @@ mixin _GameControllerLobby on _GameControllerBase {
           syncedHidingTimer = synced;
           if (synced.remainingSeconds <= 0) {
             nextPhase = GamePhase.selectingZone;
+            final totalSecs = _activeGame.effectiveHidingPeriodMinutes * 60;
+            final endsAt =
+                control.hidingEndsAtEpochMs ?? (control.ts + totalSecs * 1000);
+            nextRunElapsedSeconds = 0;
+            nextRunTimerRunning = true;
+            nextRunLastStartedAtEpochMs = control.roundStartedAtEpochMs ?? endsAt;
+            clearRunStart = false;
+          } else {
+            nextRunElapsedSeconds = 0;
+            nextRunTimerRunning = false;
+            nextRunLastStartedAtEpochMs = null;
+            clearRunStart = true;
           }
+        } else if (control.phase == GamePhase.selectingZone ||
+            control.phase == GamePhase.playing) {
+          nextRunElapsedSeconds = 0;
+          nextRunTimerRunning = true;
+          nextRunLastStartedAtEpochMs =
+              control.roundStartedAtEpochMs ?? control.ts;
+          clearRunStart = false;
         }
       } else if (control.action == 'hiding_timer_aborted') {
         // Never overwrite teams/roles when skipping the hiding countdown.
         nextPhase = GamePhase.selectingZone;
         nextRoundNumber = control.roundNumber;
         nextSetupComplete = true;
+        if (control.roundHistory != null &&
+            control.roundHistory!.length >= nextRoundHistory.length) {
+          nextRoundHistory = control.roundHistory!;
+        }
         final totalSecs = _activeGame.effectiveHidingPeriodMinutes * 60;
         syncedHidingTimer = CountdownTimerState(
           totalSeconds: totalSecs,
           remainingSeconds: 0,
           isRunning: false,
         );
+        nextRunElapsedSeconds = 0;
+        nextRunTimerRunning = true;
+        nextRunLastStartedAtEpochMs =
+            control.roundStartedAtEpochMs ?? control.ts;
+        clearRunStart = false;
       } else if (control.action == 'zone_selected') {
         // Never overwrite teams/roles when the Hiding Zone is confirmed.
         nextPhase = GamePhase.playing;
         nextRoundNumber = control.roundNumber;
         nextSetupComplete = true;
+        if (control.roundHistory != null &&
+            control.roundHistory!.length >= nextRoundHistory.length) {
+          nextRoundHistory = control.roundHistory!;
+        }
+        final alreadyRunning =
+            nextRunTimerRunning ?? _activeGame.runTimerRunning;
+        if (!alreadyRunning) {
+          nextRunElapsedSeconds = 0;
+          nextRunTimerRunning = true;
+          nextRunLastStartedAtEpochMs =
+              control.roundStartedAtEpochMs ?? control.ts;
+          clearRunStart = false;
+        } else if (control.roundStartedAtEpochMs != null &&
+            nextRunLastStartedAtEpochMs == null &&
+            _activeGame.runLastStartedAtEpochMs == null) {
+          nextRunLastStartedAtEpochMs = control.roundStartedAtEpochMs;
+        }
         // Keep the Hiding Zone strictly secret from Seekers.
         if (nextRole == PlayerRole.hider && control.hidingStation != null) {
           nextHidingStation = control.hidingStation;
@@ -1021,9 +1082,12 @@ mixin _GameControllerLobby on _GameControllerBase {
                 isRunning: false,
               )
             : syncedTimer,
-        runElapsedSeconds: roundWasReset ? 0 : null,
-        runTimerRunning: roundWasReset ? false : null,
-        clearRunStart: roundWasReset,
+        runElapsedSeconds: roundWasReset ? 0 : nextRunElapsedSeconds,
+        runTimerRunning: roundWasReset ? false : nextRunTimerRunning,
+        runLastStartedAtEpochMs:
+            roundWasReset ? null : nextRunLastStartedAtEpochMs,
+        clearRunStart: roundWasReset || clearRunStart,
+        roundHistory: nextRoundHistory,
       ),
       recompute: questionsChanged || shouldRecomputeForPreview,
     );
@@ -1036,7 +1100,9 @@ mixin _GameControllerLobby on _GameControllerBase {
     } else {
       _reconcilePendingQuestionNotifications();
     }
-    if (questionsChanged || syncedHidingTimer != null) {
+    if (questionsChanged ||
+        syncedHidingTimer != null ||
+        nextRunTimerRunning == true) {
       _syncTicker();
     }
     _syncBackgroundLocationTracking();
@@ -1214,6 +1280,7 @@ mixin _GameControllerLobby on _GameControllerBase {
       isSetupComplete: true,
       phase: nextPhase,
       roundNumber: _activeGame.roundNumber,
+      roundHistory: poll.controlEvent?.roundHistory ?? _activeGame.roundHistory,
     );
     await _updateActiveGame(merged, recompute: true);
     _syncLobbyTicker();

@@ -8,8 +8,10 @@ import 'package:http/testing.dart';
 import 'package:jetlag_app/main.dart';
 import 'package:jetlag_app/models/game_models.dart';
 import 'package:jetlag_app/models/geo_models.dart';
+import 'package:jetlag_app/models/lobby_models.dart';
 import 'package:jetlag_app/models/map_layer_models.dart';
 import 'package:jetlag_app/services/elevation_service.dart';
+import 'package:jetlag_app/services/game_storage_service.dart';
 import 'package:jetlag_app/services/landmark_search_service.dart';
 import 'package:jetlag_app/widgets/map_hud_widgets.dart';
 import 'package:jetlag_app/widgets/sea_level_overlay.dart';
@@ -414,7 +416,7 @@ void main() {
     expect(find.byTooltip('Apply Room Code'), findsNothing);
     expect(find.byTooltip('Show Invite QR Code'), findsOneWidget);
     expect(find.byTooltip('Generate New Room Code'), findsNothing);
-    expect(find.text('Debug Mode'), findsOneWidget);
+    expect(find.text('Debug Mode'), findsNothing);
     Navigator.of(ctx).pop();
     await tester.pumpAndSettle();
 
@@ -1187,6 +1189,39 @@ void main() {
           .first,
     );
     expect(layerMaterial.color, const Color(0xFF202F40));
+    await tester.tap(find.byTooltip('Terrain layers'));
+    await tester.pumpAndSettle();
+    final seaLevelText = tester.widget<Text>(find.text('Sea Level'));
+    expect(seaLevelText.style?.color, Colors.white);
+    final layerMenuMaterial = tester.widget<Material>(
+      find
+          .ancestor(
+            of: find.text('Sea Level'),
+            matching: find.byType(Material),
+          )
+          .first,
+    );
+    expect(layerMenuMaterial.color, const Color(0xFF202F40));
+    await tester.tap(find.text('Sea Level'));
+    await tester.pumpAndSettle();
+    final legendTitle = tester.widget<Text>(
+      find.text('Elevation above sea level'),
+    );
+    expect(legendTitle.style?.color, Colors.white);
+    final legendBox = tester.widget<Container>(
+      find
+          .ancestor(
+            of: find.text('Elevation above sea level'),
+            matching: find.byType(Container),
+          )
+          .first,
+    );
+    final legendDeco = legendBox.decoration! as BoxDecoration;
+    expect(legendDeco.color, const Color(0xFF202F40).withValues(alpha: 0.84));
+    await tester.tap(find.byTooltip('Terrain layers'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Standard'));
+    await tester.pumpAndSettle();
     final jetLagQuestionCard = tester.widget<Card>(
       find.ancestor(of: find.text('Radar'), matching: find.byType(Card)).first,
     );
@@ -1218,11 +1253,11 @@ void main() {
     );
     expect(
       (seekerPinContainer.decoration! as BoxDecoration).color,
-      const Color(0xFFF57A3C),
+      Colors.blue.shade800,
     );
     expect(
       (hiderPinContainer.decoration! as BoxDecoration).color,
-      const Color(0xFF202F40),
+      Colors.green.shade700,
     );
 
     // Verify the 2 city border polylines & 2 city train stations have distinct colors per city
@@ -1706,6 +1741,299 @@ void main() {
       Theme.of(tester.element(subwayTitleFinder)).disabledColor,
       const Color(0x99FFFFFF),
     );
+
+    final allNoneSegmented = find.byType(SegmentedButton<bool>);
+    await tester.ensureVisible(allNoneSegmented);
+    await tester.pumpAndSettle();
+    expect(allNoneSegmented, findsOneWidget);
+    expect(
+      find.descendant(of: allNoneSegmented, matching: find.text('All')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: allNoneSegmented, matching: find.text('None')),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<SegmentedButton<bool>>(allNoneSegmented).selected,
+      const <bool>{},
+    );
+    await tester.tap(
+      find.descendant(of: allNoneSegmented, matching: find.text('All')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<SegmentedButton<bool>>(allNoneSegmented).selected,
+      const <bool>{true},
+    );
+    await tester.tap(
+      find.descendant(of: allNoneSegmented, matching: find.text('None')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<SegmentedButton<bool>>(allNoneSegmented).selected,
+      const <bool>{false},
+    );
+    await tester.tap(
+      find.descendant(of: allNoneSegmented, matching: find.text('All')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<SegmentedButton<bool>>(allNoneSegmented).selected,
+      const <bool>{true},
+    );
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'AreaStatusCard shows round timer next to station count and LobbyPanel lists Round Times',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(360, 780);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final store = GameStorageService();
+    final starter = JetLagGame.createDefault(
+      id: 'g_round_time',
+      name: 'Round Timer Game',
+    ).copyWith(
+      isSetupComplete: true,
+      role: PlayerRole.hider,
+      phase: GamePhase.lobby,
+      roundNumber: 3,
+      apiStations: const [
+        TrainStation(
+          id: 's1',
+          name: 'Essen Hbf',
+          location: GeoPoint(51.4513, 7.0147),
+          source: StationSource.api,
+        ),
+      ],
+      roundHistory: const [
+        RoundRecord(
+          roundNumber: 1,
+          hiderTeamNames: ['Alice', 'Bob'],
+          durationSeconds: 125,
+        ),
+        RoundRecord(
+          roundNumber: 2,
+          hiderTeamNames: ['Cara'],
+          durationSeconds: 3665,
+        ),
+      ],
+      lobby: const GameLobbyState(
+        enabled: true,
+        isHost: true,
+        liveSyncEnabled: false,
+        roomCode: 'ROUND1',
+        localPlayerId: 'p1',
+        playerName: 'Alice',
+        players: [
+          LobbyPlayer(
+            id: 'p1',
+            name: 'Alice',
+            role: PlayerRole.hider,
+          ),
+          LobbyPlayer(
+            id: 'p2',
+            name: 'Bob',
+            role: PlayerRole.hider,
+          ),
+          LobbyPlayer(
+            id: 'p3',
+            name: 'Cara',
+            role: PlayerRole.seeker,
+          ),
+        ],
+      ),
+    );
+    await store.saveAll([starter], starter.id);
+
+    final controller = GameController(
+      storage: store,
+      locationService: _FakeLocationService(),
+      landmarkService: _EmptyLandmarkSearchService(),
+      regionSearchService: _StubRegionSearchService(),
+      elevationService: _StubElevationService(),
+    );
+    await controller.initialize();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: JetLagDarkBlueScope(
+          child: Scaffold(
+            body: Column(
+              children: [
+                AreaStatusCard(
+                  gameAreaDefined: true,
+                  analysis: const RegionAnalysis(
+                    validPolygons: [],
+                    eliminatedPolygons: [],
+                    outsideMaskPolygons: [],
+                    totalAreaSqKm: 25.0,
+                    remainingAreaSqKm: 12.4,
+                    eliminatedAreaSqKm: 12.6,
+                  ),
+                  totalStationCount: 12,
+                  validStationCount: 4,
+                  isFetchingStations: false,
+                  mapRotationDegrees: 0,
+                  onResetNorth: () {},
+                  onCenterGps: () {},
+                  useMockGps: false,
+                  isLocating: false,
+                  mockGpsLocation: const GeoPoint(51.4556, 7.0116),
+                  mockGpsExpanded: false,
+                  onToggleMockGpsExpanded: () {},
+                  onTapMapToMoveMock: () {},
+                  roundElapsedSeconds: 125,
+                  showRoundTime: true,
+                ),
+                Expanded(
+                  child: SingleChildScrollView(
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: ListenableBuilder(
+                        listenable: controller,
+                        builder: (context, _) => LobbyPanel(
+                          controller: controller,
+                          embedInCard: false,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('4/12 stations'), findsOneWidget);
+    expect(find.text('02:05'), findsNWidgets(2)); // AreaStatusCard + Round 1
+    for (final txt in tester.widgetList<Text>(
+      find.descendant(
+        of: find.byType(AreaStatusCard),
+        matching: find.byType(Text),
+      ),
+    )) {
+      expect(txt.overflow, isNot(TextOverflow.ellipsis));
+    }
+
+    final leaderboard = find.byType(LobbyRoundHistorySection);
+    final caraInLeaderboard = find.descendant(
+      of: leaderboard,
+      matching: find.text('Cara'),
+    );
+    expect(find.textContaining('Teams ('), findsNothing);
+    expect(find.text('Leaderboard'), findsOneWidget);
+    expect(find.text('2 rounds'), findsOneWidget);
+    expect(find.text('#1'), findsOneWidget);
+    expect(find.text('#2'), findsOneWidget);
+    expect(find.byIcon(Icons.emoji_events), findsOneWidget);
+    expect(find.byIcon(Icons.military_tech), findsOneWidget);
+    expect(find.text('Round 2'), findsOneWidget);
+    expect(find.text('Round 1'), findsOneWidget);
+    expect(caraInLeaderboard, findsOneWidget);
+    expect(find.text('Alice, Bob'), findsOneWidget);
+    expect(find.text('1:01:05'), findsOneWidget);
+    // Longest hiding time (Round 2) ranks above shorter time (Round 1),
+    // players appear on a new line below Round N, and columns align vertically.
+    expect(
+      tester.getCenter(find.text('#1')).dy,
+      lessThan(tester.getCenter(find.text('#2')).dy),
+    );
+    expect(
+      tester.getCenter(find.text('1:01:05')).dy,
+      lessThan(tester.getCenter(find.text('02:05').last).dy),
+    );
+    expect(
+      tester.getTopLeft(find.text('Round 2')).dx,
+      moreOrLessEquals(tester.getTopLeft(find.text('Round 1')).dx, epsilon: 0.5),
+    );
+    expect(
+      tester.getTopLeft(caraInLeaderboard).dx,
+      moreOrLessEquals(
+        tester.getTopLeft(find.text('Alice, Bob')).dx,
+        epsilon: 0.5,
+      ),
+    );
+    expect(
+      tester.getTopLeft(caraInLeaderboard).dy,
+      greaterThan(tester.getBottomLeft(find.text('Round 2')).dy - 1),
+    );
+    expect(
+      tester.getTopRight(find.text('1:01:05')).dx,
+      moreOrLessEquals(
+        tester.getTopRight(find.text('02:05').last).dx,
+        epsilon: 0.5,
+      ),
+    );
+
+    // When a 3rd round is live, the hint includes the live round ('3 rounds')
+    await controller.startGameFromLobby();
+    await controller.completeHidingTimerNow();
+    await tester.pump();
+    expect(find.text('3 rounds'), findsOneWidget);
+    expect(find.text('LIVE'), findsOneWidget);
+    expect(find.text('GPS'), findsOneWidget);
+    expect(find.text('GPS Off'), findsNothing);
+    expect(find.text('GPS On'), findsNothing);
+    expect(find.text('GPS Paused'), findsNothing);
+
+    // Main menu design-only Settings never shows Debug Mode even while hosting;
+    // full in-game Settings shows Debug Mode at the very bottom for the Host only.
+    await tester.pumpWidget(
+      MaterialApp(
+        home: JetLagDarkBlueScope(
+          child: Scaffold(
+            body: SettingsTab(
+              controller: controller,
+              designOnly: true,
+              showDebugModeSetting: false,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Debug Mode'), findsNothing);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: JetLagDarkBlueScope(
+          child: Scaffold(
+            body: SettingsTab(controller: controller),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final sessionHeader = find.text('Session & Mode');
+    final debugHeader = find.text('Debug Mode');
+    await tester.scrollUntilVisible(
+      debugHeader,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(debugHeader, findsOneWidget);
+    expect(find.text('Debug Options'), findsOneWidget);
+    expect(find.text('Lobby Debug Options'), findsNothing);
+    expect(
+      tester.getCenter(debugHeader).dy,
+      greaterThan(tester.getCenter(sessionHeader).dy),
+    );
+
+    await controller.updateLobbyConfig(isHost: false);
+    await tester.pumpAndSettle();
+    expect(find.text('Debug Mode'), findsNothing);
 
     controller.dispose();
   });

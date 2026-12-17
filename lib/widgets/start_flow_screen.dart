@@ -233,7 +233,11 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
           ),
         IconButton(
           tooltip: 'Settings',
-          onPressed: () => openDesignSettingsPage(context, widget.controller),
+          onPressed: () => openDesignSettingsPage(
+            context,
+            widget.controller,
+            showDebugModeSetting: includeDebugMenu,
+          ),
           icon: const Icon(Icons.settings_outlined),
         ),
       ];
@@ -423,7 +427,7 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                                     TextCapitalization.characters,
                                 autocorrect: false,
                                 enableSuggestions: false,
-                                maxLength: 160,
+                                maxLength: 500,
                                 style: isJetLag
                                     ? const TextStyle(color: Colors.white)
                                     : null,
@@ -596,16 +600,6 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                    Text(
-                      isHost
-                          ? (widget.controller.canHostStartGame
-                              ? 'Ready — ${game.effectiveHidingPeriodMinutes} min hiding timer starts first, then ${widget.controller.leadHider!.displayName} selects the Hiding Zone.'
-                              : 'Assign at least 1 Hider above before starting the game.')
-                          : 'Choose your name, team & GPS above — waiting for Host to start.',
-                      style: theme.textTheme.bodySmall,
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 8),
                     if (isHost)
                       FilledButton.icon(
                         onPressed: widget.controller.canHostStartGame
