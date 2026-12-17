@@ -403,6 +403,8 @@ class RegionAnalysis {
 /// Geodesic utilities using spherical Earth math (metric units).
 class GeoMath {
   static const double earthRadiusMeters = 6371000.0;
+  /// Default map preview center (Essen, Germany).
+  static const GeoPoint defaultCenter = GeoPoint(51.4556, 7.0116);
 
   static double toRadians(double degrees) => degrees * math.pi / 180.0;
   static double toDegrees(double radians) => radians * 180.0 / math.pi;

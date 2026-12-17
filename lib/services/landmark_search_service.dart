@@ -43,17 +43,24 @@ class LandmarkSearchService {
   LandmarkSearchService({
     http.Client? client,
     TrainStationService? stationService,
+    ApiCache? emptyResultCache,
   })  : _client = client ?? CachingHttpClient(http.Client()),
-        _stationService = stationService ?? TrainStationService(client: client);
+        _stationService = stationService ?? TrainStationService(client: client),
+        _emptyResultCache = emptyResultCache ??
+            (client == null ? ApiCache.shared : null);
 
   final http.Client _client;
   final TrainStationService _stationService;
+  final ApiCache? _emptyResultCache;
   bool _lastNominatimFromCache = false;
 
   static final Uri _nominatimUri =
       Uri.parse('https://nominatim.openstreetmap.org/search');
-  static final Uri _overpassFallbackUri =
-      Uri.parse('https://maps.vk.com/osm/tools/overpass/api/interpreter');
+  static final List<Uri> _overpassEndpoints = [
+    Uri.parse('https://maps.vk.com/osm/tools/overpass/api/interpreter'),
+    Uri.parse('https://overpass-api.de/api/interpreter'),
+    Uri.parse('https://overpass.private.coffee/api/interpreter'),
+  ];
 
   /// Categories that can be preloaded in bulk during Game Setup.
   static const List<MeasuringCategory> preloadableCategories = [
@@ -178,6 +185,8 @@ class LandmarkSearchService {
     final queries = _nominatimQueriesFor(category, customQuery);
     final collected = <LandmarkPin>[];
     String? lastError;
+    var anyNominatimSuccess = false;
+    var allNominatimFromCache = queries.isNotEmpty && boxes.isNotEmpty;
 
     var requestCount = 0;
     for (final box in boxes) {
@@ -192,7 +201,11 @@ class LandmarkSearchService {
           box: box,
           fallbackLabel: category.label,
         );
+        if (!_lastNominatimFromCache) {
+          allNominatimFromCache = false;
+        }
         if (res.isSuccess) {
+          anyNominatimSuccess = true;
           collected.addAll(res.landmarks);
         } else {
           lastError = res.errorMessage;
@@ -207,6 +220,14 @@ class LandmarkSearchService {
     );
     if (filteredNominatim.isNotEmpty) {
       return LandmarkFetchResult.success(filteredNominatim);
+    }
+
+    final emptyKey = _emptyLookupKey(category, boxes, customQuery);
+    if (anyNominatimSuccess &&
+        allNominatimFromCache &&
+        _emptyResultCache != null &&
+        await _emptyResultCache.get(emptyKey) != null) {
+      return const LandmarkFetchResult.success([]);
     }
 
     // Overpass node fallback if Nominatim failed or returned empty
@@ -228,15 +249,46 @@ class LandmarkSearchService {
         if (filteredOv.isNotEmpty) {
           return LandmarkFetchResult.success(filteredOv);
         }
+        if (_emptyResultCache != null) {
+          await _emptyResultCache.put(emptyKey, utf8.encode('empty'));
+        }
+        return const LandmarkFetchResult.success([]);
       } else {
         lastError ??= ovRes.errorMessage;
       }
+    }
+
+    // If Nominatim succeeded cleanly (HTTP 200) and found 0 matching landmarks
+    // in the region, treat an Overpass fallback failure (e.g. HTTP 504) as
+    // "no landmarks in region" rather than failing repeatedly.
+    if (anyNominatimSuccess) {
+      if (_emptyResultCache != null) {
+        await _emptyResultCache.put(emptyKey, utf8.encode('empty'));
+      }
+      return const LandmarkFetchResult.success([]);
     }
 
     if (collected.isNotEmpty || lastError == null) {
       return const LandmarkFetchResult.success([]);
     }
     return LandmarkFetchResult.failure(lastError);
+  }
+
+  static String _emptyLookupKey(
+    MeasuringCategory category,
+    List<({double minLat, double minLng, double maxLat, double maxLng})> boxes,
+    String customQuery,
+  ) {
+    final coords = boxes
+        .map(
+          (b) =>
+              '${b.minLat.toStringAsFixed(4)},${b.minLng.toStringAsFixed(4)},${b.maxLat.toStringAsFixed(4)},${b.maxLng.toStringAsFixed(4)}',
+        )
+        .join(';');
+    final suffix = category == MeasuringCategory.custom
+        ? ':${customQuery.trim().toLowerCase()}'
+        : '';
+    return 'empty_landmark:${category.name}$suffix:$coords';
   }
 
   Future<LandmarkFetchResult> _queryNominatimBox({
@@ -309,63 +361,68 @@ class LandmarkSearchService {
     String clauses, {
     required String fallbackLabel,
   }) async {
-    try {
-      final query = '[out:json][timeout:20];($clauses);out body;';
-      final uri = _overpassFallbackUri.replace(
-        queryParameters: {'data': query},
-      );
-      final response = await _client
-          .get(
-            uri,
-            headers: const {
-              'Accept': 'application/json',
-              'User-Agent': 'JetLagHideAndSeekTracker/1.0',
-            },
-          )
-          .timeout(const Duration(seconds: 20));
+    final query = '[out:json][timeout:15];($clauses);out body;';
+    String? lastError;
 
-      if (response.statusCode != 200) {
-        return LandmarkFetchResult.failure(
-          'Overpass fallback returned HTTP ${response.statusCode}.',
+    for (final endpoint in _overpassEndpoints) {
+      try {
+        final uri = endpoint.replace(
+          queryParameters: {'data': query},
         );
-      }
+        final response = await _client
+            .get(
+              uri,
+              headers: const {
+                'Accept': 'application/json',
+                'User-Agent': 'JetLagHideAndSeekTracker/1.0',
+              },
+            )
+            .timeout(const Duration(seconds: 15));
 
-      final bodyText = utf8.decode(response.bodyBytes, allowMalformed: true);
-      if (bodyText.trimLeft().startsWith('<')) {
-        return const LandmarkFetchResult.failure(
-          'Overpass fallback returned XML error.',
-        );
-      }
+        if (response.statusCode != 200) {
+          lastError = 'Overpass fallback returned HTTP ${response.statusCode}.';
+          continue;
+        }
 
-      final decoded = jsonDecode(bodyText);
-      if (decoded is! Map<String, dynamic>) {
-        return const LandmarkFetchResult.failure(
-          'Unexpected Overpass fallback response.',
-        );
+        final bodyText = utf8.decode(response.bodyBytes, allowMalformed: true);
+        if (bodyText.trimLeft().startsWith('<')) {
+          lastError = 'Overpass fallback returned XML error.';
+          continue;
+        }
+
+        final decoded = jsonDecode(bodyText);
+        if (decoded is! Map<String, dynamic>) {
+          lastError = 'Unexpected Overpass fallback response.';
+          continue;
+        }
+        final elements = decoded['elements'] as List<dynamic>? ?? const [];
+        final pins = <LandmarkPin>[];
+        var unnamedIdx = 1;
+        for (final raw in elements) {
+          if (raw is! Map<String, dynamic>) continue;
+          final lat = (raw['lat'] as num?)?.toDouble();
+          final lon = (raw['lon'] as num?)?.toDouble();
+          if (lat == null || lon == null) continue;
+          final tags = raw['tags'] as Map<String, dynamic>? ?? const {};
+          final rawName = (tags['name'] as String?)?.trim() ?? '';
+          pins.add(
+            LandmarkPin(
+              name: rawName.isNotEmpty
+                  ? rawName
+                  : '$fallbackLabel #${unnamedIdx++}',
+              location: GeoPoint(lat, lon),
+            ),
+          );
+        }
+        return LandmarkFetchResult.success(pins);
+      } catch (e) {
+        lastError = 'Overpass fallback failed: $e';
       }
-      final elements = decoded['elements'] as List<dynamic>? ?? const [];
-      final pins = <LandmarkPin>[];
-      var unnamedIdx = 1;
-      for (final raw in elements) {
-        if (raw is! Map<String, dynamic>) continue;
-        final lat = (raw['lat'] as num?)?.toDouble();
-        final lon = (raw['lon'] as num?)?.toDouble();
-        if (lat == null || lon == null) continue;
-        final tags = raw['tags'] as Map<String, dynamic>? ?? const {};
-        final rawName = (tags['name'] as String?)?.trim() ?? '';
-        pins.add(
-          LandmarkPin(
-            name: rawName.isNotEmpty
-                ? rawName
-                : '$fallbackLabel #${unnamedIdx++}',
-            location: GeoPoint(lat, lon),
-          ),
-        );
-      }
-      return LandmarkFetchResult.success(pins);
-    } catch (e) {
-      return LandmarkFetchResult.failure('Overpass fallback failed: $e');
     }
+
+    return LandmarkFetchResult.failure(
+      lastError ?? 'Overpass fallback failed.',
+    );
   }
 
   static List<String> _nominatimQueriesFor(
@@ -565,7 +622,9 @@ class LandmarkSearchService {
 
     final endpoints = <Uri>[
       Uri.parse('https://overpass-api.de/api/interpreter'),
-      _overpassFallbackUri,
+      ..._overpassEndpoints.where(
+        (u) => u.host != 'overpass-api.de',
+      ),
     ];
 
     String? lastError;

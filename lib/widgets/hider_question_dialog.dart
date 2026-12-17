@@ -4,6 +4,7 @@ import '../models/game_models.dart';
 import '../models/lobby_models.dart';
 import '../models/question_models.dart';
 import '../state/game_controller.dart';
+import 'map_hud_widgets.dart';
 
 /// Prompts the Hider with an incoming question and lets them choose to send
 /// the automatic GPS-evaluated response early or wait out the 5-minute timer.
@@ -13,7 +14,7 @@ Future<void> showHiderQuestionPopup(
   TrackedQuestion question,
 ) {
   var closed = false;
-  return showDialog<void>(
+  return showAppDialog<void>(
     context: context,
     builder: (ctx) {
       void closeOnce() {
@@ -62,12 +63,23 @@ Future<void> showHiderQuestionPopup(
               )
             : null;
 
+        final dialogTheme = Theme.of(ctx);
+        final isJetLag = isJetLagHudTheme(dialogTheme);
+        final isDark = dialogTheme.brightness == Brightness.dark;
+        final bannerBg = (isJetLag || isDark)
+            ? jetLagLightBlueTagColor
+            : Colors.lightBlue.shade100;
+        final bannerFg =
+            (isJetLag || isDark) ? Colors.white : Colors.lightBlue.shade900;
+
         return AlertDialog(
           title: Row(
             children: [
               Icon(
                 isPhoto ? Icons.photo_camera : Icons.quiz,
-                color: const Color(0xFF0F766E),
+                color: (isJetLag || isDark)
+                    ? Colors.white
+                    : dialogTheme.colorScheme.primary,
               ),
               const SizedBox(width: 8),
               Expanded(
@@ -75,9 +87,10 @@ Future<void> showHiderQuestionPopup(
                   isPhoto ? 'Incoming Photo Question' : 'Incoming Question',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.w800,
+                    color: (isJetLag || isDark) ? Colors.white : null,
                   ),
                 ),
               ),
@@ -89,38 +102,38 @@ Future<void> showHiderQuestionPopup(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
               Text(
-                current.title,
-                style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
+                current.popupTitle,
+                style: dialogTheme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: (isJetLag || isDark) ? Colors.white : null,
+                ),
               ),
               const SizedBox(height: 2),
               Text(
                 costLabel,
-                style: Theme.of(ctx).textTheme.labelMedium?.copyWith(
-                      color: const Color(0xFF0F766E),
-                      fontWeight: FontWeight.w700,
-                    ),
+                style: dialogTheme.textTheme.bodyMedium?.copyWith(
+                  color: (isJetLag || isDark) ? Colors.white : null,
+                ),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               if (current is PhotoQuestion) ...[
                 Text(
                   current.category.specification,
-                  style: Theme.of(ctx).textTheme.bodySmall,
+                  style: dialogTheme.textTheme.bodySmall,
                 ),
                 const SizedBox(height: 8),
               ],
               if (current.notes.trim().isNotEmpty) ...[
                 Text(
                   current.notes.trim(),
-                  style: Theme.of(ctx).textTheme.bodySmall,
+                  style: dialogTheme.textTheme.bodySmall,
                 ),
                 const SizedBox(height: 8),
               ],
               if (hiderStationLengthDetail != null) ...[
                 Text(
                   'Your nearest station: ${hiderStationLengthDetail.hiderStationName} (${hiderStationLengthDetail.hiderLength} ${hiderStationLengthDetail.hiderLength == 1 ? 'letter' : 'letters'})',
-                  style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                  style: dialogTheme.textTheme.bodySmall?.copyWith(
                         fontWeight: FontWeight.w600,
                       ),
                 ),
@@ -130,7 +143,7 @@ Future<void> showHiderQuestionPopup(
                 width: double.infinity,
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: Colors.amber.shade100,
+                  color: bannerBg,
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
@@ -146,20 +159,11 @@ Future<void> showHiderQuestionPopup(
                                   ? 'Answer: ${liveLabel ?? current.answerLabel}  •  Sends in $mins:$rem'
                                   : 'Answer: ${current.answerLabel}',
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 13.5,
                     fontWeight: FontWeight.w600,
-                    color: Colors.amber.shade900,
+                    color: bannerFg,
                   ),
                 ),
-              ),
-              const SizedBox(height: 10),
-              Text(
-                isPhoto
-                    ? 'Send the photo via your chat messenger, then mark it answered early or let the timer run out.'
-                    : (isMissingGps
-                        ? 'Enable GPS to evaluate & send this answer, or hold until GPS is available.'
-                        : 'Send the answer now or move during the 5:00 timer — it evaluates from your GPS when sent.'),
-                style: Theme.of(ctx).textTheme.bodySmall,
               ),
             ],
           ),
@@ -245,7 +249,7 @@ Future<void> showAnsweredQuestionPopup(
   );
   final photo = question is PhotoQuestion ? question : null;
   final isPhotoExpired = photo != null && !photo.isAnswered;
-  return showDialog<void>(
+  return showAppDialog<void>(
     context: context,
     builder: (ctx) => AlertDialog(
       title: Row(
@@ -257,8 +261,10 @@ Future<void> showAnsweredQuestionPopup(
                     ? Icons.check_circle
                     : Icons.mark_chat_read),
             color: isPhotoExpired
-                ? Colors.amber.shade800
-                : const Color(0xFF0F766E),
+                ? (Theme.of(ctx).brightness == Brightness.dark
+                    ? Colors.amber.shade300
+                    : Colors.amber.shade800)
+                : Theme.of(ctx).colorScheme.primary,
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -279,17 +285,21 @@ Future<void> showAnsweredQuestionPopup(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            question.title,
+            question.popupTitle,
             style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.w700,
+                  color: Theme.of(ctx).brightness == Brightness.dark
+                      ? Colors.white
+                      : null,
                 ),
           ),
           const SizedBox(height: 2),
           Text(
             costLabel,
-            style: Theme.of(ctx).textTheme.labelMedium?.copyWith(
-                  color: const Color(0xFF0F766E),
-                  fontWeight: FontWeight.w700,
+            style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
+                  color: Theme.of(ctx).brightness == Brightness.dark
+                      ? Colors.white
+                      : null,
                 ),
           ),
           const SizedBox(height: 6),
@@ -312,9 +322,24 @@ Future<void> showAnsweredQuestionPopup(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: isPhotoExpired
-                  ? Colors.amber.shade100
-                  : const Color(0xFF0F766E).withValues(alpha: 0.12),
+                  ? (Theme.of(ctx).brightness == Brightness.dark
+                      ? const Color(0xFF3B2B08)
+                      : Colors.amber.shade100)
+                  : Theme.of(ctx).colorScheme.primary.withValues(
+                        alpha: Theme.of(ctx).brightness == Brightness.dark
+                            ? 0.20
+                            : 0.12,
+                      ),
               borderRadius: BorderRadius.circular(8),
+              border: Theme.of(ctx).brightness == Brightness.dark &&
+                      !isPhotoExpired
+                  ? Border.all(
+                      color: Theme.of(ctx)
+                          .colorScheme
+                          .primary
+                          .withValues(alpha: 0.55),
+                    )
+                  : null,
             ),
             child: Text(
               photo != null
@@ -326,8 +351,12 @@ Future<void> showAnsweredQuestionPopup(
                 fontSize: 13,
                 fontWeight: FontWeight.w700,
                 color: isPhotoExpired
-                    ? Colors.amber.shade900
-                    : const Color(0xFF0F766E),
+                    ? (Theme.of(ctx).brightness == Brightness.dark
+                        ? Colors.amber.shade200
+                        : Colors.amber.shade900)
+                    : (Theme.of(ctx).brightness == Brightness.dark
+                        ? Colors.white
+                        : Theme.of(ctx).colorScheme.primary),
               ),
             ),
           ),
@@ -362,14 +391,19 @@ Future<void> showCurseReceivedPopup(
   BuildContext context,
   HiderCard curse,
 ) {
-  return showDialog<void>(
+  return showAppDialog<void>(
     context: context,
     builder: (ctx) => AlertDialog(
-      title: const Row(
+      title: Row(
         children: [
-          Icon(Icons.auto_fix_high, color: Colors.deepPurple),
-          SizedBox(width: 8),
-          Expanded(
+          Icon(
+            Icons.auto_fix_high,
+            color: Theme.of(ctx).brightness == Brightness.dark
+                ? Colors.deepPurple.shade200
+                : Colors.deepPurple.shade400,
+          ),
+          const SizedBox(width: 8),
+          const Expanded(
             child: Text(
               'Curse Played',
               maxLines: 1,
@@ -396,8 +430,15 @@ Future<void> showCurseReceivedPopup(
               width: double.infinity,
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: Colors.deepPurple.withValues(alpha: 0.10),
+                color: Colors.deepPurple.withValues(
+                  alpha: Theme.of(ctx).brightness == Brightness.dark ? 0.28 : 0.10,
+                ),
                 borderRadius: BorderRadius.circular(8),
+                border: Theme.of(ctx).brightness == Brightness.dark
+                    ? Border.all(
+                        color: Colors.deepPurple.shade300.withValues(alpha: 0.45),
+                      )
+                    : null,
               ),
               child: Text(
                 curse.description.trim(),

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:app_links/app_links.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'models/game_models.dart';
@@ -15,6 +16,7 @@ import 'widgets/hider_question_dialog.dart';
 import 'widgets/hiding_timer_screen.dart';
 import 'widgets/hiding_zone_select_screen.dart';
 import 'widgets/lobby_sheet.dart';
+import 'widgets/map_hud_widgets.dart';
 import 'widgets/map_tracker_tab.dart';
 import 'widgets/question_history_tab.dart';
 import 'widgets/settings_tab.dart';
@@ -173,7 +175,7 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
         final navCtx = _navigatorKey.currentContext;
         if (navCtx == null || !mounted) return;
         final runningName = _controller.activeGame.name;
-        final confirmed = await showDialog<bool>(
+        final confirmed = await showAppDialog<bool>(
           context: navCtx,
           builder: (ctx) => AlertDialog(
             title: const Text('Join new lobby?'),
@@ -514,10 +516,15 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
           return;
         }
         try {
-          await showDialog<void>(
+          await showAppDialog<void>(
             context: navCtx,
             builder: (ctx) => AlertDialog(
-              icon: const Icon(Icons.check_circle, color: Colors.deepPurple),
+              icon: Icon(
+                Icons.check_circle,
+                color: Theme.of(ctx).brightness == Brightness.dark
+                    ? Colors.deepPurple.shade200
+                    : Colors.deepPurple,
+              ),
               title: const Text('Curse Cleared'),
               content: Text('Seekers cleared "${clearedCurse.name}".'),
               actions: [
@@ -541,7 +548,7 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
   }
 
   Future<void> _confirmReturnToMainMenu(BuildContext context) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Return to Main Menu?'),
@@ -568,28 +575,209 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
     }
   }
 
+  NavigationBarThemeData _buildNavigationBarTheme({
+    required Color backgroundColor,
+    required Color indicatorColor,
+    required Color selectedIconColor,
+    required Color unselectedIconColor,
+    required Color selectedLabelColor,
+    required Color unselectedLabelColor,
+  }) =>
+      NavigationBarThemeData(
+        backgroundColor: backgroundColor,
+        indicatorColor: indicatorColor,
+        iconTheme: WidgetStateProperty.resolveWith((states) {
+          final selected = states.contains(WidgetState.selected);
+          return IconThemeData(
+            color: selected ? selectedIconColor : unselectedIconColor,
+          );
+        }),
+        labelTextStyle: WidgetStateProperty.resolveWith((states) {
+          final selected = states.contains(WidgetState.selected);
+          return TextStyle(
+            fontSize: 12,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected ? selectedLabelColor : unselectedLabelColor,
+          );
+        }),
+      );
+
+  SystemUiOverlayStyle _systemOverlayStyleForMode(AppThemeMode mode) =>
+      switch (mode) {
+        AppThemeMode.light => const SystemUiOverlayStyle(
+            statusBarColor: Colors.transparent,
+            statusBarIconBrightness: Brightness.dark,
+            statusBarBrightness: Brightness.light,
+            systemNavigationBarColor: Color(0xFFF3F6FA),
+            systemNavigationBarIconBrightness: Brightness.dark,
+            systemNavigationBarContrastEnforced: false,
+          ),
+        AppThemeMode.dark => const SystemUiOverlayStyle(
+            statusBarColor: Colors.transparent,
+            statusBarIconBrightness: Brightness.light,
+            statusBarBrightness: Brightness.dark,
+            systemNavigationBarColor: Color(0xFF1B272C),
+            systemNavigationBarIconBrightness: Brightness.light,
+            systemNavigationBarContrastEnforced: false,
+          ),
+        AppThemeMode.jetLag => const SystemUiOverlayStyle(
+            statusBarColor: Colors.transparent,
+            statusBarIconBrightness: Brightness.light,
+            statusBarBrightness: Brightness.dark,
+            systemNavigationBarColor: Color(0xFF202F40),
+            systemNavigationBarDividerColor: Color(0xFF202F40),
+            systemNavigationBarIconBrightness: Brightness.light,
+            systemNavigationBarContrastEnforced: false,
+          ),
+      };
+
+  ThemeData _buildThemeForMode(AppThemeMode mode) {
+    // Signature Jet Lag / lifack.ch palette: deep navy #202F40, signal red #D93236,
+    // sunset orange #F57A3C, golden yellow #FFBF40.
+    const jetLagNavy = Color(0xFF202F40);
+    const jetLagOrange = Color(0xFFF57A3C);
+    const jetLagGold = Color(0xFFFFBF40);
+
+    switch (mode) {
+      case AppThemeMode.light:
+        return ThemeData(
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: const Color(0xFF0F766E),
+            brightness: Brightness.light,
+          ),
+          appBarTheme: AppBarTheme(
+            systemOverlayStyle: _systemOverlayStyleForMode(AppThemeMode.light),
+          ),
+          useMaterial3: true,
+        );
+      case AppThemeMode.dark:
+        final cs = ColorScheme.fromSeed(
+          seedColor: const Color(0xFF2DD4BF),
+          brightness: Brightness.dark,
+        ).copyWith(
+          primary: const Color(0xFF2DD4BF),
+          onPrimary: const Color(0xFF042F2E),
+          primaryContainer: const Color(0xFF115E59),
+          onPrimaryContainer: const Color(0xFFCCFBF1),
+          surface: const Color(0xFF101619),
+          surfaceContainerLowest: const Color(0xFF0B1012),
+          surfaceContainerLow: const Color(0xFF162024),
+          surfaceContainer: const Color(0xFF1B272C),
+          surfaceContainerHigh: const Color(0xFF223037),
+          onSurface: const Color(0xFFF1F5F9),
+          onSurfaceVariant: const Color(0xFFCBD5E1),
+        );
+        return ThemeData(
+          colorScheme: cs,
+          scaffoldBackgroundColor: cs.surface,
+          cardTheme: CardThemeData(color: cs.surfaceContainerLow),
+          appBarTheme: AppBarTheme(
+            backgroundColor: cs.surfaceContainer,
+            foregroundColor: cs.onSurface,
+            systemOverlayStyle: _systemOverlayStyleForMode(AppThemeMode.dark),
+          ),
+          navigationBarTheme: _buildNavigationBarTheme(
+            backgroundColor: cs.surfaceContainer,
+            indicatorColor: cs.primaryContainer,
+            selectedIconColor: cs.onPrimaryContainer,
+            unselectedIconColor: cs.onSurfaceVariant,
+            selectedLabelColor: cs.onSurface,
+            unselectedLabelColor: cs.onSurfaceVariant,
+          ),
+          useMaterial3: true,
+        );
+      case AppThemeMode.jetLag:
+        final cs = ColorScheme.fromSeed(
+          seedColor: jetLagOrange,
+          brightness: Brightness.light,
+        ).copyWith(
+          primary: jetLagOrange,
+          onPrimary: Colors.white,
+          secondary: jetLagNavy,
+          onSecondary: Colors.white,
+          tertiary: jetLagGold,
+          onTertiary: const Color(0xFF1A2634),
+          primaryContainer: const Color(0xFFFFE082),
+          onPrimaryContainer: const Color(0xFF1A2634),
+          secondaryContainer: const Color(0xFFFED7AA),
+          onSecondaryContainer: const Color(0xFF431407),
+          surface: const Color(0xFFF3F6FA),
+          surfaceContainerLowest: Colors.white,
+          surfaceContainerLow: Colors.white,
+          surfaceContainer: const Color(0xFFE7EEF6),
+          surfaceContainerHigh: const Color(0xFFDCE6F2),
+          onSurface: const Color(0xFF141E2B),
+          onSurfaceVariant: const Color(0xFF334155),
+        );
+        return ThemeData(
+          colorScheme: cs,
+          scaffoldBackgroundColor: const Color(0xFF334B66),
+          cardTheme: CardThemeData(
+            color: Colors.white,
+            surfaceTintColor: Colors.transparent,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: const BorderSide(color: Color(0xFFCBD5E1)),
+            ),
+          ),
+          appBarTheme: AppBarTheme(
+            backgroundColor: jetLagNavy,
+            foregroundColor: Colors.white,
+            systemOverlayStyle: _systemOverlayStyleForMode(AppThemeMode.jetLag),
+          ),
+          dialogTheme: DialogThemeData(
+            backgroundColor: jetLagNavy,
+            surfaceTintColor: Colors.transparent,
+            titleTextStyle: const TextStyle(
+              color: Colors.white,
+              fontSize: 20,
+              fontWeight: FontWeight.w700,
+            ),
+            contentTextStyle: const TextStyle(
+              color: Color(0xFFE5E7EB),
+              fontSize: 14,
+            ),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: const BorderSide(color: Color(0xFF38506B)),
+            ),
+          ),
+          snackBarTheme: const SnackBarThemeData(
+            backgroundColor: jetLagNavy,
+            contentTextStyle: TextStyle(color: Colors.white),
+            actionTextColor: jetLagOrange,
+          ),
+          navigationBarTheme: _buildNavigationBarTheme(
+            backgroundColor: jetLagNavy,
+            indicatorColor: jetLagOrange,
+            selectedIconColor: Colors.white,
+            unselectedIconColor: const Color(0xFFDCE4EE),
+            selectedLabelColor: jetLagOrange,
+            unselectedLabelColor: const Color(0xFFDCE4EE),
+          ),
+          useMaterial3: true,
+        );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      navigatorKey: _navigatorKey,
-      scaffoldMessengerKey: _scaffoldMessengerKey,
-      title: 'Jet Lag: Hide & Seek',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.teal,
-          brightness: Brightness.light,
+    return ValueListenableBuilder<AppThemeMode>(
+      valueListenable: _controller.themeModeListenable,
+      builder: (context, themeMode, _) {
+        final overlayStyle = _systemOverlayStyleForMode(themeMode);
+        SystemChrome.setSystemUIOverlayStyle(overlayStyle);
+        return MaterialApp(
+        navigatorKey: _navigatorKey,
+        scaffoldMessengerKey: _scaffoldMessengerKey,
+        title: 'Jet Lag: Hide & Seek',
+        debugShowCheckedModeBanner: false,
+        theme: _buildThemeForMode(themeMode),
+        builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+          value: overlayStyle,
+          child: child ?? const SizedBox.shrink(),
         ),
-        useMaterial3: true,
-      ),
-      darkTheme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.teal,
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-      ),
-      home: ListenableBuilder(
+        home: ListenableBuilder(
         listenable: _controller,
         builder: (context, _) {
           if (!_controller.isInitialized) {
@@ -658,20 +846,34 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
                 onPressed: () => _confirmReturnToMainMenu(context),
                 icon: const Icon(Icons.home_outlined),
               ),
-              title: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              title: Row(
                 children: [
-                  Text(
-                    game.name,
-                    style: const TextStyle(fontSize: 17),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  Image.asset(
+                    'assets/images/jetlag_emblem.png',
+                    width: 26,
+                    height: 26,
+                    fit: BoxFit.contain,
                   ),
-                  Text(
-                    'Round ${game.roundNumber} • ${game.size.label} • ${game.role.label}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        ScaledSingleLineText(
+                          game.name,
+                          style: const TextStyle(fontSize: 17),
+                        ),
+                        ScaledSingleLineText(
+                          'Round ${game.roundNumber} • ${game.size.label} • ${game.role.label}',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: Theme.of(context)
+                                    .appBarTheme
+                                    .foregroundColor
+                                    ?.withValues(alpha: 0.82),
+                              ),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
@@ -687,23 +889,6 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
                       backgroundColor: Colors.amber.shade800,
                       child: const Icon(Icons.bug_report),
                     ),
-                  ),
-                if (_controller.lobby.enabled)
-                  IconButton(
-                    tooltip: 'Sync Lobby',
-                    onPressed: _controller.isSyncingLobby
-                        ? null
-                        : () => _controller.syncLobbyNow(forcePoll: true),
-                    icon: _controller.isSyncingLobby
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(
-                            Icons.sync,
-                            color: Color(0xFF0F766E),
-                          ),
                   ),
                 IconButton(
                   tooltip: 'Lobby & Group GPS',
@@ -785,6 +970,8 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
         },
       ),
     );
+      },
+    );
   }
 }
 
@@ -818,7 +1005,7 @@ class _AppLoadingScreenState extends State<_AppLoadingScreen>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    const accent = Color(0xFF0F766E);
+    final accent = theme.colorScheme.primary;
     return Scaffold(
       body: Center(
         child: Padding(
@@ -855,18 +1042,20 @@ class _AppLoadingScreenState extends State<_AppLoadingScreen>
                           ),
                         ),
                         Container(
-                          width: 72,
-                          height: 72,
+                          width: 78,
+                          height: 78,
                           decoration: BoxDecoration(
                             color: accent.withValues(alpha: 0.14),
                             shape: BoxShape.circle,
                           ),
                           child: Transform.translate(
                             offset: Offset(glideX, bobY),
-                            child: const Icon(
-                              Icons.train,
-                              size: 36,
-                              color: accent,
+                            child: Padding(
+                              padding: const EdgeInsets.all(10),
+                              child: Image.asset(
+                                'assets/images/jetlag_emblem.png',
+                                fit: BoxFit.contain,
+                              ),
                             ),
                           ),
                         ),

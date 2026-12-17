@@ -5,6 +5,7 @@ import '../models/geo_models.dart';
 import '../models/station_models.dart';
 import '../state/game_controller.dart';
 import 'gps_info_popup.dart';
+import 'map_hud_widgets.dart';
 
 /// Opens the Train Stations management bottom sheet (API region fetch & custom GPS list).
 Future<void> showStationsSheet(
@@ -13,15 +14,25 @@ Future<void> showStationsSheet(
   required GeoPoint fallbackCenter,
   void Function(GeoPoint point)? onFocusPoint,
 }) {
+  final isJetLag = isJetLagHudTheme(Theme.of(context));
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
-    builder: (ctx) => _StationsSheet(
-      controller: controller,
-      fallbackCenter: fallbackCenter,
-      onFocusPoint: onFocusPoint,
-    ),
+    backgroundColor: isJetLag ? jetLagNavyColor : null,
+    builder: (ctx) {
+      final sheet = _StationsSheet(
+        controller: controller,
+        fallbackCenter: fallbackCenter,
+        onFocusPoint: onFocusPoint,
+      );
+      return isJetLag
+          ? JetLagDarkBlueScope(
+              cardColor: const Color(0xFF283A4E),
+              child: sheet,
+            )
+          : sheet;
+    },
   );
 }
 
@@ -37,22 +48,26 @@ Future<void> showStationDetailSheet(
   final radiusLabel = GeoMath.formatMeters(
     controller.activeGame.effectiveHidingZoneRadiusMeters,
   );
+  final isJetLag = isJetLagHudTheme(Theme.of(context));
 
   return showModalBottomSheet<void>(
     context: context,
+    isScrollControlled: true,
     useSafeArea: true,
+    backgroundColor: isJetLag ? jetLagNavyColor : null,
     builder: (ctx) {
-      final mq = MediaQuery.of(ctx);
-      final systemBottom =
-          mq.viewInsets.bottom > 0 ? 0.0 : mq.viewPadding.bottom;
-      return Padding(
-        padding: EdgeInsets.fromLTRB(
-          16,
-          16,
-          16,
-          mq.viewInsets.bottom + systemBottom + 16,
-        ),
-        child: Column(
+      Widget buildDetail(BuildContext sheetCtx) {
+        final mq = MediaQuery.of(sheetCtx);
+        final systemBottom =
+            mq.viewInsets.bottom > 0 ? 0.0 : mq.viewPadding.bottom;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(
+            16,
+            20,
+            16,
+            mq.viewInsets.bottom + systemBottom + 20,
+          ),
+          child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -72,8 +87,9 @@ Future<void> showStationDetailSheet(
               Expanded(
                 child: Text(
                   station.name,
-                  style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                  style: Theme.of(sheetCtx).textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w700,
+                        color: isJetLag ? Colors.white : null,
                       ),
                 ),
               ),
@@ -85,10 +101,11 @@ Future<void> showStationDetailSheet(
                     isValid ? 'Valid' : 'Eliminated',
                     maxLines: 1,
                     softWrap: false,
+                    style: isJetLag ? const TextStyle(color: Colors.white) : null,
                   ),
                   backgroundColor: isValid
-                      ? Colors.teal.withValues(alpha: 0.14)
-                      : Colors.red.withValues(alpha: 0.14),
+                      ? Colors.teal.withValues(alpha: isJetLag ? 0.34 : 0.14)
+                      : Colors.red.withValues(alpha: isJetLag ? 0.34 : 0.14),
                 ),
             ],
           ),
@@ -96,12 +113,15 @@ Future<void> showStationDetailSheet(
             const SizedBox(height: 8),
             Text(
               'Station marker is outside the remaining area, but its $radiusLabel hiding zone still overlaps — still possible.',
-              style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
-                    color: Colors.teal.shade800,
+              style: Theme.of(sheetCtx).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(sheetCtx).brightness == Brightness.dark
+                        ? Colors.teal.shade200
+                        : Colors.teal.shade800,
                     fontWeight: FontWeight.w500,
                   ),
             ),
           ],
+          const SizedBox(height: 12),
           LocationInfoRows(
             controller: controller,
             position: station.location,
@@ -124,8 +144,14 @@ Future<void> showStationDetailSheet(
                           'Current Hiding Zone ($radiusLabel)',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: Theme.of(ctx).textTheme.labelLarge?.copyWith(
-                                color: Colors.blue.shade800,
+                          style: Theme.of(sheetCtx)
+                              .textTheme
+                              .labelLarge
+                              ?.copyWith(
+                                color: Theme.of(sheetCtx).brightness ==
+                                        Brightness.dark
+                                    ? Colors.blue.shade200
+                                    : Colors.blue.shade800,
                               ),
                         ),
                       ),
@@ -179,18 +205,35 @@ Future<void> showStationDetailSheet(
                     await controller.removeCustomStation(station.id);
                     if (ctx.mounted) Navigator.of(ctx).pop();
                   },
-                  icon: const Icon(Icons.delete_outline, color: Colors.red),
-                  label: const Text(
+                  icon: Icon(
+                    Icons.delete_outline,
+                    color: Theme.of(sheetCtx).brightness == Brightness.dark
+                        ? Colors.red.shade300
+                        : Colors.red,
+                  ),
+                  label: Text(
                     'Remove',
-                    style: TextStyle(color: Colors.red),
+                    style: TextStyle(
+                      color: Theme.of(sheetCtx).brightness == Brightness.dark
+                          ? Colors.red.shade300
+                          : Colors.red,
+                    ),
                   ),
                 ),
               ],
             ),
           ],
-        ],
-      ),
-    );
+          ],
+          ),
+        );
+      }
+
+      return isJetLag
+          ? JetLagDarkBlueScope(
+              cardColor: const Color(0xFF283A4E),
+              child: Builder(builder: buildDetail),
+            )
+          : buildDetail(ctx);
     },
   );
 }
@@ -292,7 +335,12 @@ class _StationsSheetState extends State<_StationsSheet> {
               Expanded(
                 child: ListView(
                   controller: scrollController,
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    4,
+                    16,
+                    20 + MediaQuery.viewPaddingOf(context).bottom,
+                  ),
                   children: [
                     if (!isLocked) ...[
                       Text(
@@ -504,9 +552,18 @@ class _StationsSheetState extends State<_StationsSheet> {
                     const Divider(height: 24),
                     TextField(
                       controller: _searchController,
+                      style: Theme.of(context).brightness == Brightness.dark
+                          ? const TextStyle(color: Colors.white)
+                          : null,
                       decoration: InputDecoration(
                         hintText: 'Search stations by name...',
                         prefixIcon: const Icon(Icons.search),
+                        filled:
+                            Theme.of(context).brightness == Brightness.dark,
+                        fillColor:
+                            Theme.of(context).brightness == Brightness.dark
+                                ? const Color(0xFF283A4E)
+                                : null,
                         suffixIcon: query.isEmpty
                             ? null
                             : IconButton(
@@ -611,7 +668,7 @@ Future<void> showBulkImportStationsDialog(
   BuildContext context,
   GameController controller,
 ) async {
-  final res = await showDialog<StationParseResult>(
+  final res = await showAppDialog<StationParseResult>(
     context: context,
     builder: (ctx) => _BulkImportDialog(controller: controller),
   );
@@ -635,7 +692,7 @@ Future<void> showAddSingleStationDialog(
   required GeoPoint fallbackCenter,
 }) async {
   final initial = controller.currentLocation ?? fallbackCenter;
-  await showDialog<void>(
+  await showAppDialog<void>(
     context: context,
     builder: (ctx) => _AddSingleStationDialog(
       controller: controller,

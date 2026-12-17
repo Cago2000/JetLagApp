@@ -17,6 +17,16 @@ enum GamePhase {
   final String label;
 }
 
+/// App-wide appearance mode selectable in Settings.
+enum AppThemeMode {
+  jetLag('JetLag'),
+  light('Light Mode'),
+  dark('Dark Mode');
+
+  const AppThemeMode(this.label);
+  final String label;
+}
+
 enum DeckCardType {
   timeBonus('Time Bonus'),
   powerup('Powerup'),
@@ -35,6 +45,7 @@ class HiderCard {
     this.bonusMinutes = 0,
     this.isInHand = true,
     this.isPlayed = false,
+    this.blocksQuestions = false,
     this.clearedByRole,
     this.clearedAtEpochMs,
   });
@@ -46,12 +57,34 @@ class HiderCard {
   final int bonusMinutes;
   final bool isInHand;
   final bool isPlayed;
+  final bool blocksQuestions;
   final String? clearedByRole;
   final int? clearedAtEpochMs;
+
+  /// Returns `true` when [text] describes a curse that forbids asking
+  /// questions until the curse is cleared.
+  static bool descriptionBlocksQuestions(String text) {
+    final lower = text.toLowerCase();
+    return lower.contains('before asking') ||
+        lower.contains('cannot ask') ||
+        lower.contains("can't ask") ||
+        lower.contains('cant ask') ||
+        lower.contains('unable to ask') ||
+        lower.contains('may not ask') ||
+        lower.contains('must not ask') ||
+        lower.contains('blocked from asking') ||
+        lower.contains('no questions');
+  }
+
+  /// Whether this curse prevents Seekers from asking questions while active.
+  bool get effectiveBlocksQuestions =>
+      type == DeckCardType.curse &&
+      (blocksQuestions || descriptionBlocksQuestions(description));
 
   HiderCard copyWith({
     bool? isInHand,
     bool? isPlayed,
+    bool? blocksQuestions,
     String? clearedByRole,
     int? clearedAtEpochMs,
   }) =>
@@ -63,6 +96,7 @@ class HiderCard {
         bonusMinutes: bonusMinutes,
         isInHand: isInHand ?? this.isInHand,
         isPlayed: isPlayed ?? this.isPlayed,
+        blocksQuestions: blocksQuestions ?? this.blocksQuestions,
         clearedByRole: clearedByRole ?? this.clearedByRole,
         clearedAtEpochMs: clearedAtEpochMs ?? this.clearedAtEpochMs,
       );
@@ -75,6 +109,7 @@ class HiderCard {
         'bonusMinutes': bonusMinutes,
         'isInHand': isInHand,
         'isPlayed': isPlayed,
+        if (blocksQuestions) 'blocksQuestions': true,
         if (clearedByRole != null) 'clearedByRole': clearedByRole,
         if (clearedAtEpochMs != null) 'clearedAtEpochMs': clearedAtEpochMs,
       };
@@ -90,6 +125,7 @@ class HiderCard {
         bonusMinutes: json['bonusMinutes'] as int? ?? 0,
         isInHand: json['isInHand'] as bool? ?? true,
         isPlayed: json['isPlayed'] as bool? ?? false,
+        blocksQuestions: json['blocksQuestions'] as bool? ?? false,
         clearedByRole: json['clearedByRole'] as String?,
         clearedAtEpochMs: json['clearedAtEpochMs'] as int?,
       );
@@ -181,6 +217,8 @@ class JetLagGame {
     this.customHidingPeriodMinutes = 60,
     this.customHidingZoneRadiusMeters = 500,
     this.disabledQuestionKeys = const {},
+    this.undoQuestionHistory = const [],
+    this.redoQuestionHistory = const [],
   });
 
   final String id;
@@ -193,6 +231,8 @@ class JetLagGame {
   final PlayerRole role;
   final List<GeoPoint> gameAreaPoints;
   final List<TrackedQuestion> questions;
+  final List<List<TrackedQuestion>> undoQuestionHistory;
+  final List<List<TrackedQuestion>> redoQuestionHistory;
   final CountdownTimerState hidingTimer;
   final CountdownTimerState questionTimer;
   final int runElapsedSeconds;
@@ -250,14 +290,43 @@ class JetLagGame {
             c,
       ];
 
+  bool hasDataForMeasuringCategory(MeasuringCategory category) =>
+      switch (category) {
+        MeasuringCategory.railStation => activeStations.isNotEmpty ||
+            landmarksForCategory(MeasuringCategory.railStation).isNotEmpty,
+        MeasuringCategory.border => hasGameArea,
+        MeasuringCategory.coastlineOrWater => waterFeatures.isNotEmpty,
+        MeasuringCategory.seaLevel => hasElevationGrid || hasGameArea,
+        _ => landmarksForCategory(category).isNotEmpty,
+      };
+
+  List<MeasuringCategory> get availableMeasuringCategories => [
+        for (final c in enabledMeasuringCategories)
+          if (hasDataForMeasuringCategory(c)) c,
+      ];
+
   List<MeasuringCategory> get enabledMatchingLandmarkCategories => [
         for (final c in QuestionCatalog.matchingLandmarkCategories)
           if (isQuestionKeyEnabled(TrackedQuestion.landmarkMatchingCostKey(c)))
             c,
       ];
 
+  bool hasDataForMatchingLandmarkCategory(MeasuringCategory category) =>
+      category == MeasuringCategory.railStation
+          ? (activeStations.isNotEmpty ||
+              landmarksForCategory(category).isNotEmpty)
+          : landmarksForCategory(category).isNotEmpty;
+
+  List<MeasuringCategory> get availableMatchingLandmarkCategories => [
+        for (final c in enabledMatchingLandmarkCategories)
+          if (hasDataForMatchingLandmarkCategory(c)) c,
+      ];
+
   bool get isDistrictMatchingEnabled =>
       isQuestionKeyEnabled(TrackedQuestion.districtMatchingCostKey());
+
+  bool get hasDistrictMatchingData =>
+      isDistrictMatchingEnabled && districts.isNotEmpty;
 
   bool get isCommercialAirportMatchingEnabled => isQuestionKeyEnabled(
         TrackedQuestion.landmarkMatchingCostKey(
@@ -265,12 +334,24 @@ class JetLagGame {
         ),
       );
 
+  bool get hasCommercialAirportMatchingData =>
+      isCommercialAirportMatchingEnabled &&
+      landmarksForCategory(MeasuringCategory.commercialAirport).isNotEmpty;
+
   bool get isStationNameLengthMatchingEnabled =>
       isQuestionKeyEnabled(TrackedQuestion.stationNameLengthMatchingCostKey());
+
+  bool get hasStationNameLengthMatchingData =>
+      isStationNameLengthMatchingEnabled && activeStations.isNotEmpty;
 
   List<TentacleCategory> get enabledTentacleCategories => [
         for (final c in TentacleCategory.values)
           if (isQuestionKeyEnabled(TrackedQuestion.tentacleCostKey(c))) c,
+      ];
+
+  List<TentacleCategory> get availableTentacleCategories => [
+        for (final c in enabledTentacleCategories)
+          if (landmarksForCategory(c.landmarkCategory).isNotEmpty) c,
       ];
 
   List<PhotoCategory> get enabledPhotoCategories => [
@@ -350,15 +431,6 @@ class JetLagGame {
     );
   }
 
-  int effectiveRunElapsedSeconds([DateTime? now]) {
-    if (!runTimerRunning || runLastStartedAtEpochMs == null) {
-      return runElapsedSeconds;
-    }
-    final currentMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
-    final delta = ((currentMs - runLastStartedAtEpochMs!) / 1000).floor();
-    return runElapsedSeconds + (delta < 0 ? 0 : delta);
-  }
-
   int get totalBonusMinutes => cards
       .where((c) => c.type == DeckCardType.timeBonus && c.isInHand)
       .fold(0, (sum, c) => sum + c.bonusMinutes);
@@ -366,6 +438,9 @@ class JetLagGame {
   List<HiderCard> get activeCurses => cards
       .where((c) => c.type == DeckCardType.curse && !c.isPlayed)
       .toList();
+
+  bool get hasQuestionBlockingCurse =>
+      activeCurses.any((c) => c.effectiveBlocksQuestions);
 
   List<TrainStation> get activeStations => switch (stationSourceMode) {
         StationSourceMode.api => apiStations,
@@ -403,6 +478,8 @@ class JetLagGame {
     PlayerRole? role,
     List<GeoPoint>? gameAreaPoints,
     List<TrackedQuestion>? questions,
+    List<List<TrackedQuestion>>? undoQuestionHistory,
+    List<List<TrackedQuestion>>? redoQuestionHistory,
     CountdownTimerState? hidingTimer,
     CountdownTimerState? questionTimer,
     int? runElapsedSeconds,
@@ -443,6 +520,8 @@ class JetLagGame {
         role: role ?? this.role,
         gameAreaPoints: gameAreaPoints ?? this.gameAreaPoints,
         questions: questions ?? this.questions,
+        undoQuestionHistory: undoQuestionHistory ?? this.undoQuestionHistory,
+        redoQuestionHistory: redoQuestionHistory ?? this.redoQuestionHistory,
         hidingTimer: hidingTimer ?? this.hidingTimer,
         questionTimer: questionTimer ?? this.questionTimer,
         runElapsedSeconds: runElapsedSeconds ?? this.runElapsedSeconds,
@@ -488,6 +567,14 @@ class JetLagGame {
         'role': role.name,
         'gameAreaPoints': gameAreaPoints.map((p) => p.toJson()).toList(),
         'questions': questions.map((q) => q.toJson()).toList(),
+        if (undoQuestionHistory.isNotEmpty)
+          'undoQuestionHistory': undoQuestionHistory
+              .map((snap) => snap.map((q) => q.toJson()).toList())
+              .toList(),
+        if (redoQuestionHistory.isNotEmpty)
+          'redoQuestionHistory': redoQuestionHistory
+              .map((snap) => snap.map((q) => q.toJson()).toList())
+              .toList(),
         'hidingTimer': hidingTimer.toJson(),
         'questionTimer': questionTimer.toJson(),
         'runElapsedSeconds': runElapsedSeconds,
@@ -568,6 +655,8 @@ class JetLagGame {
       questions: (json['questions'] as List<dynamic>? ?? const [])
           .map((e) => TrackedQuestion.fromJson(e as Map<String, dynamic>))
           .toList(),
+      undoQuestionHistory: _parseQuestionHistory(json['undoQuestionHistory']),
+      redoQuestionHistory: _parseQuestionHistory(json['redoQuestionHistory']),
       hidingTimer: json['hidingTimer'] != null
           ? CountdownTimerState.fromJson(
               json['hidingTimer'] as Map<String, dynamic>,
@@ -630,6 +719,17 @@ class JetLagGame {
           ? GameLobbyState.fromJson(json['lobby'] as Map<String, dynamic>)
           : const GameLobbyState(),
     );
+  }
+  static List<List<TrackedQuestion>> _parseQuestionHistory(dynamic raw) {
+    if (raw is! List<dynamic>) return const [];
+    return [
+      for (final snap in raw)
+        if (snap is List<dynamic>)
+          [
+            for (final item in snap)
+              if (item is Map<String, dynamic>) TrackedQuestion.fromJson(item),
+          ],
+    ];
   }
 }
 
@@ -714,12 +814,14 @@ class CardCatalog {
       name: 'Curse of the Bird Guide',
       type: DeckCardType.curse,
       description: 'Seekers must film and identify a bird before asking their next question.',
+      blocksQuestions: true,
     ),
     HiderCard(
       id: 'curse_hangman',
       name: 'Curse of the Hidden Hangman',
       type: DeckCardType.curse,
       description: 'Seekers must win a game of Hangman before asking another question.',
+      blocksQuestions: true,
     ),
   ];
 }

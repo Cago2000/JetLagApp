@@ -179,12 +179,6 @@ class GameLobbyState {
     ];
   }
 
-  bool get canAutoAnswer =>
-      enabled &&
-      autoAnswerEnabled &&
-      seekerGroupGps != null &&
-      hiderGroupGps != null;
-
   GameLobbyState copyWith({
     bool? enabled,
     bool? isHost,

@@ -36,13 +36,12 @@ class CachedApiResponse {
 /// available the cache works purely in memory.
 class ApiCache {
   ApiCache({
-    ApiCacheStore? store,
+    this._store,
     this.ttl = const Duration(days: 30),
     this.maxMemoryBytes = 24 * 1024 * 1024,
     this.maxDiskBytes = 150 * 1024 * 1024,
     DateTime Function()? now,
-  })  : _store = store,
-        _now = now ?? DateTime.now;
+  }) : _now = now ?? DateTime.now;
 
   /// App-wide cache shared by all default-constructed API services.
   static final ApiCache shared = ApiCache(store: createApiCacheStore());

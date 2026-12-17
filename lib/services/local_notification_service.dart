@@ -1,3 +1,5 @@
+import 'dart:ui' show Color;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
@@ -113,12 +115,14 @@ class LocalNotificationService {
               AndroidNotificationAction(
                 answerQuestionActionId,
                 'Send Answer',
+                titleColor: Color(0xFFF57A3C),
                 showsUserInterface: false,
                 cancelNotification: false,
               ),
               AndroidNotificationAction(
                 waitQuestionActionId,
                 'Wait',
+                titleColor: Color(0xFFF57A3C),
                 showsUserInterface: false,
                 cancelNotification: false,
               ),
@@ -135,6 +139,7 @@ class LocalNotificationService {
               : 'Push notifications for incoming questions and answers',
           importance: Importance.high,
           priority: Priority.high,
+          color: const Color(0xFF202F40),
           ongoing: ongoing,
           autoCancel: effectiveAutoCancel,
           onlyAlertOnce: onlyAlertOnce,

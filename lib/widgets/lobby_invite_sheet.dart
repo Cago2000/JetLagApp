@@ -8,6 +8,7 @@ import 'package:screen_brightness/screen_brightness.dart';
 import '../models/lobby_invite.dart';
 import '../models/lobby_models.dart';
 import '../state/game_controller.dart';
+import 'map_hud_widgets.dart';
 
 /// Slide-up sheet showing a QR code (plus room code and link) that friends can
 /// scan with their phone camera to open the app and join this lobby.
@@ -24,12 +25,18 @@ Future<void> showLobbyInviteSheet(
         ? relay
         : null,
   );
+  final isJetLag = isJetLagHudTheme(Theme.of(context));
 
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
-    builder: (_) => _LobbyInviteSheet(invite: invite),
+    backgroundColor: isJetLag ? jetLagNavyColor : null,
+    builder: (ctx) => isJetLag
+        ? JetLagDarkBlueScope(
+            child: _LobbyInviteSheet(invite: invite),
+          )
+        : _LobbyInviteSheet(invite: invite),
   );
 }
 
@@ -90,7 +97,12 @@ class _LobbyInviteSheetState extends State<_LobbyInviteSheet> {
         children: [
           Row(
             children: [
-              const Icon(Icons.qr_code_2, color: Color(0xFF0F766E)),
+              Icon(
+                Icons.qr_code_2,
+                color: theme.brightness == Brightness.dark
+                    ? Colors.white
+                    : theme.colorScheme.primary,
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -107,7 +119,7 @@ class _LobbyInviteSheetState extends State<_LobbyInviteSheet> {
                 isSelected: _boostBrightness,
                 selectedIcon: Icon(
                   Icons.wb_sunny,
-                  color: Colors.amber.shade700,
+                  color: Colors.amber.shade400,
                 ),
                 icon: const Icon(Icons.wb_sunny_outlined),
                 onPressed: () => _setBrightnessBoost(!_boostBrightness),

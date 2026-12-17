@@ -9,6 +9,45 @@ class GameStorageService {
   static const String _gamesKey = 'jetlag_saved_games_v1';
   static const String _activeGameIdKey = 'jetlag_active_game_id_v1';
   static const String _defaultRelayUrlKey = 'jetlag_default_relay_url_v1';
+  static const String _themeModeKey = 'jetlag_theme_mode_v1';
+  static const String _recentRegionSearchesKey =
+      'jetlag_recent_region_searches_v1';
+
+  Future<List<String>> loadRecentRegionSearches() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getStringList(_recentRegionSearchesKey);
+    if (raw == null || raw.isEmpty) return const [];
+    return raw
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .take(7)
+        .toList();
+  }
+
+  Future<void> saveRecentRegionSearches(List<String> cities) async {
+    final prefs = await SharedPreferences.getInstance();
+    final clean = cities
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .take(7)
+        .toList();
+    await prefs.setStringList(_recentRegionSearchesKey, clean);
+  }
+
+  Future<AppThemeMode> loadThemeMode() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_themeModeKey)?.trim();
+    if (raw == null || raw.isEmpty) return AppThemeMode.jetLag;
+    return AppThemeMode.values.firstWhere(
+      (m) => m.name == raw,
+      orElse: () => AppThemeMode.jetLag,
+    );
+  }
+
+  Future<void> saveThemeMode(AppThemeMode mode) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_themeModeKey, mode.name);
+  }
 
   Future<String?> loadDefaultRelayUrl() async {
     final prefs = await SharedPreferences.getInstance();
