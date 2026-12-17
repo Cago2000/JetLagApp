@@ -243,59 +243,64 @@ class SeaLevelLegend extends StatelessWidget {
     // Same range the colour ramp is scaled to (ground at/below 0 m is water).
     final lowM = minM > 0 ? minM : 0;
     final midM = ((lowM + maxM) / 2).round();
-    final labelStyle = const TextStyle(fontSize: 10, color: Colors.black87);
+    final cs = Theme.of(context).colorScheme;
+    final labelStyle = TextStyle(fontSize: 10, color: cs.onSurface);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.85),
+        color: cs.surfaceContainer.withValues(alpha: 0.92),
         borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.4)),
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Elevation above sea level',
-            style: labelStyle.copyWith(fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 3),
-          Container(
-            width: 140,
-            height: 8,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(3),
-              gradient: const LinearGradient(colors: SeaLevelPalette.ramp),
+      child: IntrinsicWidth(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Elevation above sea level',
+              style: labelStyle.copyWith(fontWeight: FontWeight.w700),
             ),
-          ),
-          const SizedBox(height: 2),
-          SizedBox(
-            width: 140,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text('$lowM m', style: labelStyle),
-                Text('$midM m', style: labelStyle),
-                Text('$maxM m', style: labelStyle),
-              ],
+            const SizedBox(height: 3),
+            Container(
+              height: 8,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(3),
+                gradient: const LinearGradient(colors: SeaLevelPalette.ramp),
+              ),
             ),
-          ),
-          if (minM <= 0)
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: SeaLevelPalette.water,
-                    borderRadius: BorderRadius.circular(2),
+            const SizedBox(height: 2),
+            ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 156),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('$lowM m', style: labelStyle),
+                  const SizedBox(width: 8),
+                  Text('$midM m', style: labelStyle),
+                  const SizedBox(width: 8),
+                  Text('$maxM m', style: labelStyle),
+                ],
+              ),
+            ),
+            if (minM <= 0)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: SeaLevelPalette.water,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 4),
-                Text('At / below sea level', style: labelStyle),
-              ],
-            ),
-        ],
+                  const SizedBox(width: 4),
+                  Text('At / below sea level', style: labelStyle),
+                ],
+              ),
+          ],
+        ),
       ),
     );
   }

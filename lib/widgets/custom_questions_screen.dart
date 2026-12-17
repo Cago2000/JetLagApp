@@ -1,16 +1,56 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../models/game_models.dart';
 import '../models/question_models.dart';
 import '../state/game_controller.dart';
+import 'map_hud_widgets.dart';
 
 /// Dedicated screen for enabling/disabling individual questions in Custom games.
-class CustomQuestionsScreen extends StatelessWidget {
+class CustomQuestionsScreen extends StatefulWidget {
   const CustomQuestionsScreen({
     super.key,
     required this.controller,
   });
 
   final GameController controller;
+
+  @override
+  State<CustomQuestionsScreen> createState() => _CustomQuestionsScreenState();
+}
+
+class _CustomQuestionsScreenState extends State<CustomQuestionsScreen> {
+  String? _selectedPresetId;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedPresetId = _inferPresetId(
+      widget.controller.activeGame.disabledQuestionKeys,
+    );
+  }
+
+  static String? _inferPresetId(Set<String> disabledKeys) {
+    if (disabledKeys.isEmpty) return 'all';
+    for (final preset in const [
+      GameSize.small,
+      GameSize.medium,
+      GameSize.large,
+    ]) {
+      if (setEquals(disabledKeys, QuestionCatalog.disabledKeysForPreset(preset))) {
+        return preset.name;
+      }
+    }
+    return null;
+  }
+
+  Set<String>? _expectedKeysFor(String? presetId) => switch (presetId) {
+        'all' => const <String>{},
+        'small' => QuestionCatalog.disabledKeysForPreset(GameSize.small),
+        'medium' => QuestionCatalog.disabledKeysForPreset(GameSize.medium),
+        'large' => QuestionCatalog.disabledKeysForPreset(GameSize.large),
+        _ => null,
+      };
 
   static IconData _iconForType(QuestionType type) => switch (type) {
         QuestionType.radar => Icons.radar,
@@ -21,82 +61,163 @@ class CustomQuestionsScreen extends StatelessWidget {
         QuestionType.photo => Icons.photo_camera,
       };
 
+  Widget _buildPresetChip(
+    BuildContext context, {
+    required String id,
+    required String label,
+    IconData? icon,
+    required bool selected,
+    required VoidCallback onSelected,
+  }) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    return ChoiceChip(
+      showCheckmark: false,
+      avatar: icon != null
+          ? Icon(
+              icon,
+              size: 16,
+              color: selected ? cs.onPrimary : (isDark ? Colors.white : null),
+            )
+          : null,
+      label: Text(
+        label,
+        style: TextStyle(
+          color: selected
+              ? cs.onPrimary
+              : (isDark ? Colors.white : cs.onSurface),
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+        ),
+      ),
+      selected: selected,
+      selectedColor: cs.primary,
+      backgroundColor: isDark ? jetLagNavyColor : null,
+      side: isDark
+          ? BorderSide(
+              color: selected ? cs.primary : const Color(0xFF4E6D92),
+            )
+          : null,
+      onSelected: (_) => onSelected(),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: controller,
+      listenable: widget.controller,
       builder: (context, _) {
-        final game = controller.activeGame;
-        final totalCount = QuestionCatalog.items.length;
-        final enabledCount = game.enabledQuestionCount;
-        final theme = Theme.of(context);
+        final isJetLag = widget.controller.themeMode == AppThemeMode.jetLag;
+        Widget buildScreen(BuildContext pageCtx) {
+          final game = widget.controller.activeGame;
+          final totalCount = QuestionCatalog.items.length;
+          final enabledCount = game.enabledQuestionCount;
+          final theme = Theme.of(pageCtx);
+          final isDark = theme.brightness == Brightness.dark;
+          final expectedKeys = _expectedKeysFor(_selectedPresetId);
+          final activePresetId = (expectedKeys != null &&
+                  setEquals(game.disabledQuestionKeys, expectedKeys))
+              ? _selectedPresetId
+              : null;
 
-        return Scaffold(
-          appBar: AppBar(
-            title: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Configure Questions',
-                  style: TextStyle(fontSize: 18),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                Text(
-                  '$enabledCount / $totalCount enabled',
-                  style: const TextStyle(fontSize: 12),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
-          ),
-          body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-            children: [
-              Text(
-                'Quick Presets',
-                style: theme.textTheme.labelLarge,
-              ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
+          return Scaffold(
+            appBar: AppBar(
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  ActionChip(
-                    avatar: const Icon(Icons.done_all, size: 16),
-                    label: const Text('Enable All'),
-                    onPressed: () =>
-                        controller.setCustomDisabledQuestionKeys(const {}),
-                  ),
-                  for (final preset in const [
-                    GameSize.small,
-                    GameSize.medium,
-                    GameSize.large,
-                  ])
-                    ActionChip(
-                      label: Text('${preset.label} Preset'),
-                      onPressed: () => controller.setCustomDisabledQuestionKeys(
-                        QuestionCatalog.disabledKeysForPreset(preset),
-                      ),
+                  Text(
+                    'Configure Questions',
+                    style: TextStyle(
+                      fontSize: 18,
+                      color: isDark ? Colors.white : null,
                     ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    '$enabledCount / $totalCount enabled',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: isDark ? Colors.white70 : null,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ],
               ),
-              const SizedBox(height: 12),
-              for (final type in QuestionType.values) ...[
-                _buildCategoryCard(context, type),
+            ),
+            body: ListView(
+              padding: EdgeInsets.fromLTRB(
+                16 + MediaQuery.paddingOf(pageCtx).left,
+                12,
+                16 + MediaQuery.paddingOf(pageCtx).right,
+                24 + MediaQuery.paddingOf(pageCtx).bottom,
+              ),
+              children: [
+                Text(
+                  'Quick Presets',
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: isDark ? Colors.white : null,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    _buildPresetChip(
+                      pageCtx,
+                      id: 'all',
+                      label: 'Enable All',
+                      icon: Icons.done_all,
+                      selected: activePresetId == 'all',
+                      onSelected: () {
+                        setState(() => _selectedPresetId = 'all');
+                        widget.controller
+                            .setCustomDisabledQuestionKeys(const {});
+                      },
+                    ),
+                    for (final preset in const [
+                      GameSize.small,
+                      GameSize.medium,
+                      GameSize.large,
+                    ])
+                      _buildPresetChip(
+                        pageCtx,
+                        id: preset.name,
+                        label: '${preset.label} Preset',
+                        selected: activePresetId == preset.name,
+                        onSelected: () {
+                          setState(() => _selectedPresetId = preset.name);
+                          widget.controller.setCustomDisabledQuestionKeys(
+                            QuestionCatalog.disabledKeysForPreset(preset),
+                          );
+                        },
+                      ),
+                  ],
+                ),
                 const SizedBox(height: 12),
+                for (final type in QuestionType.values) ...[
+                  _buildCategoryCard(pageCtx, type),
+                  const SizedBox(height: 12),
+                ],
               ],
-            ],
-          ),
-        );
+            ),
+          );
+        }
+
+        return isJetLag
+            ? JetLagDarkBlueScope(child: Builder(builder: buildScreen))
+            : buildScreen(context);
       },
     );
   }
 
   Widget _buildCategoryCard(BuildContext context, QuestionType type) {
-    final game = controller.activeGame;
+    final game = widget.controller.activeGame;
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     final items = QuestionCatalog.itemsForType(type);
     final enabledInType =
         items.where((i) => game.isQuestionKeyEnabled(i.key)).length;
@@ -116,7 +237,9 @@ class CustomQuestionsScreen extends StatelessWidget {
             child: Text(
               item.groupLabel,
               style: theme.textTheme.labelMedium?.copyWith(
-                color: theme.colorScheme.primary,
+                color: isDark
+                    ? const Color(0xFFFF8A65)
+                    : theme.colorScheme.primary,
                 fontWeight: FontWeight.w700,
               ),
             ),
@@ -126,18 +249,28 @@ class CustomQuestionsScreen extends StatelessWidget {
       itemWidgets.add(
         SwitchListTile(
           dense: true,
-          title: Text(item.label),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+          title: Text(
+            item.label,
+            style: TextStyle(
+              color: isDark ? Colors.white : null,
+            ),
+          ),
           subtitle: item.sizeAvailabilityLabel != 'All Games'
               ? Text(
                   item.sizeAvailabilityLabel,
                   style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+                    color: isDark
+                        ? const Color(0xFFD1D5DB)
+                        : theme.colorScheme.onSurfaceVariant,
                   ),
                 )
               : null,
           value: game.isQuestionKeyEnabled(item.key),
-          onChanged: (val) =>
-              controller.setCustomQuestionEnabled(item.key, val),
+          onChanged: (val) {
+            setState(() => _selectedPresetId = null);
+            widget.controller.setCustomQuestionEnabled(item.key, val);
+          },
         ),
       );
     }
@@ -150,13 +283,17 @@ class CustomQuestionsScreen extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               child: Row(
                 children: [
                   CircleAvatar(
                     radius: 18,
-                    backgroundColor: theme.colorScheme.primaryContainer,
-                    foregroundColor: theme.colorScheme.onPrimaryContainer,
+                    backgroundColor: isDark
+                        ? Colors.white.withValues(alpha: 0.14)
+                        : theme.colorScheme.primaryContainer,
+                    foregroundColor: isDark
+                        ? Colors.white
+                        : theme.colorScheme.onPrimaryContainer,
                     child: Icon(_iconForType(type), size: 18),
                   ),
                   const SizedBox(width: 12),
@@ -170,24 +307,29 @@ class CustomQuestionsScreen extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.titleMedium?.copyWith(
                             fontWeight: FontWeight.w700,
+                            color: isDark ? Colors.white : null,
                           ),
                         ),
                         Text(
                           '$enabledInType / ${items.length} enabled • ${type.cardDrawRule}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: isDark ? const Color(0xFFD1D5DB) : null,
+                          ),
                         ),
                       ],
                     ),
                   ),
                   Switch(
                     value: anyEnabled,
-                    onChanged: (val) =>
-                        controller.setCustomQuestionTypeEnabled(
-                      type,
-                      allEnabled ? false : val,
-                    ),
+                    onChanged: (val) {
+                      setState(() => _selectedPresetId = null);
+                      widget.controller.setCustomQuestionTypeEnabled(
+                        type,
+                        allEnabled ? false : val,
+                      );
+                    },
                   ),
                 ],
               ),

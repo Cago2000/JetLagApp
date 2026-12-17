@@ -601,5 +601,85 @@ void main() {
 
       controller.dispose();
     });
+
+    test('recentRegionSearches stores last 7 searched cities in MRU order across reload',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final client = MockClient((request) async {
+        final q = request.url.queryParameters['q'] ?? 'City';
+        final display =
+            q.isEmpty ? 'City' : '${q[0].toUpperCase()}${q.substring(1)}';
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode([
+              {
+                'place_id': q.hashCode,
+                'name': display,
+                'display_name': '$display, Test',
+                'type': 'city',
+                'lat': '51.4556',
+                'lon': '7.0116',
+                'boundingbox': ['51.40', '51.50', '6.95', '7.10'],
+              },
+            ]),
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final controller = GameController(
+        locationService: _FakeLocationService(),
+        regionSearchService: RegionSearchService(client: client),
+      );
+      await controller.initialize();
+      expect(controller.recentRegionSearches.length, 7);
+      expect(controller.recentRegionSearches.first, 'Essen');
+
+      for (final city in [
+        'Bochum',
+        'Dortmund',
+        'Duisburg',
+        'Mülheim',
+        'Oberhausen',
+        'Gelsenkirchen',
+        'Bottrop',
+        'Herne',
+      ]) {
+        await controller.searchRegions(city);
+      }
+
+      // Capped at last 7 searched cities, most recent first
+      expect(controller.recentRegionSearches, [
+        'Herne',
+        'Bottrop',
+        'Gelsenkirchen',
+        'Oberhausen',
+        'Mülheim',
+        'Duisburg',
+        'Dortmund',
+      ]);
+
+      // Searching an existing city moves it to index 0 without duplicating
+      await controller.searchRegions('duisburg');
+      expect(controller.recentRegionSearches.first, 'Duisburg');
+      expect(controller.recentRegionSearches.length, 7);
+
+      controller.dispose();
+
+      // Reload verifies persistence in SharedPreferences cache
+      final reloaded = GameController(locationService: _FakeLocationService());
+      await reloaded.initialize();
+      expect(reloaded.recentRegionSearches, [
+        'Duisburg',
+        'Herne',
+        'Bottrop',
+        'Gelsenkirchen',
+        'Oberhausen',
+        'Mülheim',
+        'Dortmund',
+      ]);
+      reloaded.dispose();
+    });
   });
 }

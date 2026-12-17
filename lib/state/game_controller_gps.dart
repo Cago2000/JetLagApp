@@ -1,0 +1,195 @@
+part of 'game_controller.dart';
+
+mixin _GameControllerGps on _GameControllerBase {
+  // ---------------------------------------------------------------------------
+  // GPS Location
+  // ---------------------------------------------------------------------------
+
+  @override
+  Future<GeoPoint?> fetchCurrentLocation() async {
+    if (_useMockGps) {
+      _locationError = null;
+      _currentLocation = _mockGpsLocation;
+      if (_activeGame.lobby.enabled) {
+        await _recordOwnGroupLocation(_mockGpsLocation, publishIfLive: false);
+      }
+      notifyListeners();
+      return _mockGpsLocation;
+    }
+
+    _isLocating = true;
+    _locationError = null;
+    _notifyWithoutOverlayInvalidation();
+
+    final res = await _locationService.getCurrentLocation();
+    _isLocating = false;
+    if (res.isSuccess) {
+      _currentLocation = res.point;
+      _lastLocationFetchedAt = DateTime.now();
+      if (_activeGame.lobby.enabled && res.point != null) {
+        await _recordOwnGroupLocation(res.point!, publishIfLive: true);
+      }
+      _syncBackgroundLocationTracking();
+    } else {
+      _locationError = res.errorMessage;
+    }
+    notifyListeners();
+    return res.point;
+  }
+
+  /// Whether the user switched on GPS sharing in the lobby. While on, the
+  /// device position is tracked continuously and shared with the team.
+  bool get gpsSharingEnabled => _gpsSharingEnabled;
+
+  /// Turns lobby GPS sharing on or off. Turning it on fetches a fix right away
+  /// (requesting permission if needed) and starts live tracking; turning it
+  /// off stops tracking until it is re-enabled.
+  Future<void> setGpsSharingEnabled(bool enabled) async {
+    _gpsSharingEnabled = enabled;
+    _gpsSharingOptedOut = !enabled;
+    if (!enabled) {
+      await _stopBackgroundLocationTracking();
+      notifyListeners();
+      return;
+    }
+    notifyListeners();
+    await fetchCurrentLocation();
+    if (_gpsSharingEnabled) {
+      _startLocationStreamIfNeeded(requestPermission: true);
+    }
+    await publishLobbyPresence();
+  }
+
+  bool get _shouldRunBackgroundLocationTracking {
+    if (_isDisposed || _useMockGps) return false;
+    final l = _activeGame.lobby;
+    if (!l.enabled || l.roomCode.trim().isEmpty) return false;
+    if (_gpsSharingEnabled) return true;
+    if (_gpsSharingOptedOut || !l.liveSyncEnabled) return false;
+    return _activeGame.phase == GamePhase.hiding ||
+        _activeGame.phase == GamePhase.selectingZone ||
+        _activeGame.phase == GamePhase.playing;
+  }
+
+  void _startLocationStreamIfNeeded({bool requestPermission = false}) {
+    if (!_shouldRunBackgroundLocationTracking ||
+        _locationStreamSub != null ||
+        _isStartingLocationStream) {
+      return;
+    }
+    _isStartingLocationStream = true;
+    unawaited(
+      _startBackgroundLocationTracking(requestPermission: requestPermission),
+    );
+  }
+
+  @override
+  void _syncBackgroundLocationTracking() {
+    if (_shouldRunBackgroundLocationTracking) {
+      _startLocationStreamIfNeeded();
+    } else if (_locationStreamSub != null) {
+      unawaited(_stopBackgroundLocationTracking());
+    }
+  }
+
+  Future<void> _startBackgroundLocationTracking({
+    required bool requestPermission,
+  }) async {
+    try {
+      final stream = await _locationService.watchPositionStream(
+        enableBackground: true,
+        requestPermissionIfDenied: requestPermission,
+      );
+      if (_isDisposed || !_shouldRunBackgroundLocationTracking || stream == null) {
+        return;
+      }
+      _locationStreamSub = stream.listen(
+        (point) {
+          if (_isDisposed || _useMockGps) return;
+          _currentLocation = point;
+          _lastLocationFetchedAt = DateTime.now();
+          _locationError = null;
+          if (_activeGame.lobby.enabled) {
+            unawaited(_recordOwnGroupLocation(point, publishIfLive: true));
+            final lastSync = _lastLobbySyncAt;
+            final syncDue = lastSync == null ||
+                DateTime.now().difference(lastSync) >=
+                    const Duration(seconds: 20);
+            if (syncDue && !_isSyncingLobby && !_isLobbyBackedOff) {
+              unawaited(syncLobbyNow(fetchLocationFirst: false));
+            }
+          }
+          notifyListeners();
+        },
+        onError: (Object err) {
+          if (_isDisposed) return;
+          _locationError = 'Background GPS interrupted: $err';
+          unawaited(_stopBackgroundLocationTracking());
+          notifyListeners();
+        },
+        onDone: () {
+          _locationStreamSub = null;
+          if (!_isDisposed) notifyListeners();
+        },
+      );
+      notifyListeners();
+    } finally {
+      _isStartingLocationStream = false;
+    }
+  }
+
+  @override
+  Future<void> _stopBackgroundLocationTracking() async {
+    final sub = _locationStreamSub;
+    _locationStreamSub = null;
+    if (sub != null) {
+      await sub.cancel();
+    }
+  }
+
+  /// Mock GPS and live device GPS are mutually exclusive: using the mock turns
+  /// the lobby's live GPS toggle off and stops device tracking.
+  @override
+  void _turnOffLiveGpsForMock() {
+    _gpsSharingEnabled = false;
+    _gpsSharingOptedOut = true;
+  }
+
+  void setMockGpsEnabled(bool enabled, {GeoPoint? initialLocation}) {
+    _useMockGps = enabled;
+    if (initialLocation != null) {
+      _mockGpsLocation = initialLocation;
+    }
+    if (enabled) {
+      _turnOffLiveGpsForMock();
+      _locationError = null;
+      _currentLocation = _mockGpsLocation;
+    }
+    _syncBackgroundLocationTracking();
+    notifyListeners();
+  }
+
+  @override
+  void setMockGpsLocation(GeoPoint point) {
+    _useMockGps = true;
+    _turnOffLiveGpsForMock();
+    _mockGpsLocation = point;
+    _locationError = null;
+    _currentLocation = point;
+    _syncBackgroundLocationTracking();
+    if (_activeGame.lobby.enabled) {
+      unawaited(_recordOwnGroupLocation(point, publishIfLive: true));
+    }
+    notifyListeners();
+  }
+
+  void moveMockGps({required double meters, required double bearingRadians}) {
+    final moved = GeoMath.destinationPoint(
+      _mockGpsLocation,
+      meters,
+      bearingRadians,
+    );
+    setMockGpsLocation(moved);
+  }
+
+}

@@ -231,12 +231,13 @@ void main() {
     });
 
     test(
-        'Matching Station Name Length keeps union of matching station Voronoi cells and excludes them when Different',
+        'Matching Station Name Length keeps only matching station hiding zones when Same and eliminates matching hiding zones when Different',
         () {
       // Three stations: two with length 8 ("Oerlikon", "Stettbac") and one with length 9 ("Zurich HB")
       final north = GeoMath.destinationPoint(center, 2500, 0);
       final south = GeoMath.destinationPoint(center, 2500, 3.14159265);
       final east = GeoMath.destinationPoint(center, 2500, 1.5707963);
+      final outsideNorthZone = GeoMath.destinationPoint(north, 900, 3.14159265);
       final seeker = GeoMath.destinationPoint(north, 200, 0); // nearest: north ("Oerlikon", len 8)
 
       final sameQ = MatchingQuestion(
@@ -256,19 +257,45 @@ void main() {
       final sameRes = MapGeometryEngine.analyze(
         gameAreaOuter: squareArea,
         questions: [sameQ],
+        hidingZoneRadiusMeters: 500,
       );
+      // Same -> only hiding zones around matching (8-letter) stations remain valid
       expect(MapGeometryEngine.isPointInValidRegion(north, sameRes), isTrue);
       expect(MapGeometryEngine.isPointInValidRegion(east, sameRes), isTrue);
       expect(MapGeometryEngine.isPointInValidRegion(south, sameRes), isFalse);
+      expect(
+        MapGeometryEngine.isCircleIntersectingValidRegion(south, 500, sameRes),
+        isFalse,
+      );
+      expect(
+        MapGeometryEngine.isPointInValidRegion(outsideNorthZone, sameRes),
+        isFalse,
+      );
+      expect(MapGeometryEngine.isPointInValidRegion(center, sameRes), isFalse);
 
       final diffQ = sameQ.copyWith(positiveOutcome: false);
       final diffRes = MapGeometryEngine.analyze(
         gameAreaOuter: squareArea,
         questions: [diffQ],
+        hidingZoneRadiusMeters: 500,
       );
+      // Different -> only hiding zones around matching (8-letter) stations are eliminated
       expect(MapGeometryEngine.isPointInValidRegion(north, diffRes), isFalse);
       expect(MapGeometryEngine.isPointInValidRegion(east, diffRes), isFalse);
+      expect(
+        MapGeometryEngine.isCircleIntersectingValidRegion(north, 500, diffRes),
+        isFalse,
+      );
+      expect(
+        MapGeometryEngine.isCircleIntersectingValidRegion(east, 500, diffRes),
+        isFalse,
+      );
       expect(MapGeometryEngine.isPointInValidRegion(south, diffRes), isTrue);
+      expect(
+        MapGeometryEngine.isPointInValidRegion(outsideNorthZone, diffRes),
+        isTrue,
+      );
+      expect(MapGeometryEngine.isPointInValidRegion(center, diffRes), isTrue);
     });
 
     test(

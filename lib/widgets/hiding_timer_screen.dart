@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../state/game_controller.dart';
+import 'map_hud_widgets.dart';
 
 /// Minimal full-screen hiding period countdown displayed after Start Game.
 /// Advances automatically to Hiding Zone selection when the countdown ends or is aborted.
@@ -27,12 +28,14 @@ class HidingTimerScreen extends StatelessWidget {
   }
 
   Future<void> _confirmAbortTimer(BuildContext context) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         icon: Icon(
           Icons.warning_amber_rounded,
-          color: Colors.red.shade700,
+          color: Theme.of(ctx).brightness == Brightness.dark
+              ? Colors.red.shade300
+              : Colors.red.shade700,
           size: 32,
         ),
         title: const Text('Skip Hiding Timer?'),
@@ -68,9 +71,12 @@ class HidingTimerScreen extends StatelessWidget {
         final remaining =
             controller.activeGame.hidingTimer.effectiveRemainingSeconds();
         final theme = Theme.of(context);
+        final isJetLag = isJetLagHudTheme(theme);
+        final fgColor = isJetLag ? Colors.white : theme.colorScheme.onSurface;
         return Scaffold(
           appBar: AppBar(
             backgroundColor: Colors.transparent,
+            foregroundColor: fgColor,
             elevation: 0,
             leading: onReturnToMainMenu != null
                 ? IconButton(
@@ -94,6 +100,7 @@ class HidingTimerScreen extends StatelessWidget {
                         maxLines: 1,
                         style: theme.textTheme.headlineMedium?.copyWith(
                           fontWeight: FontWeight.w700,
+                          color: fgColor,
                         ),
                       ),
                     ),
@@ -105,6 +112,7 @@ class HidingTimerScreen extends StatelessWidget {
                         maxLines: 1,
                         style: theme.textTheme.displayLarge?.copyWith(
                           fontWeight: FontWeight.w800,
+                          color: fgColor,
                           fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),
@@ -112,8 +120,14 @@ class HidingTimerScreen extends StatelessWidget {
                     const SizedBox(height: 32),
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.red.shade700,
-                        side: BorderSide(color: Colors.red.shade300),
+                        foregroundColor: isJetLag
+                            ? Colors.red.shade200
+                            : Colors.red.shade700,
+                        side: BorderSide(
+                          color: isJetLag
+                              ? Colors.red.shade300
+                              : Colors.red.shade300,
+                        ),
                       ),
                       onPressed: () => _confirmAbortTimer(context),
                       icon: const Icon(Icons.skip_next),

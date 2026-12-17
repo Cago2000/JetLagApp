@@ -1,0 +1,1220 @@
+part of 'game_controller.dart';
+
+mixin _GameControllerAutoAnswer on _GameControllerBase {
+  int? _newQuestionAnswerAvailableAtMs() => _debugDisableQuestionWait
+      ? null
+      : DateTime.now().add(const Duration(minutes: 5)).millisecondsSinceEpoch;
+
+  /// Evaluates [q] against [hiderPos] without mutating state (works for both
+  /// awaiting-GPS questions and live re-evaluation during the 5-minute window).
+  @override
+  TrackedQuestion _evaluateQuestionAgainstHiderPos(
+    TrackedQuestion q,
+    GeoPoint hiderPos, {
+    required bool clearAnswerWait,
+  }) {
+    switch (q) {
+      case RadarQuestion r:
+        final eval = AutoAnswerEngine.evaluateRadar(
+          center: r.center,
+          radiusMeters: r.radiusMeters,
+          hiderPosition: hiderPos,
+        );
+        return r.copyWith(
+          positiveOutcome: eval.isHit,
+          isAwaitingHiderGps: false,
+          clearAnswerWait: clearAnswerWait,
+        );
+      case ThermometerQuestion t:
+        final eval = AutoAnswerEngine.evaluateThermometer(
+          start: t.start,
+          end: t.end,
+          hiderPosition: hiderPos,
+        );
+        return t.copyWith(
+          positiveOutcome: eval.isHotter,
+          isAwaitingHiderGps: false,
+          clearAnswerWait: clearAnswerWait,
+        );
+      case MeasuringQuestion m:
+        final eval = AutoAnswerEngine.evaluateMeasuring(
+          seekerPosition: m.seekerPosition,
+          hiderPosition: hiderPos,
+          landmarks: m.landmarks,
+          borderPolygons: m.borderPolygons,
+          waterPolylines: m.waterPolylines,
+          seekerElevationMeters: m.seekerElevationMeters,
+          elevationGrid: m.elevationGrid ?? _activeGame.elevationGrid,
+        );
+        if (eval == null) return q;
+        return m.copyWith(
+          positiveOutcome: eval.isCloser,
+          isAwaitingHiderGps: false,
+          clearAnswerWait: clearAnswerWait,
+        );
+      case MatchingQuestion m:
+        if (m.isDistrictMatch) {
+          final same = m.districtPolygon.length >= 3 &&
+              MapGeometryEngine.isPointInRing(hiderPos, m.districtPolygon);
+          return m.copyWith(
+            positiveOutcome: same,
+            isAwaitingHiderGps: false,
+            clearAnswerWait: clearAnswerWait,
+          );
+        }
+        if (m.isStationNameLength) {
+          final eval = AutoAnswerEngine.evaluateMatchingStationNameLength(
+            seekerPosition: m.seekerPosition,
+            hiderPosition: hiderPos,
+            stationLocations: m.landmarks,
+            stationNames: m.landmarkNames,
+          );
+          if (eval == null) return q;
+          return m.copyWith(
+            positiveOutcome: eval.isSame,
+            isAwaitingHiderGps: false,
+            clearAnswerWait: clearAnswerWait,
+          );
+        }
+        final eval = AutoAnswerEngine.evaluateMatchingLandmark(
+          seekerPosition: m.seekerPosition,
+          hiderPosition: hiderPos,
+          landmarks: m.landmarks,
+        );
+        if (eval == null) return q;
+        return m.copyWith(
+          positiveOutcome: eval.isSame,
+          isAwaitingHiderGps: false,
+          clearAnswerWait: clearAnswerWait,
+        );
+      case TentacleQuestion t:
+        final eval = AutoAnswerEngine.evaluateTentacles(
+          seekerPosition: t.seekerPosition,
+          hiderPosition: hiderPos,
+          radiusMeters: t.radiusMeters,
+          candidateLocations: t.candidateLocations,
+          candidateNames: t.candidateNames,
+        );
+        return t.copyWith(
+          matchedCandidateIndex: eval.matchedIndex,
+          clearMatchedCandidate: !eval.isInRange,
+          isAwaitingHiderGps: false,
+          clearAnswerWait: clearAnswerWait,
+        );
+      case PhotoQuestion p:
+        return p.copyWith(clearAnswerWait: clearAnswerWait);
+    }
+  }
+
+  /// Returns the live GPS-evaluated answer label for a pending question [q]
+  /// based on the Hider's current GPS position (or `null` if awaiting GPS).
+  String? livePendingAnswerLabel(TrackedQuestion q) {
+    if (q is PhotoQuestion) return null;
+    final hiderPos = effectiveHiderGroupLocation;
+    if (hiderPos != null && q.isWaitingForAnswer) {
+      return _evaluateQuestionAgainstHiderPos(
+        q,
+        hiderPos,
+        clearAnswerWait: false,
+      ).answerLabel;
+    }
+    if (q.isAwaitingHiderGps) return null;
+    return q.answerLabel;
+  }
+
+  /// Evaluates questions that were **held** past the 5-minute countdown due to
+  /// missing Hider GPS (`isHeldForMissingGps`, or when Debug Skip Wait is on)
+  /// as soon as Hider GPS arrives. Questions whose 5-minute timer is still
+  /// running are NOT answered early so the Hider can move and choose when to answer.
+  @override
+  Future<void> _resolveAwaitingGpsQuestionsIfPossible({
+    bool publishToLobby = true,
+  }) async {
+    final hiderPos = effectiveHiderGroupLocation;
+    if (hiderPos == null) return;
+    final hasReadyHeld = _activeGame.questions.any(
+      (q) =>
+          q.isAwaitingHiderGps &&
+          (q.isHeldForMissingGps || _debugDisableQuestionWait),
+    );
+    if (!hasReadyHeld) return;
+
+    final prevQuestions = _activeGame.questions;
+    var anyChanged = false;
+    final resolved = prevQuestions.map((q) {
+      if (!q.isAwaitingHiderGps) return q;
+      if (!q.isHeldForMissingGps && !_debugDisableQuestionWait) {
+        // Keep waiting while the 5-minute timer is still active so Hiders can move.
+        return q;
+      }
+      final next = _evaluateQuestionAgainstHiderPos(
+        q,
+        hiderPos,
+        clearAnswerWait: true,
+      );
+      if (!next.isAwaitingHiderGps) {
+        anyChanged = true;
+      }
+      return next;
+    }).toList();
+    if (!anyChanged) return;
+
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        questions: resolved,
+        questionTimer: _nextTimerForQuestions(resolved),
+      ),
+      recompute: true,
+    );
+    _syncTicker();
+    _notifyQuestionChanges(previous: prevQuestions, next: resolved);
+    if (publishToLobby &&
+        _activeGame.lobby.enabled &&
+        _activeGame.lobby.roomCode.trim().isNotEmpty) {
+      _hasPendingQuestionsPublish = true;
+      await _publishQuestionsToLobby();
+    }
+    notifyListeners();
+  }
+
+  Future<({bool isHit, double distanceMeters})?> autoAnswerRadar({
+    required GeoPoint center,
+    required double radiusMeters,
+    String notes = '',
+    bool isCustomRadius = false,
+  }) async {
+    if (isCursedQuestionBlocked) return null;
+    final hiderPos = effectiveHiderGroupLocation;
+    if (hiderPos == null) {
+      await addRadarQuestion(
+        center: center,
+        radiusMeters: radiusMeters,
+        isHit: false,
+        notes: notes,
+        answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+        isAwaitingHiderGps: true,
+        isCustomRadius: isCustomRadius,
+      );
+      return null;
+    }
+    final eval = AutoAnswerEngine.evaluateRadar(
+      center: center,
+      radiusMeters: radiusMeters,
+      hiderPosition: hiderPos,
+    );
+    await addRadarQuestion(
+      center: center,
+      radiusMeters: radiusMeters,
+      isHit: eval.isHit,
+      notes: notes,
+      answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+      isCustomRadius: isCustomRadius,
+    );
+    return eval;
+  }
+
+  Future<
+      ({
+        bool isHotter,
+        double startDistanceMeters,
+        double endDistanceMeters,
+      })?> autoAnswerThermometer({
+    required GeoPoint start,
+    required GeoPoint end,
+    double? targetDistanceMeters,
+    String notes = '',
+  }) async {
+    if (isCursedQuestionBlocked) return null;
+    final hiderPos = effectiveHiderGroupLocation;
+    if (hiderPos == null) {
+      await addThermometerQuestion(
+        start: start,
+        end: end,
+        isHotter: false,
+        targetDistanceMeters: targetDistanceMeters,
+        notes: notes,
+        answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+        isAwaitingHiderGps: true,
+      );
+      return null;
+    }
+    final eval = AutoAnswerEngine.evaluateThermometer(
+      start: start,
+      end: end,
+      hiderPosition: hiderPos,
+    );
+    await addThermometerQuestion(
+      start: start,
+      end: end,
+      isHotter: eval.isHotter,
+      targetDistanceMeters: targetDistanceMeters,
+      notes: notes,
+      answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+    );
+    return eval;
+  }
+
+  Future<
+      ({
+        bool isCloser,
+        double seekerMinMeters,
+        double hiderMinMeters,
+      })?> autoAnswerMeasuring({
+    required GeoPoint seekerPosition,
+    required List<GeoPoint> landmarks,
+    required MeasuringCategory category,
+    List<List<GeoPoint>> borderPolygons = const [],
+    List<List<GeoPoint>> waterPolylines = const [],
+    double? seekerElevationMeters,
+    String customLabel = '',
+    String notes = '',
+  }) async {
+    if (isCursedQuestionBlocked) return null;
+    if (category == MeasuringCategory.seaLevel) {
+      final grid = await ensureElevationGridLoaded();
+      final hiderPos = effectiveHiderGroupLocation;
+
+      double? sElev = seekerElevationMeters;
+      double? hElev;
+      if (hiderPos != null) {
+        final pair = await _elevationService.fetchElevations([
+          seekerPosition,
+          hiderPos,
+        ]);
+        if (pair.isSuccess && pair.elevationsMeters.length == 2) {
+          sElev ??= pair.elevationsMeters[0];
+          hElev = pair.elevationsMeters[1];
+        }
+      } else {
+        sElev ??= await _elevationService.fetchSingleElevation(seekerPosition);
+      }
+      sElev ??= grid?.sampleMeters(seekerPosition);
+      if (hiderPos != null) {
+        hElev ??= grid?.sampleMeters(hiderPos);
+      }
+      if (sElev == null) return null;
+
+      if (hiderPos == null || hElev == null) {
+        await addMeasuringQuestion(
+          seekerPosition: seekerPosition,
+          landmarks: const [],
+          category: category,
+          isCloser: false,
+          seekerElevationMeters: sElev,
+          elevationGrid: grid,
+          customLabel: customLabel,
+          notes: notes,
+          answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+          isAwaitingHiderGps: true,
+        );
+        return null;
+      }
+
+      final eval = AutoAnswerEngine.evaluateMeasuring(
+        seekerPosition: seekerPosition,
+        hiderPosition: hiderPos,
+        landmarks: const [],
+        seekerElevationMeters: sElev,
+        hiderElevationMeters: hElev,
+        elevationGrid: grid,
+      );
+      if (eval == null) return null;
+      await addMeasuringQuestion(
+        seekerPosition: seekerPosition,
+        landmarks: const [],
+        category: category,
+        isCloser: eval.isCloser,
+        seekerElevationMeters: sElev,
+        elevationGrid: grid,
+        customLabel: customLabel,
+        notes: notes,
+        answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+      );
+      return eval;
+    }
+
+    final effectiveBorders = category == MeasuringCategory.border &&
+            borderPolygons.isEmpty
+        ? _activeGame.effectiveRegionPolygons
+        : borderPolygons;
+    final effectiveWater = category == MeasuringCategory.coastlineOrWater &&
+            waterPolylines.isEmpty
+        ? _activeGame.allWaterPolylines
+        : waterPolylines;
+    if (landmarks.isEmpty &&
+        effectiveBorders.isEmpty &&
+        effectiveWater.isEmpty) {
+      return null;
+    }
+    final hiderPos = effectiveHiderGroupLocation;
+    if (hiderPos == null) {
+      await addMeasuringQuestion(
+        seekerPosition: seekerPosition,
+        landmarks: landmarks,
+        borderPolygons: effectiveBorders,
+        waterPolylines: effectiveWater,
+        category: category,
+        isCloser: false,
+        customLabel: customLabel,
+        notes: notes,
+        answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+        isAwaitingHiderGps: true,
+      );
+      return null;
+    }
+    final eval = AutoAnswerEngine.evaluateMeasuring(
+      seekerPosition: seekerPosition,
+      hiderPosition: hiderPos,
+      landmarks: landmarks,
+      borderPolygons: effectiveBorders,
+      waterPolylines: effectiveWater,
+    );
+    if (eval == null) return null;
+    await addMeasuringQuestion(
+      seekerPosition: seekerPosition,
+      landmarks: landmarks,
+      borderPolygons: effectiveBorders,
+      waterPolylines: effectiveWater,
+      category: category,
+      isCloser: eval.isCloser,
+      customLabel: customLabel,
+      notes: notes,
+      answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+    );
+    return eval;
+  }
+
+  Future<
+      ({
+        bool isSame,
+        int seekerNearestIndex,
+        int hiderNearestIndex,
+        double seekerMinMeters,
+        double hiderMinMeters,
+      })?> autoAnswerMatching({
+    required GeoPoint seekerPosition,
+    required List<GeoPoint> landmarks,
+    required MeasuringCategory category,
+    String customLabel = '',
+    String notes = '',
+  }) async {
+    if (isCursedQuestionBlocked) return null;
+    if (landmarks.isEmpty) return null;
+    final hiderPos = effectiveHiderGroupLocation;
+    if (hiderPos == null) {
+      await addMatchingQuestion(
+        seekerPosition: seekerPosition,
+        landmarks: landmarks,
+        category: category,
+        isSame: false,
+        customLabel: customLabel,
+        notes: notes,
+        answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+        isAwaitingHiderGps: true,
+      );
+      return null;
+    }
+    final eval = AutoAnswerEngine.evaluateMatchingLandmark(
+      seekerPosition: seekerPosition,
+      hiderPosition: hiderPos,
+      landmarks: landmarks,
+    );
+    if (eval == null) return null;
+    await addMatchingQuestion(
+      seekerPosition: seekerPosition,
+      landmarks: landmarks,
+      category: category,
+      isSame: eval.isSame,
+      customLabel: customLabel,
+      notes: notes,
+      answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+    );
+    return eval;
+  }
+
+  Future<
+      ({
+        bool isSame,
+        DistrictBoundary seekerDistrict,
+        DistrictBoundary? hiderDistrict,
+      })?> autoAnswerDistrictMatching({
+    required GeoPoint seekerPosition,
+    DistrictBoundary? district,
+    String notes = '',
+  }) async {
+    if (isCursedQuestionBlocked) return null;
+    final seekerDistrict = district ?? findDistrictForPoint(seekerPosition);
+    if (seekerDistrict == null) return null;
+    final hiderPos = effectiveHiderGroupLocation;
+    if (hiderPos == null) {
+      await addDistrictMatchingQuestion(
+        seekerPosition: seekerPosition,
+        district: seekerDistrict,
+        isSame: false,
+        notes: notes,
+        answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+        isAwaitingHiderGps: true,
+      );
+      return null;
+    }
+    final eval = AutoAnswerEngine.evaluateMatchingDistrict(
+      seekerPosition: seekerPosition,
+      hiderPosition: hiderPos,
+      districts: _activeGame.districts,
+      overrideSeekerDistrict: seekerDistrict,
+    );
+    if (eval == null) return null;
+    await addDistrictMatchingQuestion(
+      seekerPosition: seekerPosition,
+      district: eval.seekerDistrict,
+      isSame: eval.isSame,
+      notes: notes,
+      answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+    );
+    return eval;
+  }
+
+  Future<
+      ({
+        bool isSame,
+        int seekerNearestIndex,
+        int hiderNearestIndex,
+        String seekerStationName,
+        String hiderStationName,
+        int seekerLength,
+        int hiderLength,
+        double seekerMinMeters,
+        double hiderMinMeters,
+      })?> autoAnswerStationNameLengthMatching({
+    required GeoPoint seekerPosition,
+    List<TrainStation>? stations,
+    String notes = '',
+  }) async {
+    if (isCursedQuestionBlocked) return null;
+    final list = stations ?? _activeGame.activeStations;
+    if (list.isEmpty) return null;
+    final hiderPos = effectiveHiderGroupLocation;
+    if (hiderPos == null) {
+      await addStationNameLengthMatchingQuestion(
+        seekerPosition: seekerPosition,
+        stations: list,
+        isSame: false,
+        notes: notes,
+        answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+        isAwaitingHiderGps: true,
+      );
+      return null;
+    }
+    final eval = AutoAnswerEngine.evaluateMatchingStationNameLength(
+      seekerPosition: seekerPosition,
+      hiderPosition: hiderPos,
+      stationLocations: list.map((s) => s.location).toList(),
+      stationNames: list.map((s) => s.name).toList(),
+    );
+    if (eval == null) return null;
+    await addStationNameLengthMatchingQuestion(
+      seekerPosition: seekerPosition,
+      stations: list,
+      isSame: eval.isSame,
+      notes: notes,
+      answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+    );
+    return eval;
+  }
+
+  Future<
+      ({
+        bool isInRange,
+        int? matchedIndex,
+        String? matchedName,
+        double seekerToHiderMeters,
+        double? hiderToMatchedMeters,
+      })?> autoAnswerTentacles({
+    required GeoPoint seekerPosition,
+    required TentacleCategory category,
+    List<LandmarkPin>? inRangeCandidates,
+    String notes = '',
+  }) async {
+    if (isCursedQuestionBlocked) return null;
+    final candidates = inRangeCandidates ??
+        tentacleCandidatesInRange(
+          seekerPosition: seekerPosition,
+          category: category,
+        );
+    final hiderPos = effectiveHiderGroupLocation;
+    if (hiderPos == null) {
+      await addTentacleQuestion(
+        seekerPosition: seekerPosition,
+        category: category,
+        inRangeCandidates: candidates,
+        matchedCandidateIndex: null,
+        notes: notes,
+        answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+        isAwaitingHiderGps: true,
+      );
+      return null;
+    }
+    final eval = AutoAnswerEngine.evaluateTentacles(
+      seekerPosition: seekerPosition,
+      hiderPosition: hiderPos,
+      radiusMeters: category.radiusMeters,
+      candidateLocations: candidates.map((p) => p.location).toList(),
+      candidateNames: candidates.map((p) => p.name).toList(),
+    );
+    await addTentacleQuestion(
+      seekerPosition: seekerPosition,
+      category: category,
+      inRangeCandidates: candidates,
+      matchedCandidateIndex: eval.matchedIndex,
+      notes: notes,
+      answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+    );
+    return eval;
+  }
+
+  @override
+  Future<void> _recordOwnGroupLocation(
+    GeoPoint point, {
+    required bool publishIfLive,
+  }) async {
+    final reading = GroupGpsReading(
+      location: point,
+      updatedAt: DateTime.now(),
+      updatedBy: _activeGame.lobby.playerName,
+    );
+    final rawNext = _activeGame.role == PlayerRole.seeker
+        ? _activeGame.lobby.copyWith(seekerGroupGps: reading)
+        : _activeGame.lobby.copyWith(hiderGroupGps: reading);
+    final nextLobby = _withLocalPlayerUpserted(rawNext);
+    final shouldRecomputePreview = _activeGame.role == PlayerRole.hider &&
+        _hiderPreviewPendingQuestionIds.isNotEmpty;
+    await _updateActiveGame(
+      _activeGame.copyWith(lobby: nextLobby),
+      recompute: shouldRecomputePreview,
+    );
+    if (_activeGame.role == PlayerRole.hider) {
+      await _resolveAwaitingGpsQuestionsIfPossible(
+        publishToLobby: publishIfLive,
+      );
+    }
+    if (publishIfLive &&
+        nextLobby.liveSyncEnabled &&
+        nextLobby.roomCode.trim().isNotEmpty &&
+        _shouldPublishLocation(nextLobby.roomCode, _activeGame.role, point)) {
+      await _publishGroupLocationWithBackoff(
+        lobby: nextLobby,
+        team: _activeGame.role,
+        location: point,
+        playerName: nextLobby.playerName,
+      );
+    }
+  }
+
+  @override
+  Future<void> _publishQuestionsToLobby() async {
+    final l = _activeGame.lobby;
+    if (!l.enabled || l.roomCode.trim().isEmpty) {
+      _hasPendingQuestionsPublish = false;
+      return;
+    }
+    if (_isLobbyBackedOff) {
+      _hasPendingQuestionsPublish = true;
+      return;
+    }
+    final batchId = _uuid.v4();
+    final sentAtMs = DateTime.now().millisecondsSinceEpoch;
+    final res = await _lobbySyncService.publishQuestions(
+      roomCode: l.roomCode,
+      questions: _activeGame.questions,
+      cards: _activeGame.cards,
+      clientId: _lobbyClientId,
+      batchId: batchId,
+      relayBaseUrl: l.relayBaseUrl,
+    );
+    if (res.isSuccess) {
+      _hasPendingQuestionsPublish = false;
+      _appliedQuestionsBatchIds.add(batchId);
+      if (sentAtMs > _lastSyncedQuestionsUpdatedAtMs) {
+        _lastSyncedQuestionsUpdatedAtMs = sentAtMs;
+      }
+    } else {
+      _hasPendingQuestionsPublish = true;
+      if (res.isRateLimited) {
+        _applyLobbyRateLimit(res.retryAfterSeconds);
+      } else {
+        _lobbySyncError = res.errorMessage;
+      }
+      notifyListeners();
+    }
+  }
+
+  /// Resolves any pending 5-minute waiting questions immediately (e.g. timer
+  /// elapsed, Hider sends early answer, or Debug Skip Wait enabled).
+  /// Questions still missing Hider GPS are evaluated if GPS is now available;
+  /// otherwise their timer ends and they remain held until Hider GPS arrives.
+  @override
+  Future<void> revealPendingQuestionAnswersNow({
+    bool publishToLobby = true,
+  }) async {
+    if (_isRevealingPendingQuestions) return;
+    final hasAnyPendingField =
+        _activeGame.questions.any((q) => q.answerAvailableAtEpochMs != null);
+    if (!hasAnyPendingField && !_activeGame.questionTimer.isRunning) return;
+
+    _isRevealingPendingQuestions = true;
+    try {
+      final prevQuestions = _activeGame.questions;
+      final hiderPos = effectiveHiderGroupLocation;
+      final revealed = prevQuestions.map((q) {
+        if (!q.isWaitingForAnswer && q.answerAvailableAtEpochMs == null) {
+          return q;
+        }
+        if (q is PhotoQuestion) {
+          // Photo questions are never auto-answered; clearing the wait marks time expired.
+          return q.copyWith(clearAnswerWait: true);
+        }
+        if (hiderPos != null) {
+          // Evaluate against the Hider's GPS at the moment the timer expires.
+          return _evaluateQuestionAgainstHiderPos(
+            q,
+            hiderPos,
+            clearAnswerWait: true,
+          );
+        }
+        if (q.isAwaitingHiderGps) {
+          // Timer elapsed, but Hider GPS is still missing: hold question until GPS arrives.
+          return q.copyWith(clearAnswerWait: true, isAwaitingHiderGps: true);
+        }
+        return q.copyWith(clearAnswerWait: true);
+      }).toList();
+      final nextTimer = _debugDisableQuestionWait || hasAnyPendingField
+          ? const CountdownTimerState(
+              totalSeconds: 300,
+              remainingSeconds: 300,
+              isRunning: false,
+            )
+          : _activeGame.questionTimer;
+      _hiderPreviewPendingQuestionIds.removeWhere(
+        (id) => !revealed.any((q) => q.id == id && q.isWaitingForAnswer),
+      );
+      await _updateActiveGame(
+        _activeGame.copyWith(
+          questions: revealed,
+          questionTimer: nextTimer,
+        ),
+        recompute: true,
+      );
+      _syncTicker();
+      _notifyQuestionChanges(previous: prevQuestions, next: revealed);
+      if (publishToLobby &&
+          _activeGame.lobby.enabled &&
+          _activeGame.lobby.roomCode.trim().isNotEmpty) {
+        _hasPendingQuestionsPublish = true;
+        await _publishQuestionsToLobby();
+      }
+      notifyListeners();
+    } finally {
+      _isRevealingPendingQuestions = false;
+    }
+  }
+
+  String _pendingQuestionPushBody(TrackedQuestion q, {required bool isHider}) {
+    final label = q.popupTitle;
+    if (isHider) {
+      if (q.isHeldForMissingGps) {
+        return '$label — Held, enable GPS to answer';
+      }
+      return label;
+    }
+    if (q is PhotoQuestion) {
+      final notes = q.notes.trim();
+      final suffix = notes.isNotEmpty ? ' · $notes' : '';
+      return '$label (${q.timeLimitMinutes} min) — Waiting for photo in chat$suffix';
+    }
+    if (q.isHeldForMissingGps) {
+      return '$label — Held, waiting for Hider GPS';
+    }
+    final notes = q.notes.trim();
+    if (notes.isNotEmpty) {
+      return '$label · $notes';
+    }
+    if (q.isWaitingForAnswer) {
+      return '$label — Waiting for Hider answer';
+    }
+    return label;
+  }
+
+  void _showPendingQuestionNotification(
+    TrackedQuestion q, {
+    required bool isHider,
+    bool onlyAlertOnce = false,
+  }) {
+    final id = GameController.pendingQuestionNotificationId(q.id);
+    _activePendingNotificationIds[q.id] = id;
+    if (q.isHeldForMissingGps) {
+      _notifiedHeldGpsQuestionIds.add(q.id);
+    }
+    final isPhoto = q is PhotoQuestion;
+    unawaited(
+      _notificationService.showPush(
+        id: id,
+        title: isPhoto
+            ? (isHider ? 'New Photo Question' : 'Pending Photo Question')
+            : (isHider ? 'New Question' : 'Pending Question'),
+        body: _pendingQuestionPushBody(q, isHider: isHider),
+        ongoing: true,
+        autoCancel: false,
+        onlyAlertOnce: onlyAlertOnce,
+        includeAnswerAction: isHider,
+        countdownToEpochMs:
+            q.isHeldForMissingGps ? null : q.answerAvailableAtEpochMs,
+        payload: 'pending:${q.id}',
+      ),
+    );
+  }
+
+  @override
+  void _cancelPendingQuestionNotification(String questionId) {
+    final id = _activePendingNotificationIds.remove(questionId);
+    _notifiedHeldGpsQuestionIds.remove(questionId);
+    if (id != null) {
+      unawaited(_notificationService.cancel(id));
+    }
+  }
+
+  void _forceCancelPendingQuestionNotification(String questionId) {
+    final id = _activePendingNotificationIds.remove(questionId);
+    _notifiedHeldGpsQuestionIds.remove(questionId);
+    unawaited(
+      _notificationService.cancel(
+        id ?? GameController.pendingQuestionNotificationId(questionId),
+      ),
+    );
+  }
+
+  @override
+  void _reconcilePendingQuestionNotifications({
+    bool restoreMissingForHider = false,
+  }) {
+    final waitingIds = <String>{
+      for (final q in _activeGame.questions)
+        if (q.isWaitingForAnswer) q.id,
+    };
+    final staleIds = _activePendingNotificationIds.keys
+        .where((id) => !waitingIds.contains(id))
+        .toList();
+    for (final id in staleIds) {
+      _cancelPendingQuestionNotification(id);
+    }
+    if (restoreMissingForHider &&
+        _activeGame.role == PlayerRole.hider &&
+        _activeGame.phase == GamePhase.playing) {
+      for (final q in _activeGame.questions) {
+        if (q.isWaitingForAnswer &&
+            !_activePendingNotificationIds.containsKey(q.id)) {
+          _notifiedHiderQuestionIds.add(q.id);
+          _showPendingQuestionNotification(
+            q,
+            isHider: true,
+            onlyAlertOnce: true,
+          );
+        }
+      }
+    }
+  }
+
+  @override
+  void _notifyQuestionChanges({
+    required List<TrackedQuestion> previous,
+    required List<TrackedQuestion> next,
+    bool fromLobbySync = false,
+  }) {
+    final prevById = {for (final q in previous) q.id: q};
+    if (_activeGame.role == PlayerRole.hider) {
+      for (final q in next) {
+        final prev = prevById[q.id];
+        if (prev == null && _notifiedHiderQuestionIds.add(q.id)) {
+          if (q.isWaitingForAnswer) {
+            _showPendingQuestionNotification(q, isHider: true);
+          } else {
+            final isPhoto = q is PhotoQuestion;
+            unawaited(
+              _notificationService.showPush(
+                id: GameController.pendingQuestionNotificationId(q.id),
+                title: isPhoto ? 'New Photo Question' : 'New Question',
+                body: _pendingQuestionPushBody(q, isHider: true),
+                ongoing: false,
+                payload: 'answered:${q.id}',
+              ),
+            );
+          }
+        } else if (q.isHeldForMissingGps &&
+            _notifiedHeldGpsQuestionIds.add(q.id)) {
+          _showPendingQuestionNotification(
+            q,
+            isHider: true,
+            onlyAlertOnce: false,
+          );
+        }
+
+        final newlyAnswered =
+            q.isAnswerRevealed && prev != null && prev.isWaitingForAnswer;
+        if (newlyAnswered) {
+          _cancelPendingQuestionNotification(q.id);
+          if (_notifiedHiderAnswerIds.add(q.id)) {
+            _pendingHiderAnswerAlerts.add(q);
+            final photo = q is PhotoQuestion ? q : null;
+            unawaited(
+              _notificationService.showPush(
+                id: GameController.answeredQuestionNotificationId(q.id),
+                title: photo != null
+                    ? (photo.isAnswered
+                        ? 'Photo Answered'
+                        : 'Photo Time Ran Out')
+                    : 'Question Answered',
+                body: photo != null
+                    ? (photo.isAnswered
+                        ? '${photo.popupTitle}: ${photo.answerLabel}'
+                        : 'Time ran out for ${photo.popupTitle} (${photo.timeLimitMinutes} min).')
+                    : '${q.popupTitle}: ${q.answerLabel}',
+                ongoing: false,
+                payload: 'answered:${q.id}',
+              ),
+            );
+          }
+        }
+      }
+    } else if (_activeGame.role == PlayerRole.seeker) {
+      for (final q in next) {
+        final prev = prevById[q.id];
+        if (fromLobbySync &&
+            prev == null &&
+            q.isWaitingForAnswer &&
+            _notifiedSeekerPendingQuestionIds.add(q.id)) {
+          _showPendingQuestionNotification(q, isHider: false);
+        }
+        final newlyAnswered =
+            q.isAnswerRevealed && (prev == null || prev.isWaitingForAnswer);
+        if (newlyAnswered) {
+          _cancelPendingQuestionNotification(q.id);
+          if (_notifiedSeekerAnswerIds.add(q.id)) {
+            _pendingSeekerAnswerAlerts.add(q);
+            final photo = q is PhotoQuestion ? q : null;
+            unawaited(
+              _notificationService.showPush(
+                id: GameController.answeredQuestionNotificationId(q.id),
+                title: photo != null
+                    ? (photo.isAnswered
+                        ? 'Photo Answered'
+                        : 'Photo Time Ran Out')
+                    : 'Answer Arrived',
+                body: photo != null
+                    ? (photo.isAnswered
+                        ? '${photo.popupTitle}: ${photo.answerLabel}'
+                        : 'Time ran out for ${photo.popupTitle} (${photo.timeLimitMinutes} min).')
+                    : '${q.popupTitle}: ${q.answerLabel}',
+                ongoing: false,
+                autoCancel: false,
+                payload: 'answered:${q.id}',
+              ),
+            );
+          }
+        }
+      }
+    }
+    _reconcilePendingQuestionNotifications();
+  }
+
+  CountdownTimerState _nextTimerForQuestions(List<TrackedQuestion> questions) {
+    final stillCountingDown =
+        questions.any((q) => q.answerWaitRemainingSeconds > 0);
+    return (stillCountingDown && !_debugDisableQuestionWait)
+        ? _activeGame.questionTimer
+        : const CountdownTimerState(
+            totalSeconds: 300,
+            remainingSeconds: 300,
+            isRunning: false,
+          );
+  }
+
+  /// Lets the Hider choose or confirm the answer to a pending [questionId]
+  /// early, ending its waiting timer, recomputing map area, and syncing to Seekers.
+  /// If the question is still awaiting Hider GPS and no explicit [outcome] was
+  /// provided, attempts to fetch Hider GPS first; returns `false` if still unavailable.
+  @override
+  Future<bool> answerQuestionEarly(
+    String questionId, {
+    bool? outcome,
+  }) async {
+    if (_activeGame.role != PlayerRole.hider) return false;
+    final target = _activeGame.questions
+        .where((q) => q.id == questionId)
+        .firstOrNull;
+    if (target == null) return false;
+
+    if (target is PhotoQuestion) {
+      final updated = _activeGame.questions.map((q) {
+        if (q.id != questionId) return q;
+        return q.copyWith(
+          positiveOutcome: outcome ?? true,
+          isAwaitingHiderGps: false,
+          clearAnswerWait: true,
+        );
+      }).toList();
+      _hiderPreviewPendingQuestionIds.remove(questionId);
+      _notifiedHiderAnswerIds.add(questionId);
+      _forceCancelPendingQuestionNotification(questionId);
+      await _updateActiveGame(
+        _activeGame.copyWith(
+          questions: updated,
+          questionTimer: _nextTimerForQuestions(updated),
+        ),
+        recompute: true,
+      );
+      _syncTicker();
+      _reconcilePendingQuestionNotifications();
+      if (_activeGame.lobby.enabled &&
+          _activeGame.lobby.roomCode.trim().isNotEmpty) {
+        _hasPendingQuestionsPublish = true;
+        await _publishQuestionsToLobby();
+      }
+      notifyListeners();
+      return true;
+    }
+
+    GeoPoint? hiderPos = effectiveHiderGroupLocation;
+    if (target.isAwaitingHiderGps && outcome == null && hiderPos == null) {
+      hiderPos = await fetchCurrentLocation();
+      if (hiderPos == null) return false;
+    }
+
+    final updated = _activeGame.questions.map((q) {
+      if (q.id != questionId) return q;
+      if (outcome == null && hiderPos != null) {
+        // Always evaluate from the Hider's current GPS at the moment they answer.
+        return _evaluateQuestionAgainstHiderPos(
+          q,
+          hiderPos,
+          clearAnswerWait: true,
+        );
+      }
+      return q.copyWith(
+        positiveOutcome: outcome ?? q.currentOutcome,
+        isAwaitingHiderGps: false,
+        clearAnswerWait: true,
+      );
+    }).toList();
+    _hiderPreviewPendingQuestionIds.remove(questionId);
+    _notifiedHiderAnswerIds.add(questionId);
+    _forceCancelPendingQuestionNotification(questionId);
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        questions: updated,
+        questionTimer: _nextTimerForQuestions(updated),
+      ),
+      recompute: true,
+    );
+    _syncTicker();
+    _reconcilePendingQuestionNotifications();
+    if (_activeGame.lobby.enabled &&
+        _activeGame.lobby.roomCode.trim().isNotEmpty) {
+      _hasPendingQuestionsPublish = true;
+      await _publishQuestionsToLobby();
+    }
+    notifyListeners();
+    return true;
+  }
+
+  @override
+  Future<void> _appendQuestion(TrackedQuestion question) async {
+    if (isCursedQuestionBlocked) return;
+    final prevQuestions = _activeGame.questions;
+    final nextUndo = _pushHistorySnapshot(
+      _activeGame.undoQuestionHistory,
+      prevQuestions,
+    );
+    final nextQuestions = [...prevQuestions, question];
+    final waitSeconds = question is PhotoQuestion
+        ? question.timeLimitMinutes * 60
+        : 300;
+    final nextTimer = _debugDisableQuestionWait
+        ? _activeGame.questionTimer
+        : CountdownTimerState(
+            totalSeconds: waitSeconds,
+            remainingSeconds: waitSeconds,
+            isRunning: true,
+            lastStartedAtEpochMs: DateTime.now().millisecondsSinceEpoch,
+          );
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        questions: nextQuestions,
+        undoQuestionHistory: nextUndo,
+        redoQuestionHistory: const [],
+        questionTimer: nextTimer,
+      ),
+      recompute: true,
+    );
+    _activeTool = MapPlacementTool.none;
+    _syncTicker();
+    if (_activeGame.role == PlayerRole.hider) {
+      _notifyQuestionChanges(previous: prevQuestions, next: nextQuestions);
+    }
+    if (_activeGame.lobby.enabled &&
+        _activeGame.lobby.roomCode.trim().isNotEmpty) {
+      _hasPendingQuestionsPublish = true;
+      await _publishQuestionsToLobby();
+    }
+    notifyListeners();
+  }
+
+  static const int _maxQuestionHistoryEntries = 50;
+
+  List<List<TrackedQuestion>> _pushHistorySnapshot(
+    List<List<TrackedQuestion>> history,
+    List<TrackedQuestion> snapshot,
+  ) {
+    final next = [...history, List<TrackedQuestion>.unmodifiable(snapshot)];
+    if (next.length > _maxQuestionHistoryEntries) {
+      return next.sublist(next.length - _maxQuestionHistoryEntries);
+    }
+    return next;
+  }
+
+  Future<void> _applyQuestionListChange(
+    List<TrackedQuestion> updated, {
+    List<List<TrackedQuestion>>? undoHistory,
+    List<List<TrackedQuestion>>? redoHistory,
+  }) async {
+    _hiderPreviewPendingQuestionIds.removeWhere(
+      (id) => !updated.any((q) => q.id == id && q.isWaitingForAnswer),
+    );
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        questions: updated,
+        undoQuestionHistory: undoHistory,
+        redoQuestionHistory: redoHistory,
+        questionTimer: _nextTimerForQuestions(updated),
+      ),
+      recompute: true,
+    );
+    _syncTicker();
+    _reconcilePendingQuestionNotifications();
+    _hasPendingQuestionsPublish = true;
+    notifyListeners();
+    await _publishQuestionsToLobby();
+  }
+
+  Future<void> toggleQuestionActive(String id) async {
+    final target =
+        _activeGame.questions.where((q) => q.id == id).firstOrNull;
+    if (target == null) return;
+
+    if (target.isWaitingForAnswer) {
+      // Only Hiders can locally toggle pending questions to preview how
+      // answering from their current GPS affects the map.
+      if (_activeGame.role != PlayerRole.hider) return;
+      if (_hiderPreviewPendingQuestionIds.contains(id)) {
+        _hiderPreviewPendingQuestionIds.remove(id);
+      } else {
+        _hiderPreviewPendingQuestionIds.add(id);
+      }
+      _recomputeRegion();
+      notifyListeners();
+      return;
+    }
+
+    final updated = _activeGame.questions
+        .map((q) => q.id == id ? q.copyWith(isActive: !q.isActive) : q)
+        .toList();
+    await _updateActiveGame(
+      _activeGame.copyWith(questions: updated),
+      recompute: true,
+    );
+    // Only Seekers sync question active toggles to the lobby; Hiders toggle locally.
+    if (_activeGame.role != PlayerRole.hider) {
+      _hasPendingQuestionsPublish = true;
+      await _publishQuestionsToLobby();
+    }
+    notifyListeners();
+  }
+
+  Future<void> removeQuestion(String id) async {
+    if (_activeGame.role == PlayerRole.hider) return;
+    if (!_activeGame.questions.any((q) => q.id == id)) return;
+    final nextUndo = _pushHistorySnapshot(
+      _activeGame.undoQuestionHistory,
+      _activeGame.questions,
+    );
+    _hiderPreviewPendingQuestionIds.remove(id);
+    final updated = _activeGame.questions.where((q) => q.id != id).toList();
+    await _applyQuestionListChange(
+      updated,
+      undoHistory: nextUndo,
+      redoHistory: const [],
+    );
+  }
+
+  Future<void> undoLastQuestion() async {
+    if (_activeGame.role == PlayerRole.hider) return;
+    final undo = _activeGame.undoQuestionHistory;
+    if (undo.isNotEmpty) {
+      final restored = undo.last;
+      final nextUndo = undo.sublist(0, undo.length - 1);
+      final nextRedo = _pushHistorySnapshot(
+        _activeGame.redoQuestionHistory,
+        _activeGame.questions,
+      );
+      await _applyQuestionListChange(
+        restored,
+        undoHistory: nextUndo,
+        redoHistory: nextRedo,
+      );
+      return;
+    }
+    if (_activeGame.questions.isEmpty) return;
+    final nextRedo = _pushHistorySnapshot(
+      _activeGame.redoQuestionHistory,
+      _activeGame.questions,
+    );
+    final updated = _activeGame.questions
+        .sublist(0, _activeGame.questions.length - 1);
+    await _applyQuestionListChange(
+      updated,
+      undoHistory: const [],
+      redoHistory: nextRedo,
+    );
+  }
+
+  Future<void> redoLastQuestion() async {
+    if (_activeGame.role == PlayerRole.hider) return;
+    final redo = _activeGame.redoQuestionHistory;
+    if (redo.isEmpty) return;
+    final restored = redo.last;
+    final nextRedo = redo.sublist(0, redo.length - 1);
+    final nextUndo = _pushHistorySnapshot(
+      _activeGame.undoQuestionHistory,
+      _activeGame.questions,
+    );
+    await _applyQuestionListChange(
+      restored,
+      undoHistory: nextUndo,
+      redoHistory: nextRedo,
+    );
+  }
+
+  Future<void> clearAllQuestions() async {
+    if (_activeGame.role == PlayerRole.hider) return;
+    if (_activeGame.questions.isEmpty) return;
+    final nextUndo = _pushHistorySnapshot(
+      _activeGame.undoQuestionHistory,
+      _activeGame.questions,
+    );
+    _hiderPreviewPendingQuestionIds.clear();
+    await _applyQuestionListChange(
+      const [],
+      undoHistory: nextUndo,
+      redoHistory: const [],
+    );
+  }
+
+}
