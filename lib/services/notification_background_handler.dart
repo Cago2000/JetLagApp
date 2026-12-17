@@ -14,13 +14,20 @@ Future<void> jetLagNotificationTapBackground(
   WidgetsFlutterBinding.ensureInitialized();
   final payload = response.payload;
   final actionId = response.actionId;
-  final isSupportedAction =
-      actionId == LocalNotificationService.answerQuestionActionId ||
-          actionId == LocalNotificationService.waitQuestionActionId;
-  if (!isSupportedAction ||
-      actionId == null ||
-      payload == null ||
-      !payload.startsWith('pending:')) {
+  final isPendingAction = payload != null &&
+      payload.startsWith('pending:') &&
+      (actionId == LocalNotificationService.answerQuestionActionId ||
+          actionId == LocalNotificationService.waitQuestionActionId ||
+          actionId == LocalNotificationService.vetoQuestionActionId ||
+          actionId == LocalNotificationService.confirmVetoQuestionActionId ||
+          actionId == LocalNotificationService.randomizeQuestionActionId ||
+          actionId ==
+              LocalNotificationService.confirmRandomizeQuestionActionId ||
+          actionId == LocalNotificationService.cancelPowerupActionId);
+  final isVetoDismissAction = payload != null &&
+      payload.startsWith('vetoed:') &&
+      actionId == LocalNotificationService.dismissVetoActionId;
+  if ((!isPendingAction && !isVetoDismissAction) || actionId == null) {
     return;
   }
 
@@ -44,9 +51,22 @@ Future<void> jetLagNotificationTapBackground(
   final controller = GameController(notificationService: notifService);
   try {
     await controller.initialize(restorePendingNotifications: false);
-    final qId = payload.substring('pending:'.length);
-    final ok = await controller.answerQuestionEarly(qId);
-    if (ok) {
+    final ok = await controller.handleNotificationAction(
+      payload: payload,
+      actionId: actionId,
+    );
+    final isOneTapResolve =
+        actionId == LocalNotificationService.answerQuestionActionId ||
+            actionId == LocalNotificationService.confirmVetoQuestionActionId ||
+            actionId ==
+                LocalNotificationService.confirmRandomizeQuestionActionId;
+    if (ok && isVetoDismissAction) {
+      final qId = payload.substring('vetoed:'.length);
+      await notifService.cancel(
+        GameController.answeredQuestionNotificationId(qId),
+      );
+    } else if (ok && isOneTapResolve) {
+      final qId = payload.substring('pending:'.length);
       await notifService.cancel(
         GameController.pendingQuestionNotificationId(qId),
       );

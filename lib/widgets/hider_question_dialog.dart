@@ -38,6 +38,11 @@ Future<void> showHiderQuestionPopup(
             WidgetsBinding.instance.addPostFrameCallback((_) => closeOnce());
           }
           final current = match ?? question;
+          final showVeto = current.canBeVetoedOrRandomized &&
+              controller.vetoTokens > 0;
+          final showRandomize = current.canBeVetoedOrRandomized &&
+              controller.randomizeTokens > 0 &&
+              controller.canRandomizeQuestion(current);
         final secs = current.answerWaitRemainingSeconds;
         final mins = (secs ~/ 60).toString().padLeft(2, '0');
         final rem = (secs % 60).toString().padLeft(2, '0');
@@ -71,20 +76,32 @@ Future<void> showHiderQuestionPopup(
             : Colors.lightBlue.shade100;
         final bannerFg =
             (isJetLag || isDark) ? Colors.white : Colors.lightBlue.shade900;
+        final answerBtnBg = (isJetLag || isDark)
+            ? jetLagLightBlueTagColor
+            : Colors.lightBlue.shade600;
+        final waitBtnBorder = (isJetLag || isDark)
+            ? const Color(0xFF6B84A0)
+            : jetLagNavyColor;
 
         return AlertDialog(
           title: Row(
             children: [
               Icon(
-                isPhoto ? Icons.photo_camera : Icons.quiz,
-                color: (isJetLag || isDark)
-                    ? Colors.white
-                    : dialogTheme.colorScheme.primary,
+                current.isRandomizedReplacement
+                    ? Icons.shuffle
+                    : (isPhoto ? Icons.photo_camera : Icons.quiz),
+                color: current.isRandomizedReplacement
+                    ? jetLagPowerupRandomizeOrange
+                    : (isJetLag || isDark)
+                        ? Colors.white
+                        : dialogTheme.colorScheme.primary,
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  isPhoto ? 'Incoming Photo Question' : 'Incoming Question',
+                  current.isRandomizedReplacement
+                      ? 'Randomized Question'
+                      : (isPhoto ? 'Incoming Photo Question' : 'Incoming Question'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -168,70 +185,284 @@ Future<void> showHiderQuestionPopup(
             ],
           ),
           ),
-          actions: isPhoto
-              ? [
-                  TextButton(
-                    onPressed: closeOnce,
-                    child: const Text('Wait', maxLines: 1, softWrap: false),
-                  ),
-                  FilledButton.icon(
-                    onPressed: () async {
-                      final ok = await controller.answerQuestionEarly(
-                        current.id,
-                      );
-                      if (ok && ctx.mounted) {
-                        closeOnce();
-                      }
-                    },
-                    icon: const Icon(Icons.check_circle_outline, size: 16),
-                    label: const Text(
-                      'Mark Answered',
-                      maxLines: 1,
-                      softWrap: false,
-                    ),
-                  ),
-                ]
-              : [
-                  TextButton(
-                    onPressed: closeOnce,
-                    child: Text(
-                      current.isHeldForMissingGps ? 'Later' : 'Wait',
-                      maxLines: 1,
-                      softWrap: false,
-                    ),
-                  ),
-                  FilledButton.icon(
-                    onPressed: () async {
-                      final ok = await controller.answerQuestionEarly(current.id);
-                      if (!ctx.mounted) return;
-                      if (ok) {
-                        closeOnce();
-                      } else {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text(
-                              'Hider GPS is still unavailable — enable GPS to send the answer.',
-                            ),
+          actions: [
+            SizedBox(
+              width: double.maxFinite,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      if (isPhoto)
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: answerBtnBg,
+                            foregroundColor: Colors.white,
                           ),
-                        );
-                      }
-                    },
-                    icon: Icon(
-                      isMissingGps ? Icons.my_location : Icons.send,
-                      size: 16,
-                    ),
-                    label: Text(
-                      isMissingGps ? 'Enable GPS & Send' : 'Send Answer',
-                      maxLines: 1,
-                      softWrap: false,
-                    ),
+                          onPressed: () async {
+                            final ok = await controller.answerQuestionEarly(
+                              current.id,
+                            );
+                            if (ok && ctx.mounted) {
+                              closeOnce();
+                            }
+                          },
+                          icon: const Icon(Icons.check_circle_outline, size: 16),
+                          label: const Text(
+                            'Mark Answered',
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
+                        )
+                      else
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: answerBtnBg,
+                            foregroundColor: Colors.white,
+                          ),
+                          onPressed: () async {
+                            final ok =
+                                await controller.answerQuestionEarly(current.id);
+                            if (!ctx.mounted) return;
+                            if (ok) {
+                              closeOnce();
+                            } else {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Hider GPS is still unavailable — enable GPS to send the answer.',
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                          icon: Icon(
+                            isMissingGps ? Icons.my_location : Icons.send,
+                            size: 16,
+                          ),
+                          label: const Text(
+                            'Answer',
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
+                        ),
+                      OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: jetLagNavyColor,
+                          foregroundColor: Colors.white,
+                          side: BorderSide(color: waitBtnBorder, width: 1.5),
+                        ),
+                        onPressed: closeOnce,
+                        child: Text(
+                          isPhoto
+                              ? 'Wait'
+                              : (current.isHeldForMissingGps ? 'Later' : 'Wait'),
+                          maxLines: 1,
+                          softWrap: false,
+                        ),
+                      ),
+                    ],
                   ),
+                  if (showVeto || showRandomize) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        if (showVeto)
+                          buildPowerupFilledButton(
+                            buttonKey: Key('popup_veto_${current.id}'),
+                            label: 'Veto',
+                            icon: Icons.block,
+                            backgroundColor: jetLagPowerupVetoRed,
+                            onPressed: () async {
+                              final confirmed = await showConfirmPowerupDialog(
+                                ctx,
+                                isVeto: true,
+                                question: current,
+                                tokenCount: controller.vetoTokens,
+                              );
+                              if (!confirmed || !ctx.mounted) return;
+                              final ok =
+                                  await controller.vetoQuestion(current.id);
+                              if (ok && ctx.mounted) {
+                                closeOnce();
+                              }
+                            },
+                          ),
+                        if (showRandomize)
+                          buildPowerupFilledButton(
+                            buttonKey: Key('popup_randomize_${current.id}'),
+                            label: 'Randomize',
+                            icon: Icons.shuffle,
+                            backgroundColor: jetLagPowerupRandomizeOrange,
+                            onPressed: () async {
+                              final confirmed = await showConfirmPowerupDialog(
+                                ctx,
+                                isVeto: false,
+                                question: current,
+                                tokenCount: controller.randomizeTokens,
+                              );
+                              if (!confirmed || !ctx.mounted) return;
+                              final replacement = await controller
+                                  .randomizeQuestion(current.id);
+                              if (replacement != null && ctx.mounted) {
+                                closeOnce();
+                              }
+                            },
+                          ),
+                      ],
+                    ),
+                  ],
                 ],
+              ),
+            ),
+          ],
         );
         },
       );
     },
   );
+}
+
+const Color jetLagPowerupVetoRed = Color(0xFFD93236);
+const Color jetLagPowerupRandomizeOrange = Color(0xFFF57A3C);
+
+/// Full solid-colored action button shared by Veto and Randomize actions.
+Widget buildPowerupFilledButton({
+  Key? buttonKey,
+  required String label,
+  required IconData icon,
+  required Color backgroundColor,
+  required VoidCallback onPressed,
+  bool compact = false,
+}) {
+  return FilledButton.icon(
+    key: buttonKey,
+    style: FilledButton.styleFrom(
+      backgroundColor: backgroundColor,
+      foregroundColor: Colors.white,
+      padding: compact
+          ? const EdgeInsets.symmetric(horizontal: 12, vertical: 6)
+          : null,
+      minimumSize: compact ? const Size(0, 34) : null,
+      tapTargetSize: compact ? MaterialTapTargetSize.shrinkWrap : null,
+    ),
+    onPressed: onPressed,
+    icon: Icon(icon, size: compact ? 15 : 16),
+    label: FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Text(
+        label,
+        maxLines: 1,
+        softWrap: false,
+      ),
+    ),
+  );
+}
+
+/// Option 4 confirmation dialog showing how many Vetoes/Randomizes remain.
+Future<bool> showConfirmPowerupDialog(
+  BuildContext context, {
+  required bool isVeto,
+  required TrackedQuestion question,
+  required int tokenCount,
+}) async {
+  final accent =
+      isVeto ? jetLagPowerupVetoRed : jetLagPowerupRandomizeOrange;
+  final countLabel = isVeto
+      ? (tokenCount == 1 ? 'Veto' : 'Vetoes')
+      : (tokenCount == 1 ? 'Randomize' : 'Randomizes');
+  final confirmed = await showAppDialog<bool>(
+    context: context,
+    builder: (ctx) {
+      final isDark = Theme.of(ctx).brightness == Brightness.dark;
+      return AlertDialog(
+        title: Row(
+          children: [
+            Icon(
+              isVeto ? Icons.block : Icons.shuffle,
+              color: accent,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                isVeto ? 'Veto Question?' : 'Randomize Question?',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              question.popupTitle,
+              style: Theme.of(ctx).textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: isDark ? Colors.white : null,
+                  ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              isVeto
+                  ? 'Cancels this question without answering. Asking it again costs 2x.'
+                  : 'Replaces this question with another in the same category.',
+              style: Theme.of(ctx).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: isDark ? 0.22 : 0.12),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: accent.withValues(alpha: 0.6)),
+              ),
+              child: Text(
+                'You have $tokenCount $countLabel left',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: isDark ? Colors.white : accent,
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton.icon(
+            key: Key(
+              isVeto ? 'confirm_veto_dialog_btn' : 'confirm_randomize_dialog_btn',
+            ),
+            style: FilledButton.styleFrom(
+              backgroundColor: accent,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            icon: Icon(isVeto ? Icons.block : Icons.shuffle, size: 16),
+            label: const Text('Confirm'),
+          ),
+        ],
+      );
+    },
+  );
+  return confirmed ?? false;
 }
 
 /// Shows an in-app popup when a question has been answered (for Seekers when
@@ -360,19 +591,13 @@ Future<void> showAnsweredQuestionPopup(
               ),
             ),
           ),
-          const SizedBox(height: 10),
-          Text(
-            photo != null
-                ? (photo.isAnswered
-                    ? (isHider
-                        ? 'Marked as answered and synced to Seekers.'
-                        : 'The Hider marked this photo question as answered in chat.')
-                    : 'Time ran out before this photo question was marked answered.')
-                : (isHider
-                    ? 'This answer has been sent to the Seekers.'
-                    : 'The map has been updated with this answer.'),
-            style: Theme.of(ctx).textTheme.bodySmall,
-          ),
+          if (photo != null && !photo.isAnswered) ...[
+            const SizedBox(height: 10),
+            Text(
+              'Time ran out before this photo question was marked answered.',
+              style: Theme.of(ctx).textTheme.bodySmall,
+            ),
+          ],
         ],
       ),
       ),
@@ -383,6 +608,222 @@ Future<void> showAnsweredQuestionPopup(
         ),
       ],
     ),
+  );
+}
+
+/// Shows an in-app popup to Seekers when the Hider vetoes a pending question.
+/// Auto-closes if dismissed externally via the push notification `OK` action.
+Future<void> showQuestionVetoedPopup(
+  BuildContext context,
+  GameController controller,
+  TrackedQuestion question,
+) {
+  final costLabel = controller.formatQuestionCost(
+    question.type,
+    controller.questionCostMultiplierById(question.id),
+  );
+  var closed = false;
+  return showAppDialog<void>(
+    context: context,
+    builder: (ctx) {
+      void closeOnce() {
+        if (closed) return;
+        closed = true;
+        if (ctx.mounted && Navigator.of(ctx).canPop()) {
+          Navigator.of(ctx).pop();
+        }
+      }
+
+      return ListenableBuilder(
+        listenable: controller,
+        builder: (ctx, _) {
+          if (controller.isVetoPopupDismissed(question.id) && !closed) {
+            WidgetsBinding.instance.addPostFrameCallback((_) => closeOnce());
+          }
+          final isDark = Theme.of(ctx).brightness == Brightness.dark;
+          final accent =
+              isDark ? Colors.redAccent.shade100 : Colors.red.shade700;
+          return AlertDialog(
+            title: Row(
+              children: [
+                Icon(Icons.block, color: accent),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Question Vetoed',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    question.popupTitle,
+                    style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: isDark ? Colors.white : null,
+                        ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    costLabel,
+                    style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
+                          color: isDark ? Colors.white : null,
+                        ),
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.red.withValues(alpha: isDark ? 0.24 : 0.10),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: accent.withValues(alpha: 0.55),
+                      ),
+                    ),
+                    child: Text(
+                      'Vetoed by Hiders  •  Next ask costs 2x',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: isDark ? Colors.white : accent,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              FilledButton(
+                onPressed: closeOnce,
+                child: const Text('OK'),
+              ),
+            ],
+          );
+        },
+      );
+    },
+  );
+}
+
+/// Shows an in-app popup to Seekers when the Hider randomizes a question.
+Future<void> showQuestionRandomizedPopup(
+  BuildContext context,
+  GameController controller,
+  RandomizedQuestionAlert alert,
+) {
+  final original = alert.original;
+  final replacement = alert.replacement;
+  final costLabel = controller.formatQuestionCost(
+    replacement.type,
+    controller.questionCostMultiplierById(replacement.id),
+  );
+  final waitSecs = replacement.answerWaitRemainingSeconds;
+  final mins = (waitSecs ~/ 60).toString().padLeft(2, '0');
+  final rem = (waitSecs % 60).toString().padLeft(2, '0');
+  return showAppDialog<void>(
+    context: context,
+    builder: (ctx) {
+      final theme = Theme.of(ctx);
+      final isDark = theme.brightness == Brightness.dark;
+      final bannerBg = isJetLagHudTheme(theme) || isDark
+          ? jetLagLightBlueTagColor
+          : Colors.lightBlue.shade100;
+      final bannerFg =
+          isJetLagHudTheme(theme) || isDark ? Colors.white : Colors.lightBlue.shade900;
+      final statusLine = replacement.isAnswerRevealed
+          ? 'Answer: ${replacement.answerLabel}'
+          : replacement is PhotoQuestion
+              ? 'Photo question  •  Send via chat ($mins:$rem)'
+              : 'Waiting ($mins:$rem)';
+      return AlertDialog(
+        title: Row(
+          children: [
+            Icon(
+              Icons.shuffle,
+              color: isDark ? Colors.orange.shade300 : Colors.deepOrange,
+            ),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text(
+                'Question Randomized',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+              ),
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (original != null) ...[
+                Text(
+                  'Replaced: ${original.popupTitle}',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 6),
+              ],
+              Text(
+                replacement.popupTitle,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: isDark ? Colors.white : null,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                costLabel,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: isDark ? Colors.white : null,
+                ),
+              ),
+              if (replacement is PhotoQuestion) ...[
+                const SizedBox(height: 6),
+                Text(
+                  replacement.category.specification,
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: bannerBg,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  statusLine,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: bannerFg,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('OK'),
+          ),
+        ],
+      );
+    },
   );
 }
 

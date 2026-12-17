@@ -179,6 +179,47 @@ class _LobbyPanelState extends State<LobbyPanel> {
     _showSnack('GPS enabled for ${team.label} team.');
   }
 
+  Future<void> _confirmEndGame(BuildContext context) async {
+    final rounds = widget.controller.roundHistory.length;
+    final detail = rounds == 0
+        ? 'No completed rounds have been recorded yet. Ending the game will close the lobby and delete the room from Firebase.'
+        : 'All players will see the Top ${rounds >= 3 ? 3 : rounds} podium and the room will be deleted from Firebase.';
+    final nav = Navigator.of(context);
+    final confirmed = await showAppDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: Icon(
+          Icons.warning_amber_rounded,
+          color: Theme.of(ctx).brightness == Brightness.dark
+              ? Colors.red.shade300
+              : Colors.red.shade700,
+          size: 32,
+        ),
+        title: const Text('End Game?'),
+        content: Text(detail),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('End Game'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    if (!widget.embedInCard && nav.canPop()) {
+      nav.pop();
+    }
+    await widget.controller.endGameAndDeleteFromRelay();
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
@@ -465,6 +506,70 @@ class _LobbyPanelState extends State<LobbyPanel> {
                   ],
                 ),
               ),
+              if (isHostMode || !lobby.enabled) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context)
+                        .colorScheme
+                        .surfaceContainerHighest
+                        .withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: Theme.of(context).colorScheme.outlineVariant,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.flag_outlined,
+                        color: isDark
+                            ? Colors.red.shade300
+                            : Colors.red.shade700,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Game Session',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 13,
+                                color: Theme.of(context).colorScheme.onSurface,
+                              ),
+                            ),
+                            Text(
+                              'Finish game & show Top 3 podium.',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.red.shade700,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                        ),
+                        onPressed: () => _confirmEndGame(context),
+                        child: const Text('End Game'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
           ],
         );
 

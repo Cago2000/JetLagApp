@@ -84,9 +84,9 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
   }
 
   void _chooseJoin() {
-    _joinCodeController.text = widget.controller.isSetupLocked
-        ? ''
-        : widget.controller.lobby.roomCode;
+    final lobby = widget.controller.lobby;
+    _joinCodeController.text =
+        !lobby.isHost || !widget.controller.isSetupLocked ? lobby.roomCode : '';
     setState(() => _step = StartFlowStep.lobbyJoin);
   }
 
@@ -149,9 +149,11 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
   }
 
   Future<void> _joinAndEnterLobby() async {
-    final hadRunningGame = widget.controller.isSetupLocked ||
-        widget.controller.phase != GamePhase.setup;
-    if (hadRunningGame && _joinCodeController.text.trim().isNotEmpty) {
+    final parsedInvite = LobbyInvite.tryParseString(_joinCodeController.text);
+    final roomCode = parsedInvite?.roomCode ?? _joinCodeController.text;
+    final isSameRoom = widget.controller.isSameJoinedLobbyRoom(roomCode);
+    final hadRunningGame = widget.controller.wouldAbortGameOnJoin;
+    if (hadRunningGame && !isSameRoom && roomCode.trim().isNotEmpty) {
       final confirmed = await _confirmAbortRunningGame(
         runningName: widget.controller.activeGame.name,
         actionLabel: 'Join Lobby',
@@ -159,29 +161,10 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
       );
       if (!confirmed || !mounted) return;
     }
-    final previousGameId = hadRunningGame ? widget.controller.activeGame.id : null;
-    String? tempGameId;
-    if (hadRunningGame) {
-      await widget.controller.createGame(
-        name: 'Joined Hide & Seek Game',
-        size: widget.controller.activeGame.size,
-      );
-      tempGameId = widget.controller.activeGame.id;
-    }
-    final parsedInvite = LobbyInvite.tryParseString(_joinCodeController.text);
-    final roomCode = parsedInvite?.roomCode ?? _joinCodeController.text;
-    await widget.controller.updateLobbyConfig(
-      enabled: true,
-      isHost: false,
+    final res = await widget.controller.joinLobbyFromCode(
+      roomCode,
       relayBaseUrl: parsedInvite?.relayBaseUrl,
     );
-    final res = await widget.controller.joinLobbyAndPullSetup(roomCode);
-    if (!res.isSuccess && previousGameId != null) {
-      await widget.controller.switchGame(previousGameId);
-      if (tempGameId != null) {
-        await widget.controller.deleteGame(tempGameId);
-      }
-    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -319,7 +302,7 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                   icon: Icons.play_arrow,
                   title: 'Resume: ${activeGame.name}',
                   subtitle:
-                      'Round ${activeGame.roundNumber} • ${activeGame.phase.label} • ${activeGame.size.label}',
+                      'Round ${activeGame.roundNumber} • ${activeGame.phase.label} • ${activeGame.size.label}${activeGame.lobby.enabled && activeGame.lobby.roomCode.trim().isNotEmpty ? ' • ${activeGame.lobby.roomCode}' : ''}',
                   color: theme.colorScheme.primary,
                   onTap: widget.onResumeActiveGame!,
                 ),

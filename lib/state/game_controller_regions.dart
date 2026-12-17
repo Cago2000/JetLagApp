@@ -612,16 +612,19 @@ mixin _GameControllerRegions on _GameControllerBase {
   /// Clears any unsubmitted Radar center/radius preview from the map.
   void clearDraftRadar() {
     final clearedPreview = _activeQuestionPreview == QuestionMapPreviewType.radar;
+    final clearedTool = _activeTool == MapPlacementTool.radarCenter;
     if (_draftRadarCenter == null &&
         _draftRadarRadiusMeters == null &&
         !_draftRadarIsCustom &&
-        !clearedPreview) {
+        !clearedPreview &&
+        !clearedTool) {
       return;
     }
     _draftRadarCenter = null;
     _draftRadarRadiusMeters = null;
     _draftRadarIsCustom = false;
     if (clearedPreview) _activeQuestionPreview = null;
+    if (clearedTool) _activeTool = MapPlacementTool.none;
     notifyListeners();
   }
 
@@ -629,16 +632,20 @@ mixin _GameControllerRegions on _GameControllerBase {
   void clearDraftThermo() {
     final clearedPreview =
         _activeQuestionPreview == QuestionMapPreviewType.thermometer;
+    final clearedTool = _activeTool == MapPlacementTool.thermometerStart ||
+        _activeTool == MapPlacementTool.thermometerEnd;
     if (_draftThermoStart == null &&
         _draftThermoEnd == null &&
         _draftThermoTargetMeters == null &&
-        !clearedPreview) {
+        !clearedPreview &&
+        !clearedTool) {
       return;
     }
     _draftThermoStart = null;
     _draftThermoEnd = null;
     _draftThermoTargetMeters = null;
     if (clearedPreview) _activeQuestionPreview = null;
+    if (clearedTool) _activeTool = MapPlacementTool.none;
     notifyListeners();
   }
 

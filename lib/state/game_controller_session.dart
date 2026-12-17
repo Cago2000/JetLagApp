@@ -451,6 +451,54 @@ mixin _GameControllerSession on _GameControllerBase {
     );
   }
 
+  /// Moves the active round into Time Bonus entry (`GamePhase.endingRound`),
+  /// freezing the run timer and broadcasting to Seekers so they enter the
+  /// waiting screen while Hiders enter bonus minutes.
+  Future<LobbyPublishResult> beginRoundOverTimeBonus({
+    int? baseElapsedSeconds,
+  }) async {
+    if (_activeGame.phase != GamePhase.playing) {
+      return const LobbyPublishResult.failure(
+        'Cannot mark round over outside of active gameplay.',
+      );
+    }
+    if (_activeGame.role != PlayerRole.hider) {
+      return const LobbyPublishResult.failure(
+        'Only Hiders can mark the round as over.',
+      );
+    }
+
+    final nowMs = _nextMonotonicControlTs();
+    final elapsed =
+        baseElapsedSeconds ?? _activeGame.effectiveRunElapsedSeconds();
+    _activeTool = MapPlacementTool.none;
+    _activeQuestionPreview = null;
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        phase: GamePhase.endingRound,
+        runElapsedSeconds: elapsed,
+        runTimerRunning: false,
+        clearRunStart: true,
+      ),
+    );
+    _syncTicker();
+    _syncLobbyTicker();
+    notifyListeners();
+
+    return _publishOrQueueControlEvent(
+      LobbyControlEvent(
+        action: 'round_ending',
+        phase: GamePhase.endingRound,
+        roundNumber: _activeGame.roundNumber,
+        ts: nowMs,
+        eventId: _uuid.v4(),
+        senderId: localPlayerId,
+        roundHistory: _activeGame.roundHistory,
+        debugModeEnabled: _activeGame.lobby.debugModeEnabled,
+      ),
+    );
+  }
+
   /// Ends the active round (Hider-only), resets per-round progress while
   /// keeping Game Setup locked, rotates teams round-robin preserving Hider team
   /// size, and returns everyone to the Lobby for the next round.
@@ -458,7 +506,8 @@ mixin _GameControllerSession on _GameControllerBase {
     int bonusMinutes = 0,
     int? baseElapsedSeconds,
   }) async {
-    if (_activeGame.phase != GamePhase.playing) {
+    if (_activeGame.phase != GamePhase.playing &&
+        _activeGame.phase != GamePhase.endingRound) {
       return const LobbyPublishResult.failure(
         'Cannot end round outside of active gameplay.',
       );
@@ -507,6 +556,12 @@ mixin _GameControllerSession on _GameControllerBase {
     _notifiedSeekerCurseIds.clear();
     _pendingSeekerAnswerAlerts.clear();
     _pendingHiderAnswerAlerts.clear();
+    _pendingSeekerVetoAlerts.clear();
+    _notifiedSeekerVetoIds.clear();
+    _dismissedVetoPopupIds.clear();
+    _pendingSeekerRandomizedAlerts.clear();
+    _notifiedSeekerRandomizedIds.clear();
+    _armedPushActionByQuestion.clear();
     for (final id in _activePendingNotificationIds.keys.toList()) {
       _cancelPendingQuestionNotification(id);
     }
@@ -553,6 +608,8 @@ mixin _GameControllerSession on _GameControllerBase {
         runElapsedSeconds: 0,
         runTimerRunning: false,
         clearRunStart: true,
+        vetoTokens: 0,
+        randomizeTokens: 0,
         roundHistory: nextRoundHistory,
         lobby: nextLobby,
       ),
@@ -577,9 +634,136 @@ mixin _GameControllerSession on _GameControllerBase {
     );
   }
 
+  /// Ends the entire multiplayer/solo game (Host-only when in a lobby),
+  /// broadcasts [GamePhase.gameOver] so all devices display the Top 3 Podium,
+  /// and deletes the room from Firebase Realtime Database.
+  Future<LobbyPublishResult> endGameAndDeleteFromRelay({
+    Duration firebaseDeleteDelay = const Duration(seconds: 2),
+  }) async {
+    if (_activeGame.lobby.enabled && !_activeGame.lobby.isHost) {
+      return const LobbyPublishResult.failure(
+        'Only the Host can end the game.',
+      );
+    }
+
+    final nowMs = _nextMonotonicControlTs();
+    final currentLobby = _activeGame.lobby;
+    final roomCode = currentLobby.roomCode;
+    final relayBaseUrl = currentLobby.relayBaseUrl;
+    final wasLiveLobby = currentLobby.enabled &&
+        currentLobby.liveSyncEnabled &&
+        roomCode.trim().isNotEmpty;
+    final shouldDeleteFirebase = currentLobby.enabled &&
+        LobbySyncService.isFirebaseUrl(relayBaseUrl) &&
+        roomCode.trim().isNotEmpty;
+
+    _gpsSharingEnabled = false;
+    _hasPendingSetupPublish = false;
+    _hasPendingPresencePublish = false;
+    _hasPendingQuestionsPublish = false;
+    _pendingControlEvent = null;
+    for (final id in _activePendingNotificationIds.keys.toList()) {
+      _cancelPendingQuestionNotification(id);
+    }
+    _activeTool = MapPlacementTool.none;
+    _activeQuestionPreview = null;
+
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        phase: GamePhase.gameOver,
+        isSetupComplete: true,
+        hidingTimer: _activeGame.hidingTimer.copyWith(
+          isRunning: false,
+          clearStart: true,
+        ),
+        questionTimer: const CountdownTimerState(
+          totalSeconds: 300,
+          remainingSeconds: 300,
+          isRunning: false,
+        ),
+        runTimerRunning: false,
+        clearRunStart: true,
+      ),
+    );
+    _syncTicker();
+    _syncLobbyTicker();
+    notifyListeners();
+
+    LobbyPublishResult publishRes = const LobbyPublishResult.success();
+    if (wasLiveLobby) {
+      final event = LobbyControlEvent(
+        action: 'game_over',
+        phase: GamePhase.gameOver,
+        roundNumber: _activeGame.roundNumber,
+        ts: nowMs,
+        eventId: _uuid.v4(),
+        senderId: localPlayerId,
+        roundHistory: _activeGame.roundHistory,
+        debugModeEnabled: currentLobby.debugModeEnabled,
+      );
+      _appliedControlEventIds.add(event.effectiveEventId);
+      publishRes = await _lobbySyncService.publishGameControl(
+        roomCode: roomCode,
+        relayBaseUrl: relayBaseUrl,
+        event: event,
+      );
+    }
+
+    if (shouldDeleteFirebase && !_isDisposed) {
+      _pendingFirebaseRoomDelete = (
+        roomCode: roomCode,
+        relayBaseUrl: relayBaseUrl,
+      );
+      _firebaseDeleteTimer?.cancel();
+      if (firebaseDeleteDelay <= Duration.zero) {
+        await _executePendingFirebaseDelete();
+      } else {
+        _firebaseDeleteTimer = Timer(
+          firebaseDeleteDelay,
+          () => unawaited(_executePendingFirebaseDelete()),
+        );
+      }
+    }
+    return publishRes;
+  }
+
+  Future<void> _executePendingFirebaseDelete() async {
+    _firebaseDeleteTimer?.cancel();
+    _firebaseDeleteTimer = null;
+    final pending = _pendingFirebaseRoomDelete;
+    _pendingFirebaseRoomDelete = null;
+    if (pending == null || _isDisposed) return;
+    await _lobbySyncService.deleteFirebaseRoom(
+      roomCode: pending.roomCode,
+      relayBaseUrl: pending.relayBaseUrl,
+    );
+  }
+
+  /// Dismisses the Top 3 Podium after Game Over, ensuring any scheduled
+  /// Firebase room deletion completes and returning to a clean setup slot.
+  Future<void> finishEndedGameAndReturnToMenu() async {
+    await _executePendingFirebaseDelete();
+    if (_isDisposed) return;
+    final endedId = _activeGame.id;
+    await createGame(
+      name: 'Game 1 (Medium)',
+      size: _activeGame.size,
+      customHidingPeriodMinutes: _activeGame.customHidingPeriodMinutes,
+      customHidingZoneRadiusMeters: _activeGame.customHidingZoneRadiusMeters,
+    );
+    if (_games.length > 1) {
+      _games = _games.where((g) => g.id != endedId).toList();
+      await _persist();
+      notifyListeners();
+    }
+  }
+
   @override
   Future<void> setHidingStation(GeoPoint? station) async {
-    if (_activeGame.phase == GamePhase.playing) return;
+    if (_activeGame.phase == GamePhase.playing ||
+        _activeGame.phase == GamePhase.endingRound) {
+      return;
+    }
     await _updateActiveGame(
       station == null
           ? _activeGame.copyWith(clearHidingStation: true)

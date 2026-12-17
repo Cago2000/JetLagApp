@@ -62,6 +62,7 @@ mixin _GameControllerGps on _GameControllerBase {
 
   bool get _shouldRunBackgroundLocationTracking {
     if (_isDisposed || _useMockGps) return false;
+    if (_activeGame.phase == GamePhase.gameOver) return false;
     final l = _activeGame.lobby;
     if (!l.enabled || l.roomCode.trim().isEmpty) return false;
     if (_gpsSharingEnabled) return true;

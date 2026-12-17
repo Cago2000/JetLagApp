@@ -30,10 +30,12 @@ class RoundTimeBonusScreen extends StatefulWidget {
     super.key,
     required this.controller,
     required this.baseElapsedSeconds,
+    this.onReturnToMainMenu,
   });
 
   final GameController controller;
   final int baseElapsedSeconds;
+  final VoidCallback? onReturnToMainMenu;
 
   @override
   State<RoundTimeBonusScreen> createState() => _RoundTimeBonusScreenState();
@@ -91,7 +93,9 @@ class _RoundTimeBonusScreenState extends State<RoundTimeBonusScreen> {
       );
       return;
     }
-    Navigator.of(context).pop();
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
   }
 
   @override
@@ -128,6 +132,13 @@ class _RoundTimeBonusScreenState extends State<RoundTimeBonusScreen> {
         backgroundColor: Colors.transparent,
         foregroundColor: fgColor,
         elevation: 0,
+        leading: widget.onReturnToMainMenu != null
+            ? IconButton(
+                tooltip: 'Main Menu',
+                onPressed: widget.onReturnToMainMenu,
+                icon: const Icon(Icons.home_outlined),
+              )
+            : null,
       ),
       body: SafeArea(
         child: Center(
@@ -286,6 +297,103 @@ class _RoundTimeBonusScreenState extends State<RoundTimeBonusScreen> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Full-screen waiting view shown to Seekers after the Hider presses Round
+/// Over while the Hider enters Time Bonus minutes and finalizes the round.
+class RoundBonusWaitingScreen extends StatelessWidget {
+  const RoundBonusWaitingScreen({
+    super.key,
+    required this.controller,
+    this.onReturnToMainMenu,
+  });
+
+  final GameController controller;
+  final VoidCallback? onReturnToMainMenu;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final theme = Theme.of(context);
+        final isJetLag =
+            controller.themeMode == AppThemeMode.jetLag ||
+            isJetLagHudTheme(theme);
+        final fgColor = isJetLag ? Colors.white : theme.colorScheme.onSurface;
+        final mutedColor =
+            isJetLag ? Colors.white70 : theme.colorScheme.onSurfaceVariant;
+        return Scaffold(
+          backgroundColor: isJetLag ? jetLagLightBlueTagColor : null,
+          appBar: AppBar(
+            backgroundColor: Colors.transparent,
+            foregroundColor: fgColor,
+            elevation: 0,
+            leading: onReturnToMainMenu != null
+                ? IconButton(
+                    tooltip: 'Main Menu',
+                    onPressed: onReturnToMainMenu,
+                    icon: const Icon(Icons.home_outlined),
+                  )
+                : null,
+            actions: [
+              if (controller.lobby.enabled)
+                IconButton(
+                  tooltip: 'Sync Lobby',
+                  onPressed: controller.isSyncingLobby
+                      ? null
+                      : () => controller.syncLobbyNow(
+                            fetchLocationFirst: false,
+                            forcePoll: true,
+                          ),
+                  icon: controller.isSyncingLobby
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.sync),
+                ),
+            ],
+          ),
+          body: SafeArea(
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.hourglass_top_rounded,
+                      size: 58,
+                      color: isJetLag ? const Color(0xFFF57A3C) : fgColor,
+                    ),
+                    const SizedBox(height: 18),
+                    Text(
+                      'Round ${controller.roundNumber} Over',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.headlineMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        color: fgColor,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      'Waiting for Hiders to add time bonus...',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        color: mutedColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

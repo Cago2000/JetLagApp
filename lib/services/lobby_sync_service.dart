@@ -673,6 +673,38 @@ class LobbySyncService {
     }
   }
 
+  /// Deletes the entire `/rooms/<topic>.json` node from Firebase Realtime
+  /// Database once a hosted game has ended.
+  Future<LobbyPublishResult> deleteFirebaseRoom({
+    required String roomCode,
+    String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,
+  }) async {
+    if (roomCode.trim().isEmpty || !isFirebaseUrl(relayBaseUrl)) {
+      return const LobbyPublishResult.success();
+    }
+    try {
+      final res = await _client
+          .delete(_firebaseRoomUri(relayBaseUrl, roomCode))
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode == 429) {
+        final retry = _parseRetryAfterSeconds(res);
+        return LobbyPublishResult.failure(
+          'Firebase delete rate-limited (HTTP 429). Retrying in ${retry}s.',
+          isRateLimited: true,
+          retryAfterSeconds: retry,
+        );
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        return LobbyPublishResult.failure(
+          'Firebase room delete returned HTTP ${res.statusCode}.',
+        );
+      }
+      return const LobbyPublishResult.success();
+    } catch (e) {
+      return LobbyPublishResult.failure('Firebase room delete failed: $e');
+    }
+  }
+
   Future<LobbyPollResult> pollRoom({
     required String roomCode,
     String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,

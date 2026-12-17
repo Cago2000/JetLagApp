@@ -12,6 +12,7 @@ import 'package:jetlag_app/models/lobby_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
 import 'package:jetlag_app/models/station_models.dart';
 import 'package:jetlag_app/services/elevation_service.dart';
+import 'package:jetlag_app/services/game_storage_service.dart';
 import 'package:jetlag_app/services/game_transfer_service.dart';
 import 'package:jetlag_app/services/landmark_search_service.dart';
 import 'package:jetlag_app/services/lobby_sync_service.dart';
@@ -36,6 +37,11 @@ class _FakeNotificationService extends LocalNotificationService {
         bool ongoing,
         bool autoCancel,
         bool includeAnswerAction,
+        bool includeVetoAction,
+        bool vetoArmed,
+        bool includeRandomizeAction,
+        bool randomizeArmed,
+        bool includeDismissAction,
         int? countdownToEpochMs,
         String? payload,
       })> sent = [];
@@ -53,6 +59,11 @@ class _FakeNotificationService extends LocalNotificationService {
     bool? autoCancel,
     bool onlyAlertOnce = false,
     bool includeAnswerAction = false,
+    bool includeVetoAction = false,
+    bool vetoArmed = false,
+    bool includeRandomizeAction = false,
+    bool randomizeArmed = false,
+    bool includeDismissAction = false,
     int? countdownToEpochMs,
     String? payload,
   }) async {
@@ -63,6 +74,11 @@ class _FakeNotificationService extends LocalNotificationService {
       ongoing: ongoing,
       autoCancel: autoCancel ?? !ongoing,
       includeAnswerAction: includeAnswerAction,
+      includeVetoAction: includeVetoAction,
+      vetoArmed: vetoArmed,
+      includeRandomizeAction: includeRandomizeAction,
+      randomizeArmed: randomizeArmed,
+      includeDismissAction: includeDismissAction,
       countdownToEpochMs: countdownToEpochMs,
       payload: payload,
     ));
@@ -2921,5 +2937,816 @@ void main() {
       expect(LobbyInvite.tryParse(Uri.parse('jetlag://join')), isNull);
       expect(LobbyInvite.tryParseString('K7M2QX9TPA'), isNull);
     });
+
+    test(
+        'Veto push action requires two-tap confirmation, charges 2x repeat cost without map elimination, and resets on Round Over',
+        () async {
+      final roomMessages = <String>[];
+      final sharedClient = MockClient((req) async {
+        if (req.method == 'POST') {
+          roomMessages.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = roomMessages
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 5000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final seekerNotifs = _FakeNotificationService();
+      final hiderNotifs = _FakeNotificationService();
+
+      final seeker = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: sharedClient),
+        notificationService: seekerNotifs,
+      );
+      await seeker.initialize();
+      await seeker.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+      await seeker.setStationSourceMode(StationSourceMode.custom);
+      await seeker.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await seeker.setRole(PlayerRole.seeker);
+      await seeker.hostLobby(roomCode: 'JET-VETO');
+
+      final hider = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: sharedClient),
+        notificationService: hiderNotifs,
+      );
+      await hider.initialize();
+      await hider.joinLobbyAndPullSetup('JET-VETO');
+      await hider.setRole(PlayerRole.hider);
+      await hider.adjustVetoTokens(-1);
+      expect(hider.vetoTokens, 0);
+      await hider.adjustVetoTokens(1);
+      expect(hider.vetoTokens, 1);
+
+      await seeker.addRadarQuestion(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 1500,
+        isHit: false,
+        answerAvailableAtEpochMs: DateTime.now()
+            .add(const Duration(minutes: 5))
+            .millisecondsSinceEpoch,
+      );
+      await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+
+      final q1 = hider.activeGame.questions.single;
+      expect(hiderNotifs.sent.last.includeVetoAction, isTrue);
+      expect(hiderNotifs.sent.last.vetoArmed, isFalse);
+      expect(hiderNotifs.sent.last.includeRandomizeAction, isFalse);
+
+      registerMainNotificationActionHandler(
+        (payload, actionId) => hider.handleNotificationAction(
+          payload: payload,
+          actionId: actionId,
+        ),
+      );
+      addTearDown(unregisterMainNotificationActionHandler);
+
+      // Tap 1: arms Veto on notification (Option 1 body swap + action swap) without cancelling
+      final armedOk = await dispatchNotificationActionToMainIsolate(
+        hiderNotifs.sent.last.payload!,
+        LocalNotificationService.vetoQuestionActionId,
+      );
+      expect(armedOk, isTrue);
+      expect(hider.activeGame.questions.single.isWaitingForAnswer, isTrue);
+      expect(hider.activeGame.questions.single.isVetoed, isFalse);
+      expect(hider.vetoTokens, 1);
+      expect(hiderNotifs.sent.last.vetoArmed, isTrue);
+      expect(hiderNotifs.sent.last.title, 'Veto Question?');
+      expect(
+        hiderNotifs.sent.last.body,
+        'Confirm veto for Radar (1.50 km) (1 Veto left)',
+      );
+
+      // Tapping Cancel restores normal notification without spending token
+      final cancelOk = await dispatchNotificationActionToMainIsolate(
+        hiderNotifs.sent.last.payload!,
+        LocalNotificationService.cancelPowerupActionId,
+      );
+      expect(cancelOk, isTrue);
+      expect(hider.vetoTokens, 1);
+      expect(hiderNotifs.sent.last.vetoArmed, isFalse);
+      expect(hiderNotifs.sent.last.body, 'Radar (1.50 km)');
+
+      // Re-arm and tap Confirm Veto -> cancels question, preserves full map, spends token
+      expect(
+        await dispatchNotificationActionToMainIsolate(
+          hiderNotifs.sent.last.payload!,
+          LocalNotificationService.vetoQuestionActionId,
+        ),
+        isTrue,
+      );
+      final confirmOk = await dispatchNotificationActionToMainIsolate(
+        hiderNotifs.sent.last.payload!,
+        LocalNotificationService.confirmVetoQuestionActionId,
+      );
+      expect(confirmOk, isTrue);
+      expect(hider.vetoTokens, 0);
+      expect(hider.activeGame.questions.single.isVetoed, isTrue);
+      expect(hider.activeGame.questions.single.isWaitingForAnswer, isFalse);
+      expect(hider.activeGame.questions.single.isAnswerRevealed, isFalse);
+      expect(hider.activeGame.questions.single.isActive, isFalse);
+      expect(hider.analysis.eliminatedAreaSqKm, 0);
+      expect(
+        hiderNotifs.cancelled,
+        contains(GameController.pendingQuestionNotificationId(q1.id)),
+      );
+
+      // Seeker syncs -> gets Veto push notification & popup alert, and repeat costs 2x
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(seeker.activeGame.questions.single.isVetoed, isTrue);
+      expect(seeker.activeGame.questions.single.isAnswerRevealed, isFalse);
+      expect(seeker.analysis.eliminatedAreaSqKm, 0);
+      expect(seeker.pendingSeekerVetoAlerts.map((q) => q.id), [q1.id]);
+      expect(seekerNotifs.sent.last.title, 'Question Vetoed');
+      expect(seekerNotifs.sent.last.payload, 'vetoed:${q1.id}');
+      expect(seekerNotifs.sent.last.includeDismissAction, isTrue);
+
+      // Tapping OK on Seeker's Question Vetoed notification clears popup & notification
+      final vetoOkHandled = await seeker.handleNotificationAction(
+        payload: 'vetoed:${q1.id}',
+        actionId: LocalNotificationService.dismissVetoActionId,
+      );
+      expect(vetoOkHandled, isTrue);
+      expect(seeker.isVetoPopupDismissed(q1.id), isTrue);
+      expect(
+        seekerNotifs.cancelled,
+        contains(GameController.answeredQuestionNotificationId(q1.id)),
+      );
+
+      await seeker.addRadarQuestion(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 1500,
+        isHit: true,
+        answerAvailableAtEpochMs: DateTime.now()
+            .add(const Duration(minutes: 5))
+            .millisecondsSinceEpoch,
+      );
+      final q2 = seeker.activeGame.questions.last;
+      expect(seeker.questionCostMultiplierById(q2.id), 2);
+
+      // Round Over resets veto and randomize tokens back to 0
+      SharedPreferences.setMockInitialValues({});
+      final roundHider = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: sharedClient),
+      );
+      await roundHider.initialize();
+      await roundHider.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        8000,
+      );
+      await roundHider.setStationSourceMode(StationSourceMode.custom);
+      await roundHider.importCustomStationsFromText(
+        'Zurich HB, 47.3779, 8.5402',
+      );
+      await roundHider.setRole(PlayerRole.hider);
+      await roundHider.finishHostSetupAndOpenLobby(
+        roomCode: 'JET-RST',
+        publishSetup: false,
+      );
+      await roundHider.startGameFromLobby();
+      await roundHider.completeHidingTimerNow();
+      await roundHider.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      expect(roundHider.phase, GamePhase.playing);
+      await roundHider.adjustVetoTokens(2);
+      await roundHider.adjustRandomizeTokens(3);
+      final endRes = await roundHider.endRoundAndPrepareNextRound();
+      expect(endRes.isSuccess, isTrue);
+      expect(roundHider.vetoTokens, 0);
+      expect(roundHider.randomizeTokens, 0);
+      roundHider.dispose();
+
+      hider.dispose();
+      seeker.dispose();
+    });
+
+    test(
+        'Randomize replaces pending question with same-category non-vetoable question and notifies Seekers',
+        () async {
+      final roomMessages = <String>[];
+      final sharedClient = MockClient((req) async {
+        if (req.method == 'POST') {
+          roomMessages.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = roomMessages
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 6000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final seekerNotifs = _FakeNotificationService();
+      final hiderNotifs = _FakeNotificationService();
+
+      final seeker = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: sharedClient),
+        notificationService: seekerNotifs,
+      );
+      await seeker.initialize();
+      await seeker.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+      await seeker.setRole(PlayerRole.seeker);
+      await seeker.hostLobby(roomCode: 'JET-RAND');
+
+      final hider = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: sharedClient),
+        notificationService: hiderNotifs,
+      );
+      await hider.initialize();
+      await hider.joinLobbyAndPullSetup('JET-RAND');
+      await hider.setRole(PlayerRole.hider);
+      await hider.adjustVetoTokens(2);
+      await hider.adjustRandomizeTokens(2);
+
+      await seeker.addRadarQuestion(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 1600,
+        isHit: false,
+        answerAvailableAtEpochMs: DateTime.now()
+            .add(const Duration(minutes: 5))
+            .millisecondsSinceEpoch,
+      );
+      await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      final original = hider.activeGame.questions.single;
+      expect(hiderNotifs.sent.last.includeVetoAction, isTrue);
+      expect(hiderNotifs.sent.last.includeRandomizeAction, isTrue);
+      expect(hiderNotifs.sent.last.randomizeArmed, isFalse);
+
+      registerMainNotificationActionHandler(
+        (payload, actionId) => hider.handleNotificationAction(
+          payload: payload,
+          actionId: actionId,
+        ),
+      );
+      addTearDown(unregisterMainNotificationActionHandler);
+
+      // Tap 1: arms Randomize (Option 1 body swap)
+      final armOk = await dispatchNotificationActionToMainIsolate(
+        hiderNotifs.sent.last.payload!,
+        LocalNotificationService.randomizeQuestionActionId,
+      );
+      expect(armOk, isTrue);
+      expect(hider.activeGame.questions.length, 1);
+      expect(hiderNotifs.sent.last.randomizeArmed, isTrue);
+      expect(hiderNotifs.sent.last.title, 'Randomize Question?');
+      expect(
+        hiderNotifs.sent.last.body,
+        contains('Confirm randomize for Radar'),
+      );
+      expect(hiderNotifs.sent.last.body, contains('2 Randomizes left'));
+
+      // Tap 2: executes Randomize -> old replaced, new Radar pending with no Veto/Randomize
+      final execOk = await dispatchNotificationActionToMainIsolate(
+        hiderNotifs.sent.last.payload!,
+        LocalNotificationService.confirmRandomizeQuestionActionId,
+      );
+      expect(execOk, isTrue);
+      expect(hider.randomizeTokens, 1);
+      expect(hider.vetoTokens, 2);
+      expect(hider.activeGame.questions.length, 2);
+
+      final updatedOriginal = hider.activeGame.questions.first;
+      final replacement = hider.activeGame.questions.last;
+      expect(updatedOriginal.id, original.id);
+      expect(updatedOriginal.isRandomizedReplaced, isTrue);
+      expect(replacement.id, isNot(original.id));
+      expect(replacement.type, QuestionType.radar);
+      expect(replacement.popupTitle, isNot(original.popupTitle));
+      expect(replacement.isRandomizedReplacement, isTrue);
+      expect(replacement.canBeVetoedOrRandomized, isFalse);
+      expect(replacement.isWaitingForAnswer, isTrue);
+
+      // Replacement cannot be vetoed or randomized again
+      expect(await hider.vetoQuestion(replacement.id), isFalse);
+      expect(await hider.randomizeQuestion(replacement.id), isNull);
+      final replacementPush = hiderNotifs.sent.last;
+      expect(replacementPush.title, 'Randomized Question');
+      expect(replacementPush.payload, 'pending:${replacement.id}');
+      expect(replacementPush.includeVetoAction, isFalse);
+      expect(replacementPush.includeRandomizeAction, isFalse);
+
+      // Seeker syncs -> gets Randomized alert & push, and original does not trigger 2x repeat cost
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(seeker.pendingSeekerRandomizedAlerts.length, 1);
+      expect(seeker.pendingSeekerRandomizedAlerts.single.original?.id,
+          original.id);
+      expect(seeker.pendingSeekerRandomizedAlerts.single.replacement.id,
+          replacement.id);
+      expect(
+        seekerNotifs.sent.any((n) => n.title == 'Question Randomized'),
+        isTrue,
+      );
+      expect(
+        seeker.nextQuestionCostMultiplier(original.costKey),
+        1,
+      );
+
+      hider.dispose();
+      seeker.dispose();
+    });
+
+    test(
+        'joinLobbyAndPullSetup mid-hiding & mid-round keeps live hidingTimer, round timer, and Custom duration running',
+        () async {
+      final roomMessages = <String>[];
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          roomMessages.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = roomMessages
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 90000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final hostStorage = _MemoryStorageService();
+      final guestStorage = _MemoryStorageService();
+
+      final host = GameController(
+        storage: hostStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await host.initialize();
+      await host.setGameSize(GameSize.custom);
+      await host.setCustomGameSizeSettings(hidingMinutes: 45);
+      await host.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.setRole(PlayerRole.hider);
+      await host.updateLobbyConfig(playerName: 'HostA');
+      await host.finishHostSetupAndOpenLobby(roomCode: 'JET-H1D3');
+
+      // Host starts game BEFORE guest pulls setup (phase = GamePhase.hiding, 45 min)
+      await host.startGameFromLobby();
+      expect(host.phase, GamePhase.hiding);
+      expect(host.activeGame.hidingTimer.isRunning, isTrue);
+      expect(host.activeGame.hidingTimer.totalSeconds, 45 * 60);
+
+      // Guest joins while starting from a different local default size (Medium = 30m)
+      final guest = GameController(
+        storage: guestStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await guest.initialize();
+      await guest.updateLobbyConfig(playerName: 'GuestB');
+      final joinRes = await guest.joinLobbyAndPullSetup('JET-H1D3');
+      expect(joinRes.isSuccess, isTrue);
+      expect(guest.phase, GamePhase.hiding);
+      expect(guest.activeGame.size, GameSize.custom);
+      expect(guest.activeGame.effectiveHidingPeriodMinutes, 45);
+      expect(guest.activeGame.hidingTimer.totalSeconds, 45 * 60);
+      expect(guest.activeGame.hidingTimer.isRunning, isTrue);
+      expect(guest.activeGame.hidingTimer.effectiveRemainingSeconds(),
+          greaterThan(40 * 60));
+
+      // Host finishes hiding timer and selects zone -> round 1 active playing
+      await host.completeHidingTimerNow(broadcastToLobby: true);
+      await host.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      expect(host.phase, GamePhase.playing);
+
+      // Late joiner pulls setup while game is actively playing -> stays playing with running round timer
+      final lateGuestStorage = _MemoryStorageService();
+      final lateGuest = GameController(
+        storage: lateGuestStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await lateGuest.initialize();
+      final lateRes = await lateGuest.joinLobbyAndPullSetup('JET-H1D3');
+      expect(lateRes.isSuccess, isTrue);
+      expect(lateGuest.phase, GamePhase.playing);
+      expect(lateGuest.isRoundTimerRunning, isTrue);
+
+      host.dispose();
+      guest.dispose();
+      lateGuest.dispose();
+    });
+
+    test(
+        'reopening app syncs stale Active Round back to Host Lobby, handles round_over + Round 2 start_game batch, and safe-joins same/failed rooms',
+        () async {
+      final roomsByTopic = <String, List<String>>{};
+      final client = MockClient((req) async {
+        final topic = req.url.pathSegments.isNotEmpty
+            ? req.url.pathSegments.first
+            : 'default';
+        final msgs = roomsByTopic.putIfAbsent(topic, () => <String>[]);
+        if (req.method == 'POST') {
+          msgs.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = msgs
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 95000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final hostStorage = _MemoryStorageService();
+      final guestStorage = _MemoryStorageService();
+
+      final host = GameController(
+        storage: hostStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await host.initialize();
+      await host.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.setRole(PlayerRole.hider);
+      await host.updateLobbyConfig(playerName: 'HostA');
+      await host.finishHostSetupAndOpenLobby(roomCode: 'JET-RSYNC');
+
+      final guest = GameController(
+        storage: guestStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await guest.initialize();
+      await guest.updateLobbyConfig(playerName: 'GuestB');
+      await guest.joinLobbyFromCode('JET-RSYNC');
+      expect(guest.phase, GamePhase.lobby);
+      final savedGuestGameId = guest.activeGame.id;
+
+      // Failed join to an empty room leaves existing joined game untouched
+      final failRes = await guest.joinLobbyFromCode('JET-EMPTY');
+      expect(failRes.isSuccess, isFalse);
+      expect(guest.activeGame.id, savedGuestGameId);
+      expect(guest.phase, GamePhase.lobby);
+      expect(guest.lobby.roomCode, 'RSYNC');
+
+      // Re-joining the SAME room code stays on the same game without creating a new temp game
+      final sameRoomRes = await guest.joinLobbyFromCode('RSYNC');
+      expect(sameRoomRes.isSuccess, isTrue);
+      expect(guest.activeGame.id, savedGuestGameId);
+
+      // Host starts Round 1 and enters active gameplay; Guest syncs to Playing, then "closes app"
+      await host.startGameFromLobby();
+      await host.completeHidingTimerNow(broadcastToLobby: true);
+      await host.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guest.phase, GamePhase.playing);
+      expect(guest.roundNumber, 1);
+      guest.dispose(); // app closed while Guest was in Active Round
+
+      // While Guest is closed, Host ends Round 1 -> returns to Lobby (Round 2)
+      await host.endRoundAndPrepareNextRound(
+        bonusMinutes: 2,
+        baseElapsedSeconds: 120,
+      );
+      expect(host.phase, GamePhase.lobby);
+      expect(host.roundNumber, 2);
+
+      // Guest reopens app -> initialize() immediately syncs Guest from Playing -> Round 2 Lobby!
+      final reopenedGuest = GameController(
+        storage: guestStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await reopenedGuest.initialize();
+      await Future<void>.delayed(Duration.zero);
+      expect(reopenedGuest.phase, GamePhase.lobby);
+      expect(reopenedGuest.roundNumber, 2);
+      expect(reopenedGuest.lobby.roomCode, 'RSYNC');
+      reopenedGuest.dispose();
+
+      // Host starts Round 2 -> even a fresh late-joiner seeing both round_over + Round 2 start_game
+      // receives a running HidingTimer (not clobbered by round_over reset)
+      await host.startGameFromLobby();
+      expect(host.phase, GamePhase.hiding);
+      final lateRound2Storage = _MemoryStorageService();
+      final lateRound2 = GameController(
+        storage: lateRound2Storage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await lateRound2.initialize();
+      final r2Res = await lateRound2.joinLobbyFromCode('RSYNC');
+      expect(r2Res.isSuccess, isTrue);
+      expect(lateRound2.phase, GamePhase.hiding);
+      expect(lateRound2.roundNumber, 2);
+      expect(lateRound2.activeGame.hidingTimer.isRunning, isTrue);
+      expect(lateRound2.activeGame.hidingTimer.effectiveRemainingSeconds(),
+          greaterThan(25 * 60));
+
+      host.dispose();
+      lateRound2.dispose();
+    });
+
+    test(
+        'Host reopening/resuming in Round 3 is not rewound to Round 3 Lobby by earlier Round 2 round_over',
+        () async {
+      final roomsByTopic = <String, List<String>>{};
+      final client = MockClient((req) async {
+        final topic = req.url.pathSegments.isNotEmpty
+            ? req.url.pathSegments.first
+            : 'default';
+        final msgs = roomsByTopic.putIfAbsent(topic, () => <String>[]);
+        if (req.method == 'POST') {
+          msgs.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = msgs
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 99000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final hostStorage = _MemoryStorageService();
+      final playerBStorage = _MemoryStorageService();
+
+      final host = GameController(
+        storage: hostStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await host.initialize();
+      await host.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.setRole(PlayerRole.hider);
+      await host.updateLobbyConfig(playerName: 'HostA');
+      await host.finishHostSetupAndOpenLobby(roomCode: 'HOST3');
+
+      final playerB = GameController(
+        storage: playerBStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await playerB.initialize();
+      await playerB.updateLobbyConfig(playerName: 'PlayerB');
+      await playerB.joinLobbyFromCode('HOST3');
+
+      // Round 1: HostA is Hider -> plays and ends Round 1 -> rotated teams so PlayerB becomes Hider
+      await host.startGameFromLobby(hidingDurationSecondsOverride: 0);
+      await host.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      await host.endRoundAndPrepareNextRound(
+        bonusMinutes: 0,
+        baseElapsedSeconds: 60,
+      );
+      await playerB.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(host.phase, GamePhase.lobby);
+      expect(host.roundNumber, 2);
+      expect(host.activeGame.role, PlayerRole.seeker);
+      expect(playerB.activeGame.role, PlayerRole.hider);
+
+      // Round 2: Host starts Round 2, PlayerB confirms zone and later ends Round 2 -> Round 3 Lobby
+      await host.startGameFromLobby(hidingDurationSecondsOverride: 0);
+      await playerB.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await playerB.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      await playerB.endRoundAndPrepareNextRound(
+        bonusMinutes: 1,
+        baseElapsedSeconds: 90,
+      );
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(host.phase, GamePhase.lobby);
+      expect(host.roundNumber, 3);
+      expect(host.activeGame.role, PlayerRole.hider);
+
+      // Round 3: Host starts Round 3 and enters active gameplay (Playing)
+      await host.startGameFromLobby(hidingDurationSecondsOverride: 0);
+      await host.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      expect(host.phase, GamePhase.playing);
+      expect(host.roundNumber, 3);
+      host.dispose();
+
+      // Host closes app while Round 3 is running, reopens app -> syncs -> MUST stay in Round 3 Playing!
+      final reopenedHost = GameController(
+        storage: hostStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await reopenedHost.initialize();
+      await reopenedHost.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(reopenedHost.phase, GamePhase.playing);
+      expect(reopenedHost.roundNumber, 3);
+      expect(reopenedHost.activeGame.lobby.isHost, isTrue);
+
+      reopenedHost.dispose();
+      playerB.dispose();
+    });
+
+    test(
+        'Host endGameAndDeleteFromRelay broadcasts game_over and deletes Firebase room',
+        () async {
+      final controlsPosted = <Map<String, dynamic>>[];
+      var deletedRoomPaths = <String>[];
+      final firebaseUrl =
+          'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
+
+      final firebaseClient = MockClient((req) async {
+        final path = req.url.path;
+        if (req.method == 'DELETE') {
+          deletedRoomPaths.add(path);
+          return http.Response('null', 200);
+        }
+        if (req.method == 'PUT' && path.endsWith('/setup.json')) {
+          return http.Response('{"ok":true}', 200);
+        }
+        if (req.method == 'PUT' && path.contains('/players/')) {
+          return http.Response('{"ok":true}', 200);
+        }
+        if (req.method == 'POST' && path.endsWith('/controls.json')) {
+          controlsPosted.add(jsonDecode(req.body) as Map<String, dynamic>);
+          return http.Response('{"name":"-ctrl1"}', 200);
+        }
+        if (req.method == 'GET') {
+          final deleted = deletedRoomPaths.any((p) => p == path);
+          if (deleted) {
+            return http.Response('null', 200);
+          }
+          return http.Response(
+            jsonEncode({
+              'controls': {
+                for (var i = 0; i < controlsPosted.length; i++)
+                  'k$i': controlsPosted[i],
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 200);
+      });
+
+      final hostStorage = _MemoryStorageService()
+        ..saveDefaultRelayUrl(firebaseUrl);
+      final guestStorage = _MemoryStorageService()
+        ..saveDefaultRelayUrl(firebaseUrl);
+
+      final host = GameController(
+        storage: hostStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: firebaseClient),
+      );
+      await host.initialize();
+      await host.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.setRole(PlayerRole.hider);
+      await host.updateLobbyConfig(playerName: 'HostA', relayBaseUrl: firebaseUrl);
+      await host.finishHostSetupAndOpenLobby(roomCode: 'FBEND1');
+
+      await host.startGameFromLobby(hidingDurationSecondsOverride: 0);
+      await host.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      await host.endRoundAndPrepareNextRound(
+        bonusMinutes: 2,
+        baseElapsedSeconds: 180,
+      );
+
+      final guest = GameController(
+        storage: guestStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: firebaseClient),
+      );
+      await guest.initialize();
+      await guest.updateLobbyConfig(
+        enabled: true,
+        isHost: false,
+        roomCode: 'FBEND1',
+        relayBaseUrl: firebaseUrl,
+        liveSyncEnabled: true,
+      );
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guest.phase, GamePhase.lobby);
+      expect(guest.roundHistory.length, 1);
+
+      // Non-host cannot end game
+      final guestEnd = await guest.endGameAndDeleteFromRelay(
+        firebaseDeleteDelay: Duration.zero,
+      );
+      expect(guestEnd.isSuccess, isFalse);
+      expect(
+        deletedRoomPaths,
+        isNot(contains('/rooms/jetlag-hs-fbend1.json')),
+      );
+
+      // Host ends game (scheduled delay so guest can pull game_over first)
+      final hostEnd = await host.endGameAndDeleteFromRelay(
+        firebaseDeleteDelay: const Duration(seconds: 5),
+      );
+      expect(hostEnd.isSuccess, isTrue);
+      expect(host.phase, GamePhase.gameOver);
+      expect(controlsPosted.any((c) => c['action'] == 'game_over'), isTrue);
+
+      // Guest pulls game_over cleanly
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guest.phase, GamePhase.gameOver);
+      expect(guest.roundHistory.length, 1);
+
+      // Returning to Main Menu immediately flushes Firebase room deletion and resets phase
+      await host.finishEndedGameAndReturnToMenu();
+      expect(host.phase, GamePhase.setup);
+      expect(deletedRoomPaths, contains('/rooms/jetlag-hs-fbend1.json'));
+
+      host.dispose();
+      guest.dispose();
+    });
   });
+}
+
+class _MemoryStorageService extends GameStorageService {
+  List<JetLagGame> _games = const [];
+  String? _activeId;
+  AppThemeMode _themeMode = AppThemeMode.jetLag;
+  String? _defaultRelayUrl = GameLobbyState.legacyNtfyRelayBaseUrl;
+  List<String> _recentCities = const [];
+
+  @override
+  Future<({List<JetLagGame> games, String? activeGameId})> loadAll() async => (
+        games: _games
+            .map((g) => JetLagGame.fromJson(g.toJson()))
+            .toList(),
+        activeGameId: _activeId,
+      );
+
+  @override
+  Future<void> saveAll(List<JetLagGame> games, String activeGameId) async {
+    _games = games.map((g) => JetLagGame.fromJson(g.toJson())).toList();
+    _activeId = activeGameId;
+  }
+
+  @override
+  Future<AppThemeMode> loadThemeMode() async => _themeMode;
+
+  @override
+  Future<void> saveThemeMode(AppThemeMode mode) async {
+    _themeMode = mode;
+  }
+
+  @override
+  Future<String?> loadDefaultRelayUrl() async => _defaultRelayUrl;
+
+  @override
+  Future<void> saveDefaultRelayUrl(String url) async {
+    _defaultRelayUrl = url.trim().isEmpty ? null : url.trim();
+  }
+
+  @override
+  Future<List<String>> loadRecentRegionSearches() async => _recentCities;
+
+  @override
+  Future<void> saveRecentRegionSearches(List<String> cities) async {
+    _recentCities = List<String>.from(cities);
+  }
 }

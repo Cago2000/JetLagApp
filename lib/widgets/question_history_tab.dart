@@ -1,8 +1,10 @@
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/game_models.dart';
 import '../models/question_models.dart';
 import '../state/game_controller.dart';
+import 'hider_question_dialog.dart';
 import 'map_hud_widgets.dart';
 
 /// Displays all Radar, Thermometer, and Measuring questions with toggle & undo.
@@ -31,6 +33,113 @@ class QuestionHistoryTab extends StatelessWidget {
 
         Widget buildContent(BuildContext tabCtx) {
           final theme = Theme.of(tabCtx);
+          final displayEntries = <({int index, int? linkedOriginalIndex})>[];
+          var cursor = questions.length - 1;
+          while (cursor >= 0) {
+            final cur = questions[cursor];
+            if (cur.isRandomizedReplacement &&
+                cursor > 0 &&
+                questions[cursor - 1].isRandomizedReplaced) {
+              displayEntries.add((
+                index: cursor,
+                linkedOriginalIndex: cursor - 1,
+              ));
+              cursor -= 2;
+            } else {
+              displayEntries.add((index: cursor, linkedOriginalIndex: null));
+              cursor -= 1;
+            }
+          }
+
+          Widget buildCardAt(int index, {required double bottomMargin}) {
+            final q = questions[index];
+            final costMultiplier =
+                controller.questionCostMultiplierAt(index);
+            final costLabel = controller.formatQuestionCost(
+              q.type,
+              costMultiplier,
+            );
+            final isPreviewOn = q.isWaitingForAnswer &&
+                q is! PhotoQuestion &&
+                controller.isPendingQuestionPreviewEnabled(q.id);
+            return _QuestionCard(
+              number: index + 1,
+              repeatNumber: costMultiplier,
+              question: q,
+              costLabel: costLabel,
+              isHider: isHider,
+              isPreviewingPending: isPreviewOn,
+              hasHiderGps:
+                  controller.effectiveHiderGroupLocation != null,
+              hidePendingAnswer: hidePendingAnswer,
+              canHiderAnswerEarly:
+                  isHider && q.isWaitingForAnswer,
+              canVeto: isHider &&
+                  q.canBeVetoedOrRandomized &&
+                  controller.vetoTokens > 0,
+              canRandomize: isHider &&
+                  q.canBeVetoedOrRandomized &&
+                  controller.randomizeTokens > 0 &&
+                  controller.canRandomizeQuestion(q),
+              onVeto: () async {
+                final confirmed = await showConfirmPowerupDialog(
+                  tabCtx,
+                  isVeto: true,
+                  question: q,
+                  tokenCount: controller.vetoTokens,
+                );
+                if (!confirmed) return;
+                await controller.vetoQuestion(q.id);
+              },
+              onRandomize: () async {
+                final confirmed = await showConfirmPowerupDialog(
+                  tabCtx,
+                  isVeto: false,
+                  question: q,
+                  tokenCount: controller.randomizeTokens,
+                );
+                if (!confirmed) return;
+                await controller.randomizeQuestion(q.id);
+              },
+              bottomMargin: bottomMargin,
+              liveHiderAnswerLabel: isHider
+                  ? controller.livePendingAnswerLabel(q)
+                  : null,
+              onSendAutoAnswerEarly: () async {
+                final ok =
+                    await controller.answerQuestionEarly(q.id);
+                if (!ok && tabCtx.mounted) {
+                  ScaffoldMessenger.of(tabCtx).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Hider GPS is still unavailable — enable GPS to send the answer.',
+                      ),
+                    ),
+                  );
+                }
+              },
+              onToggle: () {
+                if (q.isWaitingForAnswer &&
+                    isHider &&
+                    !isPreviewOn &&
+                    controller.effectiveHiderGroupLocation == null) {
+                  ScaffoldMessenger.of(tabCtx).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Enable Hider GPS to preview this pending question on the map.',
+                      ),
+                    ),
+                  );
+                  return;
+                }
+                controller.toggleQuestionActive(q.id);
+              },
+              onDelete: isHider
+                  ? null
+                  : () => controller.removeQuestion(q.id),
+            );
+          }
+
           return Column(
             children: [
               Padding(
@@ -171,67 +280,27 @@ class QuestionHistoryTab extends StatelessWidget {
                       )
                     : ListView.builder(
                         padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                        itemCount: questions.length,
-                        itemBuilder: (context, revIndex) {
-                          final index = questions.length - 1 - revIndex;
-                          final q = questions[index];
-                          final costMultiplier =
-                              controller.questionCostMultiplierAt(index);
-                          final costLabel = controller.formatQuestionCost(
-                            q.type,
-                            costMultiplier,
-                          );
-                          final isPreviewOn = q.isWaitingForAnswer &&
-                              q is! PhotoQuestion &&
-                              controller.isPendingQuestionPreviewEnabled(q.id);
-                          return _QuestionCard(
-                            number: index + 1,
-                            repeatNumber: costMultiplier,
-                            question: q,
-                            costLabel: costLabel,
-                            isHider: isHider,
-                            isPreviewingPending: isPreviewOn,
-                            hasHiderGps:
-                                controller.effectiveHiderGroupLocation != null,
-                            hidePendingAnswer: hidePendingAnswer,
-                            canHiderAnswerEarly:
-                                isHider && q.isWaitingForAnswer,
-                            liveHiderAnswerLabel: isHider
-                                ? controller.livePendingAnswerLabel(q)
-                                : null,
-                            onSendAutoAnswerEarly: () async {
-                              final ok =
-                                  await controller.answerQuestionEarly(q.id);
-                              if (!ok && context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text(
-                                      'Hider GPS is still unavailable — enable GPS to send the answer.',
-                                    ),
-                                  ),
-                                );
-                              }
-                            },
-                            onToggle: () {
-                              if (q.isWaitingForAnswer &&
-                                  isHider &&
-                                  !isPreviewOn &&
-                                  controller.effectiveHiderGroupLocation ==
-                                      null) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text(
-                                      'Enable Hider GPS to preview this pending question on the map.',
-                                    ),
-                                  ),
-                                );
-                                return;
-                              }
-                              controller.toggleQuestionActive(q.id);
-                            },
-                            onDelete: isHider
-                                ? null
-                                : () => controller.removeQuestion(q.id),
+                        itemCount: displayEntries.length,
+                        itemBuilder: (context, itemIndex) {
+                          final entry = displayEntries[itemIndex];
+                          if (entry.linkedOriginalIndex == null) {
+                            return buildCardAt(entry.index, bottomMargin: 8);
+                          }
+                          final topQ = questions[entry.index];
+                          return _RandomizedPairConnector(
+                            topCard: buildCardAt(entry.index, bottomMargin: 0),
+                            bottomCard: buildCardAt(
+                              entry.linkedOriginalIndex!,
+                              bottomMargin: 8,
+                            ),
+                            arrow: SizedBox(
+                              key: Key('randomized_link_arrow_${topQ.id}'),
+                              width: 50,
+                              height: 38,
+                              child: const CustomPaint(
+                                painter: _ShuffleIntertwineUpArrowsPainter(),
+                              ),
+                            ),
                           );
                         },
                       ),
@@ -262,6 +331,11 @@ class _QuestionCard extends StatelessWidget {
     required this.hasHiderGps,
     required this.hidePendingAnswer,
     required this.canHiderAnswerEarly,
+    required this.canVeto,
+    required this.canRandomize,
+    required this.onVeto,
+    required this.onRandomize,
+    required this.bottomMargin,
     required this.liveHiderAnswerLabel,
     required this.onSendAutoAnswerEarly,
     required this.onToggle,
@@ -277,6 +351,11 @@ class _QuestionCard extends StatelessWidget {
   final bool hasHiderGps;
   final bool hidePendingAnswer;
   final bool canHiderAnswerEarly;
+  final bool canVeto;
+  final bool canRandomize;
+  final VoidCallback onVeto;
+  final VoidCallback onRandomize;
+  final double bottomMargin;
   final String? liveHiderAnswerLabel;
   final VoidCallback onSendAutoAnswerEarly;
   final VoidCallback onToggle;
@@ -284,13 +363,18 @@ class _QuestionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+
     final isPhoto = question is PhotoQuestion;
     final isMissingGps =
         !isPhoto && question.isAwaitingHiderGps && liveHiderAnswerLabel == null;
     final isHiddenWait =
         !isPhoto &&
         ((hidePendingAnswer && question.isWaitingForAnswer) || isMissingGps);
+    final isJetLag = isJetLagHudTheme(Theme.of(context));
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final answerBtnBg = (isJetLag || isDark)
+        ? jetLagLightBlueTagColor
+        : Colors.lightBlue.shade600;
     final pendingAmber =
         isDark ? Colors.amber.shade300 : Colors.amber.shade800;
     final tealAccent = isDark ? Colors.teal.shade300 : Colors.teal;
@@ -304,31 +388,31 @@ class _QuestionCard extends StatelessWidget {
         : isHiddenWait
             ? (Icons.hourglass_top, pendingAmber)
             : switch (question) {
-                RadarQuestion r => (
-                    Icons.radar,
-                    r.isHit ? tealAccent : redAccent,
-                  ),
-                ThermometerQuestion t => (
-                    Icons.thermostat,
-                    t.isHotter ? orangeAccent : blueAccent,
-                  ),
-                MeasuringQuestion m => (
-                    Icons.straighten,
-                    m.isCloser ? tealAccent : purpleAccent,
-                  ),
-                MatchingQuestion m => (
-                    Icons.compare_arrows,
-                    m.isSame ? tealAccent : purpleAccent,
-                  ),
-                TentacleQuestion t => (
-                    Icons.hub,
-                    t.isInRange ? tealAccent : redAccent,
-                  ),
-                PhotoQuestion p => (
-                    Icons.photo_camera,
-                    p.isAnswered ? tealAccent : pendingAmber,
-                  ),
-              };
+                        RadarQuestion r => (
+                            Icons.radar,
+                            r.isHit ? tealAccent : redAccent,
+                          ),
+                        ThermometerQuestion t => (
+                            Icons.thermostat,
+                            t.isHotter ? orangeAccent : blueAccent,
+                          ),
+                        MeasuringQuestion m => (
+                            Icons.straighten,
+                            m.isCloser ? tealAccent : purpleAccent,
+                          ),
+                        MatchingQuestion m => (
+                            Icons.compare_arrows,
+                            m.isSame ? tealAccent : purpleAccent,
+                          ),
+                        TentacleQuestion t => (
+                            Icons.hub,
+                            t.isInRange ? tealAccent : redAccent,
+                          ),
+                        PhotoQuestion p => (
+                            Icons.photo_camera,
+                            p.isAnswered ? tealAccent : pendingAmber,
+                          ),
+                      };
 
     final timeStr =
         '${question.createdAt.hour.toString().padLeft(2, '0')}:${question.createdAt.minute.toString().padLeft(2, '0')}';
@@ -336,30 +420,37 @@ class _QuestionCard extends StatelessWidget {
     final waitLabel =
         '${(waitSecs ~/ 60).toString().padLeft(2, '0')}:${(waitSecs % 60).toString().padLeft(2, '0')}';
     final hiderPreview = liveHiderAnswerLabel;
-    final (String? answerText, String statusText) = isPhoto
-        ? (question.isWaitingForAnswer
-            ? (null, 'Time left: $waitLabel  •  Send via chat  •  $timeStr')
-            : (question.answerLabel, timeStr))
-        : question.isHeldForMissingGps
-            ? (null, 'Held — waiting for Hider GPS  •  $timeStr')
-            : isMissingGps
-                ? (null, 'Waiting ($waitLabel)  •  Awaiting Hider GPS')
-                : question.isWaitingForAnswer
-                    ? (hidePendingAnswer
-                        ? (null, 'Waiting ($waitLabel)  •  $timeStr')
-                        : (
-                            hiderPreview ?? question.answerLabel,
-                            'Sends in $waitLabel',
-                          ))
-                    : (question.answerLabel, timeStr);
+    final (String? answerText, String statusText) = question.isVetoed
+        ? ('Vetoed', 'Next ask costs 2x  •  $timeStr')
+        : question.isRandomizedReplaced
+            ? ('Randomized', timeStr)
+            : isPhoto
+                ? (question.isWaitingForAnswer
+                    ? (null, 'Time left: $waitLabel  •  Send via chat  •  $timeStr')
+                    : (question.answerLabel, timeStr))
+                : question.isHeldForMissingGps
+                    ? (null, 'Held — waiting for Hider GPS  •  $timeStr')
+                    : isMissingGps
+                        ? (null, 'Waiting ($waitLabel)  •  Awaiting Hider GPS')
+                        : question.isWaitingForAnswer
+                            ? (hidePendingAnswer
+                                ? (null, 'Waiting ($waitLabel)  •  $timeStr')
+                                : (
+                                    hiderPreview ?? question.answerLabel,
+                                    'Sends in $waitLabel',
+                                  ))
+                            : (question.answerLabel, timeStr);
     final mutedStyle = Theme.of(context).textTheme.bodySmall?.copyWith(
           color: Theme.of(context).colorScheme.onSurfaceVariant,
         );
 
-    final switchValue =
-        question.isWaitingForAnswer ? isPreviewingPending : question.isActive;
-    final canToggleSwitch =
-        !question.isWaitingForAnswer || (isHider && (hasHiderGps || isPreviewingPending));
+    final switchValue = !question.isVetoed &&
+        !question.isRandomizedReplaced &&
+        (question.isWaitingForAnswer ? isPreviewingPending : question.isActive);
+    final canToggleSwitch = !question.isVetoed &&
+        !question.isRandomizedReplaced &&
+        (!question.isWaitingForAnswer ||
+            (isHider && (hasHiderGps || isPreviewingPending)));
 
     final baseTitle = question.popupTitle;
     final displayTitle = repeatNumber > 1
@@ -369,7 +460,7 @@ class _QuestionCard extends StatelessWidget {
         : baseTitle;
 
     return Card(
-      margin: const EdgeInsets.only(bottom: 8),
+      margin: EdgeInsets.only(bottom: bottomMargin),
       child: Opacity(
         opacity: (question.isWaitingForAnswer || question.isActive) ? 1.0 : 0.52,
         child: Padding(
@@ -482,11 +573,11 @@ class _QuestionCard extends StatelessWidget {
                           costLabel,
                           style: mutedStyle,
                         ),
-                        if (question is PhotoQuestion)
+                        if (question case final PhotoQuestion photo)
                           Padding(
                             padding: const EdgeInsets.only(top: 2),
                             child: Text(
-                              (question as PhotoQuestion).category.specification,
+                              photo.category.specification,
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ),
@@ -500,11 +591,10 @@ class _QuestionCard extends StatelessWidget {
                           ),
                         if (canHiderAnswerEarly) ...[
                           const SizedBox(height: 8),
-                          FilledButton.tonalIcon(
+                          FilledButton.icon(
                             style: FilledButton.styleFrom(
-                              backgroundColor:
-                                  isDark ? jetLagLightBlueTagColor : null,
-                              foregroundColor: isDark ? Colors.white : null,
+                              backgroundColor: answerBtnBg,
+                              foregroundColor: Colors.white,
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 12,
                                 vertical: 6,
@@ -524,16 +614,41 @@ class _QuestionCard extends StatelessWidget {
                             label: FittedBox(
                               fit: BoxFit.scaleDown,
                               child: Text(
-                                isPhoto
-                                    ? 'Mark Photo Answered'
-                                    : (isMissingGps
-                                        ? 'Enable GPS & Send Answer'
-                                        : 'Send Answer'),
+                                isPhoto ? 'Mark Photo Answered' : 'Answer',
                                 maxLines: 1,
                                 softWrap: false,
                               ),
                             ),
                           ),
+                          if (canVeto || canRandomize) ...[
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                if (canVeto)
+                                  buildPowerupFilledButton(
+                                    buttonKey: Key('card_veto_${question.id}'),
+                                    label: 'Veto',
+                                    icon: Icons.block,
+                                    backgroundColor: jetLagPowerupVetoRed,
+                                    compact: true,
+                                    onPressed: onVeto,
+                                  ),
+                                if (canRandomize)
+                                  buildPowerupFilledButton(
+                                    buttonKey:
+                                        Key('card_randomize_${question.id}'),
+                                    label: 'Randomize',
+                                    icon: Icons.shuffle,
+                                    backgroundColor:
+                                        jetLagPowerupRandomizeOrange,
+                                    compact: true,
+                                    onPressed: onRandomize,
+                                  ),
+                              ],
+                            ),
+                          ],
                         ],
                       ],
                     ),
@@ -546,4 +661,156 @@ class _QuestionCard extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Paints two intertwining upward orange arrows (like the shuffle icon
+/// pointing up) centered on the seam between the initial randomized-out question
+/// and the replacement directly above it.
+class _ShuffleIntertwineUpArrowsPainter extends CustomPainter {
+  const _ShuffleIntertwineUpArrowsPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final leftX = 14.0;
+    final rightX = size.width - 14.0;
+    final bottomY = size.height - 2.0;
+    const tipY = 2.0;
+    const stemTopY = 11.0;
+
+    final haloPaint = Paint()
+      ..color = const Color(0xFF1A2634)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 8.4
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final strandPaint = Paint()
+      ..color = jetLagPowerupRandomizeOrange
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 4.4
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final headHalo = Paint()
+      ..color = const Color(0xFF1A2634)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.2
+      ..strokeJoin = StrokeJoin.round;
+
+    final headFill = Paint()
+      ..color = jetLagPowerupRandomizeOrange
+      ..style = PaintingStyle.fill;
+
+    Path headAt(double cx) => Path()
+      ..moveTo(cx, tipY)
+      ..lineTo(cx + 7.0, stemTopY + 1.0)
+      ..lineTo(cx - 7.0, stemTopY + 1.0)
+      ..close();
+
+    // Strand 1 (bottom-right -> top-left) goes underneath at the crossing
+    final underPath = Path()
+      ..moveTo(rightX, bottomY)
+      ..cubicTo(
+        rightX,
+        size.height * 0.62,
+        leftX,
+        size.height * 0.50,
+        leftX,
+        stemTopY,
+      );
+    final underHead = headAt(leftX);
+    canvas.drawPath(underPath, haloPaint);
+    canvas.drawPath(underHead, headHalo);
+    canvas.drawPath(underPath, strandPaint);
+    canvas.drawPath(underHead, headFill);
+
+    // Strand 2 (bottom-left -> top-right) weaves cleanly over the crossing
+    final overPath = Path()
+      ..moveTo(leftX, bottomY)
+      ..cubicTo(
+        leftX,
+        size.height * 0.62,
+        rightX,
+        size.height * 0.50,
+        rightX,
+        stemTopY,
+      );
+    final overHead = headAt(rightX);
+    canvas.drawPath(overPath, haloPaint);
+    canvas.drawPath(overHead, headHalo);
+    canvas.drawPath(overPath, strandPaint);
+    canvas.drawPath(overHead, headFill);
+  }
+
+  @override
+  bool shouldRepaint(covariant _ShuffleIntertwineUpArrowsPainter oldDelegate) =>
+      false;
+}
+
+class _RandomizedPairParentData extends ContainerBoxParentData<RenderBox> {}
+
+/// Lays out a randomized replacement card above its original card and paints a
+/// centered upward arrow overlapping both cards across the seam.
+class _RandomizedPairConnector extends MultiChildRenderObjectWidget {
+  _RandomizedPairConnector({
+    required Widget topCard,
+    required Widget bottomCard,
+    required Widget arrow,
+  }) : super(children: [topCard, bottomCard, arrow]);
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderRandomizedPairConnector();
+}
+
+class _RenderRandomizedPairConnector extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _RandomizedPairParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _RandomizedPairParentData> {
+  static const double _cardGap = 6.0;
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _RandomizedPairParentData) {
+      child.parentData = _RandomizedPairParentData();
+    }
+  }
+
+  @override
+  void performLayout() {
+    final top = firstChild!;
+    final bottom = childAfter(top)!;
+    final arrow = childAfter(bottom)!;
+
+    final cardConstraints = constraints.loosen();
+    top.layout(cardConstraints, parentUsesSize: true);
+    bottom.layout(cardConstraints, parentUsesSize: true);
+    arrow.layout(const BoxConstraints(), parentUsesSize: true);
+
+    final width = constraints.hasBoundedWidth
+        ? constraints.maxWidth
+        : top.size.width;
+    (top.parentData! as _RandomizedPairParentData).offset = Offset.zero;
+    (bottom.parentData! as _RandomizedPairParentData).offset = Offset(
+      0,
+      top.size.height + _cardGap,
+    );
+    (arrow.parentData! as _RandomizedPairParentData).offset = Offset(
+      (width - arrow.size.width) / 2,
+      top.size.height + _cardGap / 2 - arrow.size.height / 2,
+    );
+
+    size = constraints.constrain(
+      Size(width, top.size.height + _cardGap + bottom.size.height),
+    );
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    defaultPaint(context, offset);
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
 }

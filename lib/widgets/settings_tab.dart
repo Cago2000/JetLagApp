@@ -4,7 +4,6 @@ import '../models/game_models.dart';
 import '../models/question_models.dart';
 import '../state/game_controller.dart';
 import 'map_hud_widgets.dart';
-import 'round_time_bonus_screen.dart';
 
 /// User-facing visual settings tab.
 class SettingsTab extends StatelessWidget {
@@ -130,11 +129,24 @@ class SettingsTab extends StatelessWidget {
                             if (confirmed == true && panelCtx.mounted) {
                               final baseElapsed =
                                   controller.effectiveRunElapsedSeconds;
-                              await openRoundTimeBonusPage(
-                                panelCtx,
-                                controller,
+                              final res = await controller
+                                  .beginRoundOverTimeBonus(
                                 baseElapsedSeconds: baseElapsed,
                               );
+                              if (!res.isSuccess &&
+                                  panelCtx.mounted &&
+                                  controller.phase != GamePhase.endingRound &&
+                                  controller.phase != GamePhase.lobby) {
+                                ScaffoldMessenger.of(panelCtx).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      res.errorMessage ??
+                                          'Could not end round.',
+                                    ),
+                                    backgroundColor: Colors.red.shade700,
+                                  ),
+                                );
+                              }
                             }
                           },
                           icon: const Icon(Icons.flag),

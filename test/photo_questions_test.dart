@@ -1,9 +1,16 @@
+import 'dart:convert';
+
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:jetlag_app/main.dart';
+import 'package:jetlag_app/models/game_models.dart';
 import 'package:jetlag_app/models/geo_models.dart';
 import 'package:jetlag_app/models/lobby_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
+import 'package:jetlag_app/models/station_models.dart';
+import 'package:jetlag_app/services/lobby_sync_service.dart';
 import 'package:jetlag_app/services/local_notification_service.dart';
 import 'package:jetlag_app/services/location_service.dart';
 import 'package:jetlag_app/state/game_controller.dart';
@@ -41,6 +48,11 @@ class _RecordingNotificationService extends LocalNotificationService {
     bool? autoCancel,
     bool onlyAlertOnce = false,
     bool includeAnswerAction = false,
+    bool includeVetoAction = false,
+    bool vetoArmed = false,
+    bool includeRandomizeAction = false,
+    bool randomizeArmed = false,
+    bool includeDismissAction = false,
     int? countdownToEpochMs,
     String? payload,
   }) async {
@@ -243,7 +255,13 @@ void main() {
       find.text(PhotoCategory.theSky.specification),
       findsOneWidget,
     );
-    expect(find.text('Wait'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.widgetWithText(OutlinedButton, 'Wait'),
+      ),
+      findsOneWidget,
+    );
     expect(find.text('Mark Answered'), findsOneWidget);
 
     // Tap Wait -> timer keeps running
@@ -372,5 +390,109 @@ void main() {
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
     controller.dispose();
+  });
+
+  testWidgets(
+      'Photo Answered push uses "Sent Photo of: [category]" and Photo Answered popup omits bottom text',
+      (tester) async {
+    final rooms = <String, List<String>>{};
+    final sharedClient = MockClient((req) async {
+      final topic = req.url.pathSegments.isNotEmpty
+          ? req.url.pathSegments.first
+          : 'default';
+      final list = rooms.putIfAbsent(topic, () => <String>[]);
+      if (req.method == 'POST') {
+        list.add(req.body);
+        return http.Response('{"id":"ok"}', 200);
+      }
+      final ndjson = list
+          .asMap()
+          .entries
+          .map(
+            (e) => jsonEncode({
+              'event': 'message',
+              'time': 10000 + e.key,
+              'message': e.value,
+            }),
+          )
+          .join('\n');
+      return http.Response(ndjson, 200);
+    });
+
+    SharedPreferences.setMockInitialValues({
+      'jetlag_default_relay_url_v1': GameLobbyState.legacyNtfyRelayBaseUrl,
+    });
+    final hider = GameController(
+      locationService: _FakeLocationService(),
+      lobbySyncService: LobbySyncService(client: sharedClient),
+      notificationService: _RecordingNotificationService(),
+    );
+    await hider.initialize();
+    await hider.setGameSize(GameSize.small);
+    await hider.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      15000,
+    );
+    await hider.setStationSourceMode(StationSourceMode.custom);
+    await hider.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+    await hider.setRole(PlayerRole.hider);
+    await hider.finishHostSetupAndOpenLobby(roomCode: 'PHOTO1');
+
+    SharedPreferences.setMockInitialValues({
+      'jetlag_default_relay_url_v1': GameLobbyState.legacyNtfyRelayBaseUrl,
+    });
+    final seekerNotifs = _RecordingNotificationService();
+    final seeker = GameController(
+      locationService: _FakeLocationService(),
+      lobbySyncService: LobbySyncService(client: sharedClient),
+      notificationService: seekerNotifs,
+    );
+    await seeker.initialize();
+    await seeker.joinLobbyAndPullSetup('PHOTO1');
+    await seeker.setRole(PlayerRole.seeker);
+    await hider.startGameFromLobby(hidingDurationSecondsOverride: 0);
+    await hider.confirmHidingZoneAndStartPlaying(
+      station: const GeoPoint(47.3779, 8.5402),
+    );
+    await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+    expect(seeker.phase, GamePhase.playing);
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: seeker,
+        mapBuilder: _mockMapBuilder,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final pending = await seeker.addPhotoQuestion(
+      category: PhotoCategory.theSky,
+    );
+    await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+    await hider.answerQuestionEarly(pending.id, outcome: true);
+
+    await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+    await tester.pumpAndSettle();
+
+    expect(
+      seekerNotifs.sent.any(
+        (n) =>
+            n.title == 'Photo Answered' && n.body == 'Sent Photo of: The Sky',
+      ),
+      isTrue,
+    );
+    expect(find.text('Photo Answered'), findsOneWidget);
+    expect(find.text('Photo sent (cleared early)'), findsOneWidget);
+    expect(
+      find.text('The Hider marked this photo question as answered in chat.'),
+      findsNothing,
+    );
+    expect(find.text('Marked as answered and synced to Seekers.'), findsNothing);
+
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+
+    hider.dispose();
+    seeker.dispose();
   });
 }

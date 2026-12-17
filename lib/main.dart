@@ -12,6 +12,7 @@ import 'services/local_notification_service.dart';
 import 'services/notification_action_bridge.dart';
 import 'state/game_controller.dart';
 import 'widgets/debug_menu_sheet.dart';
+import 'widgets/game_podium_screen.dart';
 import 'widgets/hider_question_dialog.dart';
 import 'widgets/hiding_timer_screen.dart';
 import 'widgets/hiding_zone_select_screen.dart';
@@ -19,6 +20,7 @@ import 'widgets/lobby_sheet.dart';
 import 'widgets/map_hud_widgets.dart';
 import 'widgets/map_tracker_tab.dart';
 import 'widgets/question_history_tab.dart';
+import 'widgets/round_time_bonus_screen.dart';
 import 'widgets/settings_tab.dart';
 import 'widgets/start_flow_screen.dart';
 import 'widgets/timers_and_cards_tab.dart';
@@ -68,6 +70,7 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
   int _tabIndex = 0;
   late bool _showingHome;
   int _lastRoundNumber = 1;
+  GamePhase? _lastPhase;
 
   @override
   void initState() {
@@ -291,8 +294,67 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
       );
       return;
     }
+    if ((actionId == LocalNotificationService.vetoQuestionActionId ||
+            actionId == LocalNotificationService.confirmVetoQuestionActionId ||
+            actionId == LocalNotificationService.randomizeQuestionActionId ||
+            actionId ==
+                LocalNotificationService.confirmRandomizeQuestionActionId ||
+            actionId == LocalNotificationService.cancelPowerupActionId) &&
+        payload.startsWith('pending:')) {
+      final executed = await _controller.handleNotificationAction(
+        payload: payload,
+        actionId: actionId,
+      );
+      if (!mounted) return;
+      if (executed &&
+          (actionId == LocalNotificationService.confirmVetoQuestionActionId ||
+              actionId ==
+                  LocalNotificationService.confirmRandomizeQuestionActionId)) {
+        _scaffoldMessengerKey.currentState?.showSnackBar(
+          SnackBar(
+            content: Text(
+              actionId == LocalNotificationService.confirmVetoQuestionActionId
+                  ? 'Question vetoed'
+                  : 'Question randomized',
+            ),
+          ),
+        );
+      }
+      return;
+    }
     if (payload.startsWith('pending:')) {
       final qId = payload.substring('pending:'.length);
+      if (_controller.activeGame.role == PlayerRole.seeker &&
+          !_showingAlertPopup) {
+        final randomizedAlert = _controller.pendingSeekerRandomizedAlerts
+            .where((a) => a.replacement.id == qId)
+            .firstOrNull;
+        if (randomizedAlert != null) {
+          if (_showingHome) {
+            setState(() => _showingHome = false);
+          }
+          _controller.dismissSeekerRandomizedAlert(qId);
+          _showingAlertPopup = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) async {
+            final navCtx = _navigatorKey.currentContext;
+            if (navCtx == null || !mounted) {
+              _showingAlertPopup = false;
+              return;
+            }
+            try {
+              await showQuestionRandomizedPopup(
+                navCtx,
+                _controller,
+                randomizedAlert,
+              );
+            } finally {
+              _showingAlertPopup = false;
+              _maybeShowAlertPopup();
+            }
+          });
+          return;
+        }
+      }
       final pending = _controller.activeGame.questions
           .where((q) => q.id == qId && q.isWaitingForAnswer)
           .firstOrNull;
@@ -335,6 +397,7 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
         }
         final isHider = _controller.activeGame.role == PlayerRole.hider;
         _controller.dismissSeekerAnswerAlert(answered.id);
+        _controller.dismissSeekerRandomizedAlert(answered.id);
         _controller.dismissHiderAnswerAlert(answered.id);
         _showingAlertPopup = true;
         WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -350,6 +413,46 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
               answered,
               isHider: isHider,
             );
+          } finally {
+            _showingAlertPopup = false;
+            _maybeShowAlertPopup();
+          }
+        });
+        return;
+      }
+      setState(() {
+        _showingHome = false;
+        _tabIndex = 1;
+      });
+      return;
+    }
+    if (actionId == LocalNotificationService.dismissVetoActionId &&
+        payload.startsWith('vetoed:')) {
+      await _controller.handleNotificationAction(
+        payload: payload,
+        actionId: actionId,
+      );
+      return;
+    }
+    if (payload.startsWith('vetoed:')) {
+      final qId = payload.substring('vetoed:'.length);
+      final vetoed = _controller.activeGame.questions
+          .where((q) => q.id == qId && q.isVetoed)
+          .firstOrNull;
+      if (vetoed != null && !_showingAlertPopup) {
+        if (_showingHome) {
+          setState(() => _showingHome = false);
+        }
+        _controller.dismissSeekerVetoAlert(vetoed.id);
+        _showingAlertPopup = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          final navCtx = _navigatorKey.currentContext;
+          if (navCtx == null || !mounted) {
+            _showingAlertPopup = false;
+            return;
+          }
+          try {
+            await showQuestionVetoedPopup(navCtx, _controller, vetoed);
           } finally {
             _showingAlertPopup = false;
             _maybeShowAlertPopup();
@@ -405,6 +508,48 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
       return;
     }
     if (_controller.activeGame.role == PlayerRole.seeker) {
+      final vetoed = _controller.pendingSeekerVetoAlerts.firstOrNull;
+      if (vetoed != null) {
+        _controller.dismissSeekerVetoAlert(vetoed.id);
+        _showingAlertPopup = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          final navCtx = _navigatorKey.currentContext;
+          if (navCtx == null || !mounted) {
+            _showingAlertPopup = false;
+            return;
+          }
+          try {
+            await showQuestionVetoedPopup(navCtx, _controller, vetoed);
+          } finally {
+            _showingAlertPopup = false;
+            _maybeShowAlertPopup();
+          }
+        });
+        return;
+      }
+      final randomized = _controller.pendingSeekerRandomizedAlerts.firstOrNull;
+      if (randomized != null) {
+        _controller.dismissSeekerRandomizedAlert(randomized.replacement.id);
+        _showingAlertPopup = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          final navCtx = _navigatorKey.currentContext;
+          if (navCtx == null || !mounted) {
+            _showingAlertPopup = false;
+            return;
+          }
+          try {
+            await showQuestionRandomizedPopup(
+              navCtx,
+              _controller,
+              randomized,
+            );
+          } finally {
+            _showingAlertPopup = false;
+            _maybeShowAlertPopup();
+          }
+        });
+        return;
+      }
       final arrived = _controller.pendingSeekerAnswerAlerts.firstOrNull;
       if (arrived != null) {
         _controller.dismissSeekerAnswerAlert(arrived.id);
@@ -802,14 +947,35 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
             _lastRoundNumber = game.roundNumber;
             _tabIndex = 0;
           }
+          if (game.phase == GamePhase.gameOver &&
+              _lastPhase != GamePhase.gameOver) {
+            _showingHome = false;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) {
+                _navigatorKey.currentState?.popUntil((route) => route.isFirst);
+              }
+            });
+          }
+          _lastPhase = game.phase;
           if (_showingHome) {
             return StartFlowScreen(
               controller: _controller,
               mapBuilder: widget.mapBuilder,
               initialStep: StartFlowStep.lobbyRoleChoice,
-              onResumeActiveGame: game.phase != GamePhase.setup
+              onResumeActiveGame: game.phase != GamePhase.setup &&
+                      game.phase != GamePhase.gameOver
                   ? () {
                       setState(() => _showingHome = false);
+                      if (game.lobby.enabled &&
+                          game.lobby.liveSyncEnabled &&
+                          game.lobby.roomCode.trim().isNotEmpty) {
+                        unawaited(
+                          _controller.syncLobbyNow(
+                            fetchLocationFirst: false,
+                            forcePoll: true,
+                          ),
+                        );
+                      }
                       WidgetsBinding.instance.addPostFrameCallback((_) {
                         if (mounted) _maybeShowAlertPopup();
                       });
@@ -845,6 +1011,30 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
               controller: _controller,
               mapBuilder: widget.mapBuilder,
               onReturnToMainMenu: () => _confirmReturnToMainMenu(context),
+            );
+          }
+          if (game.phase == GamePhase.endingRound) {
+            if (game.role == PlayerRole.hider) {
+              return RoundTimeBonusScreen(
+                controller: _controller,
+                baseElapsedSeconds: game.runElapsedSeconds,
+                onReturnToMainMenu: () => _confirmReturnToMainMenu(context),
+              );
+            }
+            return RoundBonusWaitingScreen(
+              controller: _controller,
+              onReturnToMainMenu: () => _confirmReturnToMainMenu(context),
+            );
+          }
+          if (game.phase == GamePhase.gameOver) {
+            return GamePodiumScreen(
+              controller: _controller,
+              onReturnToMainMenu: () async {
+                await _controller.finishEndedGameAndReturnToMenu();
+                if (mounted) {
+                  setState(() => _showingHome = true);
+                }
+              },
             );
           }
 
