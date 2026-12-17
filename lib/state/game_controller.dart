@@ -81,6 +81,11 @@ class RegionDataLoadResult {
 }
 
 /// Central reactive state controller for the Jet Lag Hide & Seek app.
+typedef RandomizedQuestionAlert = ({
+  TrackedQuestion? original,
+  TrackedQuestion replacement,
+});
+
 abstract class _GameControllerBase extends ChangeNotifier {
   _GameControllerBase({
     GameStorageService? storage,
@@ -117,6 +122,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   late JetLagGame _activeGame;
   String? _stashedRunningGameId;
   String? _draftHostGameId;
+  String? _draftJoinGameId;
   RegionAnalysis _analysis = const RegionAnalysis.empty();
 
   bool _isInitialized = false;
@@ -192,6 +198,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
   bool _hasPendingSetupPublish = false;
   bool _hasPendingPresencePublish = false;
   String? _lastPublishedPresenceSignature;
+  Timer? _firebaseDeleteTimer;
+  ({String roomCode, String relayBaseUrl})? _pendingFirebaseRoomDelete;
 
   // Interactive map placement / draft state
   MapPlacementTool _activeTool = MapPlacementTool.none;
@@ -227,13 +235,20 @@ abstract class _GameControllerBase extends ChangeNotifier {
   final Set<String> _notifiedSeekerCurseIds = <String>{};
   final List<TrackedQuestion> _pendingSeekerAnswerAlerts = <TrackedQuestion>[];
   final List<TrackedQuestion> _pendingHiderAnswerAlerts = <TrackedQuestion>[];
+  final List<TrackedQuestion> _pendingSeekerVetoAlerts = <TrackedQuestion>[];
+  final List<RandomizedQuestionAlert> _pendingSeekerRandomizedAlerts =
+      <RandomizedQuestionAlert>[];
   final Set<String> _notifiedHiderQuestionIds = <String>{};
   final Set<String> _notifiedSeekerPendingQuestionIds = <String>{};
   final Set<String> _notifiedHeldGpsQuestionIds = <String>{};
   final Set<String> _notifiedSeekerAnswerIds = <String>{};
   final Set<String> _notifiedHiderAnswerIds = <String>{};
+  final Set<String> _notifiedSeekerVetoIds = <String>{};
+  final Set<String> _notifiedSeekerRandomizedIds = <String>{};
   final Set<String> _waitAcknowledgedQuestionIds = <String>{};
+  final Set<String> _dismissedVetoPopupIds = <String>{};
   final Map<String, int> _activePendingNotificationIds = <String, int>{};
+  final Map<String, String> _armedPushActionByQuestion = <String, String>{};
 
   Timer? _ticker;
   Timer? _lobbyTimer;
@@ -328,6 +343,28 @@ abstract class _GameControllerBase extends ChangeNotifier {
       List.unmodifiable(_pendingSeekerAnswerAlerts);
   List<TrackedQuestion> get pendingHiderAnswerAlerts =>
       List.unmodifiable(_pendingHiderAnswerAlerts);
+  List<TrackedQuestion> get pendingSeekerVetoAlerts =>
+      List.unmodifiable(_pendingSeekerVetoAlerts);
+  List<RandomizedQuestionAlert> get pendingSeekerRandomizedAlerts =>
+      List.unmodifiable(_pendingSeekerRandomizedAlerts);
+  int get vetoTokens => _activeGame.vetoTokens;
+  int get randomizeTokens => _activeGame.randomizeTokens;
+
+  Future<void> adjustVetoTokens(int delta) async {
+    if (_activeGame.role != PlayerRole.hider) return;
+    final next = (_activeGame.vetoTokens + delta).clamp(0, 99);
+    if (next == _activeGame.vetoTokens) return;
+    await _updateActiveGame(_activeGame.copyWith(vetoTokens: next));
+    notifyListeners();
+  }
+
+  Future<void> adjustRandomizeTokens(int delta) async {
+    if (_activeGame.role != PlayerRole.hider) return;
+    final next = (_activeGame.randomizeTokens + delta).clamp(0, 99);
+    if (next == _activeGame.randomizeTokens) return;
+    await _updateActiveGame(_activeGame.copyWith(randomizeTokens: next));
+    notifyListeners();
+  }
 
   void setOnNotificationResponse(
     void Function(String? payload, String? actionId)? handler,
@@ -338,20 +375,80 @@ abstract class _GameControllerBase extends ChangeNotifier {
   bool isQuestionWaitAcknowledged(String questionId) =>
       _waitAcknowledgedQuestionIds.contains(questionId);
 
-  /// Handles interactive notification actions ("Send Answer" or "Wait" on a
-  /// pending Hider question notification).
+  bool isVetoPopupDismissed(String questionId) =>
+      _dismissedVetoPopupIds.contains(questionId);
+
+  /// Handles interactive notification actions ("Send Answer", "Wait",
+  /// two-tap "Veto", two-tap "Randomize", and "OK" on Seeker veto alert).
   Future<bool> handleNotificationAction({
     required String? payload,
     required String? actionId,
   }) async {
-    if (payload == null || !payload.startsWith('pending:')) {
+    if (payload == null) return false;
+    if (payload.startsWith('vetoed:') &&
+        actionId == LocalNotificationService.dismissVetoActionId) {
+      final qId = payload.substring('vetoed:'.length);
+      _dismissedVetoPopupIds.add(qId);
+      dismissSeekerVetoAlert(qId);
+      unawaited(
+        _notificationService.cancel(
+          GameController.answeredQuestionNotificationId(qId),
+        ),
+      );
+      notifyListeners();
+      return true;
+    }
+    if (!payload.startsWith('pending:')) {
       return false;
     }
     final qId = payload.substring('pending:'.length);
     if (actionId == LocalNotificationService.answerQuestionActionId) {
+      _armedPushActionByQuestion.remove(qId);
       return answerQuestionEarly(qId);
     }
+    if (actionId == LocalNotificationService.vetoQuestionActionId) {
+      final q = _activeGame.questions.where((e) => e.id == qId).firstOrNull;
+      if (q == null || !q.canBeVetoedOrRandomized || vetoTokens <= 0) {
+        return false;
+      }
+      _armedPushActionByQuestion[qId] = 'veto';
+      _showPendingQuestionNotification(q, isHider: true, onlyAlertOnce: true);
+      notifyListeners();
+      return true;
+    }
+    if (actionId == LocalNotificationService.confirmVetoQuestionActionId) {
+      _armedPushActionByQuestion.remove(qId);
+      return vetoQuestion(qId);
+    }
+    if (actionId == LocalNotificationService.randomizeQuestionActionId) {
+      final q = _activeGame.questions.where((e) => e.id == qId).firstOrNull;
+      if (q == null ||
+          !q.canBeVetoedOrRandomized ||
+          randomizeTokens <= 0 ||
+          !canRandomizeQuestion(q)) {
+        return false;
+      }
+      _armedPushActionByQuestion[qId] = 'randomize';
+      _showPendingQuestionNotification(q, isHider: true, onlyAlertOnce: true);
+      notifyListeners();
+      return true;
+    }
+    if (actionId == LocalNotificationService.confirmRandomizeQuestionActionId) {
+      _armedPushActionByQuestion.remove(qId);
+      final replacement = await randomizeQuestion(qId);
+      return replacement != null;
+    }
+    if (actionId == LocalNotificationService.cancelPowerupActionId) {
+      _armedPushActionByQuestion.remove(qId);
+      final q = _activeGame.questions.where((e) => e.id == qId).firstOrNull;
+      if (q != null && q.isWaitingForAnswer) {
+        _showPendingQuestionNotification(q, isHider: true, onlyAlertOnce: true);
+      }
+      notifyListeners();
+      return true;
+    }
     if (actionId == LocalNotificationService.waitQuestionActionId) {
+      _armedPushActionByQuestion.remove(qId);
       _waitAcknowledgedQuestionIds.add(qId);
       notifyListeners();
       return true;
@@ -365,6 +462,15 @@ abstract class _GameControllerBase extends ChangeNotifier {
 
   void dismissHiderAnswerAlert(String questionId) {
     _pendingHiderAnswerAlerts.removeWhere((q) => q.id == questionId);
+  }
+
+  void dismissSeekerVetoAlert(String questionId) {
+    _pendingSeekerVetoAlerts.removeWhere((q) => q.id == questionId);
+  }
+
+  void dismissSeekerRandomizedAlert(String replacementId) {
+    _pendingSeekerRandomizedAlerts
+        .removeWhere((a) => a.replacement.id == replacementId);
   }
 
   bool get hasPendingQuestionAnswer =>
@@ -538,7 +644,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
     final key = questions[index].costKey;
     var count = 0;
     for (var i = 0; i <= index; i++) {
-      if (questions[i].costKey == key) count++;
+      if (questions[i].costKey == key && !questions[i].isRandomizedReplaced) {
+        count++;
+      }
     }
     return count < 1 ? 1 : count;
   }
@@ -552,8 +660,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
 
   /// 1-based repeat cost multiplier if a new question with [costKey] is asked now.
   int nextQuestionCostMultiplier(String costKey) {
-    final existingCount =
-        _activeGame.questions.where((q) => q.costKey == costKey).length;
+    final existingCount = _activeGame.questions
+        .where((q) => q.costKey == costKey && !q.isRandomizedReplaced)
+        .length;
     return existingCount + 1;
   }
 
@@ -730,13 +839,15 @@ abstract class _GameControllerBase extends ChangeNotifier {
       _activeGame.lobby.enabled &&
       (_activeGame.phase == GamePhase.hiding ||
           _activeGame.phase == GamePhase.selectingZone ||
-          _activeGame.phase == GamePhase.playing);
+          _activeGame.phase == GamePhase.playing ||
+          _activeGame.phase == GamePhase.endingRound);
   bool get hasFirstRoundStarted =>
       _activeGame.roundNumber > 1 ||
       _activeGame.roundHistory.isNotEmpty ||
       _activeGame.phase == GamePhase.hiding ||
       _activeGame.phase == GamePhase.selectingZone ||
-      _activeGame.phase == GamePhase.playing;
+      _activeGame.phase == GamePhase.playing ||
+      _activeGame.phase == GamePhase.endingRound;
   bool get isPlayerNameLocked =>
       _activeGame.lobby.enabled && hasFirstRoundStarted;
   bool get isRoomCodeLocked =>
@@ -1014,6 +1125,14 @@ abstract class _GameControllerBase extends ChangeNotifier {
     }
     _isInitialized = true;
     notifyListeners();
+    final l = _activeGame.lobby;
+    if (l.enabled &&
+        l.liveSyncEnabled &&
+        l.roomCode.trim().isNotEmpty &&
+        _activeGame.phase != GamePhase.setup &&
+        _activeGame.phase != GamePhase.gameOver) {
+      unawaited(syncLobbyNow(fetchLocationFirst: false, forcePoll: true));
+    }
   }
 
   @override
@@ -1021,6 +1140,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     _isDisposed = true;
     _ticker?.cancel();
     _lobbyTimer?.cancel();
+    _firebaseDeleteTimer?.cancel();
     _stopFirebaseStream();
     unawaited(_stopBackgroundLocationTracking());
     _themeModeNotifier.dispose();
@@ -1040,6 +1160,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
         l.liveSyncEnabled &&
         l.roomCode.trim().isNotEmpty &&
         _activeGame.phase != GamePhase.setup &&
+        _activeGame.phase != GamePhase.gameOver &&
         !_isSyncingLobby &&
         !_isLobbyBackedOff) {
       unawaited(syncLobbyNow(fetchLocationFirst: false));
@@ -1167,6 +1288,14 @@ abstract class _GameControllerBase extends ChangeNotifier {
     String questionId, {
     bool? outcome,
   });
+  bool canRandomizeQuestion(TrackedQuestion question);
+  Future<bool> vetoQuestion(String questionId);
+  Future<TrackedQuestion?> randomizeQuestion(String questionId);
+  void _showPendingQuestionNotification(
+    TrackedQuestion q, {
+    required bool isHider,
+    bool onlyAlertOnce = false,
+  });
   void clearQuestionDrafts();
   Future<void> completeHidingTimerNow({bool broadcastToLobby = false});
   Future<void> createGame({
@@ -1255,11 +1384,13 @@ abstract class _GameControllerBase extends ChangeNotifier {
     final isActiveRoundRunning = _activeGame.runTimerRunning &&
         (_activeGame.phase == GamePhase.selectingZone ||
             _activeGame.phase == GamePhase.playing);
+    final hidingExpired = _activeGame.phase == GamePhase.hiding &&
+        _activeGame.hidingTimer.effectiveRemainingSeconds() <= 0;
     final needsTick = _activeGame.questionTimer.isRunning ||
         hasActiveQuestionCountdown ||
         isActiveRoundRunning ||
         (_activeGame.phase == GamePhase.hiding &&
-            _activeGame.hidingTimer.isRunning);
+            (_activeGame.hidingTimer.isRunning || hidingExpired));
     if (needsTick && _ticker == null) {
       _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
         if (_activeGame.phase == GamePhase.hiding &&
@@ -1351,7 +1482,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
     final needsLobbyPoll = l.enabled &&
         l.liveSyncEnabled &&
         l.roomCode.trim().isNotEmpty &&
-        _activeGame.phase != GamePhase.setup;
+        _activeGame.phase != GamePhase.setup &&
+        _activeGame.phase != GamePhase.gameOver;
     _syncFirebaseStream(l, needsLobbyPoll);
     if (needsLobbyPoll && _lobbyTimer == null) {
       // Firebase uses real-time SSE streaming with a gentle 15s fallback heartbeat;
@@ -1388,9 +1520,10 @@ abstract class _GameControllerBase extends ChangeNotifier {
 
   Future<void> _persist() async {
     final persistedActiveId = _stashedRunningGameId ?? _activeGame.id;
-    final persistedGames = _draftHostGameId == null
+    final omittedDraftId = _draftHostGameId ?? _draftJoinGameId;
+    final persistedGames = omittedDraftId == null
         ? _games
-        : _games.where((g) => g.id != _draftHostGameId).toList();
+        : _games.where((g) => g.id != omittedDraftId).toList();
     await _storage.saveAll(persistedGames, persistedActiveId);
   }
 }

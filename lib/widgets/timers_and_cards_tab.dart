@@ -27,9 +27,51 @@ class TimersAndCardsTab extends StatelessWidget {
           final theme = Theme.of(tabCtx);
           return Column(
             children: [
+              if (isHider)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  child: Card(
+                    margin: EdgeInsets.zero,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _QuestionTokenStepper(
+                            tokenKeyPrefix: 'veto',
+                            label: 'Veto',
+                            icon: Icons.block,
+                            accentColor: Colors.redAccent.shade100,
+                            count: game.vetoTokens,
+                            onDecrement: () =>
+                                controller.adjustVetoTokens(-1),
+                            onIncrement: () =>
+                                controller.adjustVetoTokens(1),
+                          ),
+                          const SizedBox(height: 4),
+                          _QuestionTokenStepper(
+                            tokenKeyPrefix: 'randomize',
+                            label: 'Randomize',
+                            icon: Icons.shuffle,
+                            accentColor: Colors.orange.shade300,
+                            count: game.randomizeTokens,
+                            onDecrement: () =>
+                                controller.adjustRandomizeTokens(-1),
+                            onIncrement: () =>
+                                controller.adjustRandomizeTokens(1),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                padding: EdgeInsets.fromLTRB(16, isHider ? 0 : 12, 16, 8),
                 child: Card(
+                  margin: EdgeInsets.zero,
                   child: Padding(
                     padding: const EdgeInsets.all(14),
                     child: Row(
@@ -438,6 +480,76 @@ class _NoQuestionsBlockedIcon extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _QuestionTokenStepper extends StatelessWidget {
+  const _QuestionTokenStepper({
+    required this.tokenKeyPrefix,
+    required this.label,
+    required this.icon,
+    required this.accentColor,
+    required this.count,
+    required this.onDecrement,
+    required this.onIncrement,
+  });
+
+  final String tokenKeyPrefix;
+  final String label;
+  final IconData icon;
+  final Color accentColor;
+  final int count;
+  final VoidCallback onDecrement;
+  final VoidCallback onIncrement;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Row(
+      children: [
+        Icon(icon, size: 18, color: accentColor),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            label,
+            maxLines: 1,
+            softWrap: false,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        IconButton(
+          key: Key('${tokenKeyPrefix}_token_minus'),
+          tooltip: 'Decrease $label',
+          visualDensity: VisualDensity.compact,
+          constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+          padding: EdgeInsets.zero,
+          onPressed: count > 0 ? onDecrement : null,
+          icon: const Icon(Icons.remove_circle_outline, size: 20),
+        ),
+        SizedBox(
+          width: 24,
+          child: Text(
+            '$count',
+            key: Key('${tokenKeyPrefix}_token_count'),
+            textAlign: TextAlign.center,
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        IconButton(
+          key: Key('${tokenKeyPrefix}_token_plus'),
+          tooltip: 'Increase $label',
+          visualDensity: VisualDensity.compact,
+          constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+          padding: EdgeInsets.zero,
+          onPressed: onIncrement,
+          icon: const Icon(Icons.add_circle_outline, size: 20),
+        ),
+      ],
     );
   }
 }

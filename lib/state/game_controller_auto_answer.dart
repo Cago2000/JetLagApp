@@ -721,6 +721,15 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
   String _pendingQuestionPushBody(TrackedQuestion q, {required bool isHider}) {
     final label = q.popupTitle;
     if (isHider) {
+      final armed = _armedPushActionByQuestion[q.id];
+      if (armed == 'veto') {
+        final n = _activeGame.vetoTokens;
+        return 'Confirm veto for $label ($n ${n == 1 ? 'Veto' : 'Vetoes'} left)';
+      }
+      if (armed == 'randomize') {
+        final n = _activeGame.randomizeTokens;
+        return 'Confirm randomize for $label ($n ${n == 1 ? 'Randomize' : 'Randomizes'} left)';
+      }
       if (q.isHeldForMissingGps) {
         return '$label — Held, enable GPS to answer';
       }
@@ -744,6 +753,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     return label;
   }
 
+  @override
   void _showPendingQuestionNotification(
     TrackedQuestion q, {
     required bool isHider,
@@ -755,17 +765,34 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
       _notifiedHeldGpsQuestionIds.add(q.id);
     }
     final isPhoto = q is PhotoQuestion;
+    final allowPowerupActions = isHider && q.canBeVetoedOrRandomized;
+    final includeVeto = allowPowerupActions && _activeGame.vetoTokens > 0;
+    final includeRandomize = allowPowerupActions &&
+        _activeGame.randomizeTokens > 0 &&
+        canRandomizeQuestion(q);
+    final armedAction = _armedPushActionByQuestion[q.id];
+    final title = (isHider && armedAction == 'veto')
+        ? 'Veto Question?'
+        : (isHider && armedAction == 'randomize')
+            ? 'Randomize Question?'
+            : (isHider && q.isRandomizedReplacement)
+                ? 'Randomized Question'
+                : isPhoto
+                    ? (isHider ? 'New Photo Question' : 'Pending Photo Question')
+                    : (isHider ? 'New Question' : 'Pending Question');
     unawaited(
       _notificationService.showPush(
         id: id,
-        title: isPhoto
-            ? (isHider ? 'New Photo Question' : 'Pending Photo Question')
-            : (isHider ? 'New Question' : 'Pending Question'),
+        title: title,
         body: _pendingQuestionPushBody(q, isHider: isHider),
         ongoing: true,
         autoCancel: false,
         onlyAlertOnce: onlyAlertOnce,
         includeAnswerAction: isHider,
+        includeVetoAction: includeVeto,
+        vetoArmed: armedAction == 'veto',
+        includeRandomizeAction: includeRandomize,
+        randomizeArmed: armedAction == 'randomize',
         countdownToEpochMs:
             q.isHeldForMissingGps ? null : q.answerAvailableAtEpochMs,
         payload: 'pending:${q.id}',
@@ -775,6 +802,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
 
   @override
   void _cancelPendingQuestionNotification(String questionId) {
+    _armedPushActionByQuestion.remove(questionId);
     final id = _activePendingNotificationIds.remove(questionId);
     _notifiedHeldGpsQuestionIds.remove(questionId);
     if (id != null) {
@@ -783,6 +811,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
   }
 
   void _forceCancelPendingQuestionNotification(String questionId) {
+    _armedPushActionByQuestion.remove(questionId);
     final id = _activePendingNotificationIds.remove(questionId);
     _notifiedHeldGpsQuestionIds.remove(questionId);
     unawaited(
@@ -841,7 +870,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
             unawaited(
               _notificationService.showPush(
                 id: GameController.pendingQuestionNotificationId(q.id),
-                title: isPhoto ? 'New Photo Question' : 'New Question',
+                title: q.isRandomizedReplacement
+                    ? 'Randomized Question'
+                    : (isPhoto ? 'New Photo Question' : 'New Question'),
                 body: _pendingQuestionPushBody(q, isHider: true),
                 ongoing: false,
                 payload: 'answered:${q.id}',
@@ -867,16 +898,8 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
             unawaited(
               _notificationService.showPush(
                 id: GameController.answeredQuestionNotificationId(q.id),
-                title: photo != null
-                    ? (photo.isAnswered
-                        ? 'Photo Answered'
-                        : 'Photo Time Ran Out')
-                    : 'Question Answered',
-                body: photo != null
-                    ? (photo.isAnswered
-                        ? '${photo.popupTitle}: ${photo.answerLabel}'
-                        : 'Time ran out for ${photo.popupTitle} (${photo.timeLimitMinutes} min).')
-                    : '${q.popupTitle}: ${q.answerLabel}',
+                title: _answeredPushTitle(photo, isHider: true),
+                body: _answeredPushBody(q, photo),
                 ongoing: false,
                 payload: 'answered:${q.id}',
               ),
@@ -887,6 +910,61 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     } else if (_activeGame.role == PlayerRole.seeker) {
       for (final q in next) {
         final prev = prevById[q.id];
+        if (q.isVetoed && (prev == null || !prev.isVetoed)) {
+          _cancelPendingQuestionNotification(q.id);
+          if (_notifiedSeekerVetoIds.add(q.id)) {
+            _pendingSeekerVetoAlerts.add(q);
+            unawaited(
+              _notificationService.showPush(
+                id: GameController.answeredQuestionNotificationId(q.id),
+                title: 'Question Vetoed',
+                body: '${q.popupTitle} was vetoed — next ask costs 2x.',
+                ongoing: false,
+                autoCancel: false,
+                includeDismissAction: true,
+                payload: 'vetoed:${q.id}',
+              ),
+            );
+          }
+          continue;
+        }
+        if (q.isRandomizedReplacement &&
+            prev == null &&
+            _notifiedSeekerRandomizedIds.add(q.id)) {
+          final original = next.reversed
+              .where(
+                (old) =>
+                    old.isRandomizedReplaced &&
+                    old.type == q.type &&
+                    (prevById[old.id] == null ||
+                        !prevById[old.id]!.isRandomizedReplaced),
+              )
+              .firstOrNull;
+          if (original != null) {
+            _cancelPendingQuestionNotification(original.id);
+          }
+          _pendingSeekerRandomizedAlerts.add(
+            (original: original, replacement: q),
+          );
+          _notifiedSeekerPendingQuestionIds.add(q.id);
+          if (q.isAnswerRevealed) {
+            _notifiedSeekerAnswerIds.add(q.id);
+          }
+          unawaited(
+            _notificationService.showPush(
+              id: GameController.answeredQuestionNotificationId(q.id),
+              title: 'Question Randomized',
+              body: original != null
+                  ? '${original.popupTitle} → ${q.popupTitle}'
+                  : q.popupTitle,
+              ongoing: false,
+              autoCancel: false,
+              payload:
+                  q.isAnswerRevealed ? 'answered:${q.id}' : 'pending:${q.id}',
+            ),
+          );
+          continue;
+        }
         if (fromLobbySync &&
             prev == null &&
             q.isWaitingForAnswer &&
@@ -903,16 +981,8 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
             unawaited(
               _notificationService.showPush(
                 id: GameController.answeredQuestionNotificationId(q.id),
-                title: photo != null
-                    ? (photo.isAnswered
-                        ? 'Photo Answered'
-                        : 'Photo Time Ran Out')
-                    : 'Answer Arrived',
-                body: photo != null
-                    ? (photo.isAnswered
-                        ? '${photo.popupTitle}: ${photo.answerLabel}'
-                        : 'Time ran out for ${photo.popupTitle} (${photo.timeLimitMinutes} min).')
-                    : '${q.popupTitle}: ${q.answerLabel}',
+                title: _answeredPushTitle(photo, isHider: false),
+                body: _answeredPushBody(q, photo),
                 ongoing: false,
                 autoCancel: false,
                 payload: 'answered:${q.id}',
@@ -923,6 +993,28 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
       }
     }
     _reconcilePendingQuestionNotifications();
+  }
+
+  static String _answeredPushTitle(
+    PhotoQuestion? photo, {
+    required bool isHider,
+  }) {
+    if (photo != null) {
+      return photo.isAnswered ? 'Photo Answered' : 'Photo Time Ran Out';
+    }
+    return isHider ? 'Question Answered' : 'Answer Arrived';
+  }
+
+  static String _answeredPushBody(
+    TrackedQuestion q,
+    PhotoQuestion? photo,
+  ) {
+    if (photo != null) {
+      return photo.isAnswered
+          ? 'Sent Photo of: ${photo.category.label}'
+          : 'Time ran out for ${photo.popupTitle} (${photo.timeLimitMinutes} min).';
+    }
+    return '${q.popupTitle}: ${q.answerLabel}';
   }
 
   CountdownTimerState _nextTimerForQuestions(List<TrackedQuestion> questions) {
@@ -1023,6 +1115,400 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     }
     notifyListeners();
     return true;
+  }
+
+  static final math.Random _randomizeRng = math.Random();
+
+  @override
+  bool canRandomizeQuestion(TrackedQuestion question) =>
+      _buildRandomizedCandidates(question).isNotEmpty;
+
+  List<TrackedQuestion Function(int? waitMs, GeoPoint? hiderPos)>
+      _buildRandomizedCandidates(TrackedQuestion original) {
+    final game = _activeGame;
+    final createdAt = DateTime.now();
+    final builders =
+        <TrackedQuestion Function(int? waitMs, GeoPoint? hiderPos)>[];
+
+    switch (original) {
+      case RadarQuestion r:
+        final center = effectiveSeekerGroupLocation ?? r.center;
+        for (final radius in game.enabledRadarPresetsMeters) {
+          if ((radius - r.radiusMeters).abs() <= 1.0 &&
+              r.costKey != TrackedQuestion.customRadarCostKey) {
+            continue;
+          }
+          builders.add((waitMs, hiderPos) {
+            final isHit = hiderPos != null &&
+                AutoAnswerEngine.evaluateRadar(
+                  center: center,
+                  radiusMeters: radius,
+                  hiderPosition: hiderPos,
+                ).isHit;
+            return RadarQuestion(
+              id: _uuid.v4(),
+              createdAt: createdAt,
+              isActive: true,
+              center: center,
+              radiusMeters: radius,
+              isHit: isHit,
+              answerAvailableAtEpochMs: waitMs,
+              isAwaitingHiderGps: hiderPos == null,
+              questionKey: TrackedQuestion.radarCostKey(radius),
+              isRandomizedReplacement: true,
+            );
+          });
+        }
+      case ThermometerQuestion t:
+        for (final dist in game.enabledThermometerPresetsMeters) {
+          if (t.targetDistanceMeters != null &&
+              (dist - t.targetDistanceMeters!).abs() <= 1.0) {
+            continue;
+          }
+          builders.add((waitMs, hiderPos) {
+            final isHotter = hiderPos != null &&
+                AutoAnswerEngine.evaluateThermometer(
+                  start: t.start,
+                  end: t.end,
+                  hiderPosition: hiderPos,
+                ).isHotter;
+            return ThermometerQuestion(
+              id: _uuid.v4(),
+              createdAt: createdAt,
+              isActive: true,
+              start: t.start,
+              end: t.end,
+              isHotter: isHotter,
+              targetDistanceMeters: dist,
+              answerAvailableAtEpochMs: waitMs,
+              isAwaitingHiderGps: hiderPos == null,
+              questionKey: TrackedQuestion.thermometerCostKey(dist),
+              isRandomizedReplacement: true,
+            );
+          });
+        }
+      case MeasuringQuestion m:
+        final seeker = effectiveSeekerGroupLocation ?? m.seekerPosition;
+        for (final cat in game.availableMeasuringCategories) {
+          if (cat == m.category) continue;
+          final landmarks = game
+              .landmarksForCategory(cat)
+              .map((p) => p.location)
+              .toList();
+          final borders = cat == MeasuringCategory.border
+              ? game.effectiveRegionPolygons
+              : const <List<GeoPoint>>[];
+          final water = cat == MeasuringCategory.coastlineOrWater
+              ? game.allWaterPolylines
+              : const <List<GeoPoint>>[];
+          final grid =
+              cat == MeasuringCategory.seaLevel ? game.elevationGrid : null;
+          final sElev = cat == MeasuringCategory.seaLevel
+              ? grid?.sampleMeters(seeker)
+              : null;
+          final seaPolys = (cat == MeasuringCategory.seaLevel &&
+                  grid != null &&
+                  grid.isValid &&
+                  sElev != null)
+              ? MapGeometryEngine.buildElevationContourPolygons(
+                  grid: grid,
+                  thresholdMeters: sElev,
+                  clipPolygons: game.effectiveRegionPolygons,
+                )
+              : const <GeoPolygon>[];
+          builders.add((waitMs, hiderPos) {
+            final eval = hiderPos == null
+                ? null
+                : AutoAnswerEngine.evaluateMeasuring(
+                    seekerPosition: seeker,
+                    hiderPosition: hiderPos,
+                    landmarks: landmarks,
+                    borderPolygons: borders,
+                    waterPolylines: water,
+                    seekerElevationMeters: sElev,
+                    elevationGrid: grid,
+                  );
+            return MeasuringQuestion(
+              id: _uuid.v4(),
+              createdAt: createdAt,
+              isActive: true,
+              seekerPosition: seeker,
+              landmarks: landmarks,
+              borderPolygons: borders,
+              waterPolylines: water,
+              seekerElevationMeters: sElev,
+              elevationGrid: grid,
+              seaLevelPolygons: seaPolys,
+              category: cat,
+              isCloser: eval?.isCloser ?? false,
+              answerAvailableAtEpochMs: waitMs,
+              isAwaitingHiderGps: eval == null,
+              isRandomizedReplacement: true,
+            );
+          });
+        }
+      case MatchingQuestion m:
+        final seeker = effectiveSeekerGroupLocation ?? m.seekerPosition;
+        final district = findDistrictForPoint(seeker);
+        if (game.hasDistrictMatchingData &&
+            district != null &&
+            m.costKey != TrackedQuestion.districtMatchingCostKey()) {
+          builders.add((waitMs, hiderPos) {
+            final isSame = hiderPos != null &&
+                district.points.length >= 3 &&
+                MapGeometryEngine.isPointInRing(hiderPos, district.points);
+            return MatchingQuestion(
+              id: _uuid.v4(),
+              createdAt: createdAt,
+              isActive: true,
+              seekerPosition: seeker,
+              landmarks: const [],
+              category: MeasuringCategory.custom,
+              isSame: isSame,
+              districtName: district.name,
+              districtPolygon: List<GeoPoint>.from(district.points),
+              answerAvailableAtEpochMs: waitMs,
+              isAwaitingHiderGps: hiderPos == null,
+              isRandomizedReplacement: true,
+            );
+          });
+        }
+        if (game.hasStationNameLengthMatchingData &&
+            m.costKey != TrackedQuestion.stationNameLengthMatchingCostKey()) {
+          final stations = game.activeStations;
+          builders.add((waitMs, hiderPos) {
+            final locs = stations.map((s) => s.location).toList();
+            final names = stations.map((s) => s.name).toList();
+            final eval = hiderPos == null
+                ? null
+                : AutoAnswerEngine.evaluateMatchingStationNameLength(
+                    seekerPosition: seeker,
+                    hiderPosition: hiderPos,
+                    stationLocations: locs,
+                    stationNames: names,
+                  );
+            return MatchingQuestion(
+              id: _uuid.v4(),
+              createdAt: createdAt,
+              isActive: true,
+              seekerPosition: seeker,
+              landmarks: locs,
+              landmarkNames: names,
+              category: MeasuringCategory.railStation,
+              isStationNameLength: true,
+              isSame: eval?.isSame ?? false,
+              answerAvailableAtEpochMs: waitMs,
+              isAwaitingHiderGps: eval == null,
+              isRandomizedReplacement: true,
+            );
+          });
+        }
+        for (final cat in game.availableMatchingLandmarkCategories) {
+          if (TrackedQuestion.landmarkMatchingCostKey(cat) == m.costKey) {
+            continue;
+          }
+          final pins = game.landmarksForCategory(cat);
+          if (pins.isEmpty) continue;
+          final locs = pins.map((p) => p.location).toList();
+          builders.add((waitMs, hiderPos) {
+            final eval = hiderPos == null
+                ? null
+                : AutoAnswerEngine.evaluateMatchingLandmark(
+                    seekerPosition: seeker,
+                    hiderPosition: hiderPos,
+                    landmarks: locs,
+                  );
+            return MatchingQuestion(
+              id: _uuid.v4(),
+              createdAt: createdAt,
+              isActive: true,
+              seekerPosition: seeker,
+              landmarks: locs,
+              category: cat,
+              isSame: eval?.isSame ?? false,
+              answerAvailableAtEpochMs: waitMs,
+              isAwaitingHiderGps: eval == null,
+              isRandomizedReplacement: true,
+            );
+          });
+        }
+      case TentacleQuestion t:
+        final seeker = effectiveSeekerGroupLocation ?? t.seekerPosition;
+        for (final cat in game.availableTentacleCategories) {
+          if (cat == t.category) continue;
+          final inRange =
+              tentacleCandidatesInRange(seekerPosition: seeker, category: cat);
+          final locs = inRange.map((p) => p.location).toList();
+          final names = inRange.map((p) => p.name).toList();
+          builders.add((waitMs, hiderPos) {
+            final eval = hiderPos == null
+                ? null
+                : AutoAnswerEngine.evaluateTentacles(
+                    seekerPosition: seeker,
+                    hiderPosition: hiderPos,
+                    radiusMeters: cat.radiusMeters,
+                    candidateLocations: locs,
+                    candidateNames: names,
+                  );
+            return TentacleQuestion(
+              id: _uuid.v4(),
+              createdAt: createdAt,
+              isActive: true,
+              seekerPosition: seeker,
+              radiusMeters: cat.radiusMeters,
+              category: cat,
+              candidateLocations: locs,
+              candidateNames: names,
+              matchedCandidateIndex: eval?.matchedIndex,
+              answerAvailableAtEpochMs: waitMs,
+              isAwaitingHiderGps: eval == null,
+              isRandomizedReplacement: true,
+            );
+          });
+        }
+      case PhotoQuestion p:
+        for (final cat in game.enabledPhotoCategories) {
+          if (cat == p.category) continue;
+          builders.add((waitMs, _) {
+            final limit = game.effectivePhotoTimeLimitMinutes;
+            final photoWait = _debugDisableQuestionWait
+                ? null
+                : DateTime.now()
+                    .add(Duration(minutes: limit))
+                    .millisecondsSinceEpoch;
+            return PhotoQuestion(
+              id: _uuid.v4(),
+              createdAt: createdAt,
+              isActive: true,
+              category: cat,
+              timeLimitMinutes: limit,
+              answerAvailableAtEpochMs: photoWait,
+              isRandomizedReplacement: true,
+            );
+          });
+        }
+    }
+    return builders;
+  }
+
+  /// Plays one Veto token on a waiting [questionId]: cancels it without
+  /// revealing an answer or eliminating map area, while keeping it in history
+  /// so re-asking the same question incurs a 2x repeat cost penalty.
+  @override
+  Future<bool> vetoQuestion(String questionId) async {
+    if (_activeGame.role != PlayerRole.hider || _activeGame.vetoTokens <= 0) {
+      return false;
+    }
+    final target = _activeGame.questions
+        .where((q) => q.id == questionId)
+        .firstOrNull;
+    if (target == null || !target.canBeVetoedOrRandomized) {
+      return false;
+    }
+    final updated = _activeGame.questions.map((q) {
+      if (q.id != questionId) return q;
+      return q.copyWith(
+        isActive: false,
+        isVetoed: true,
+        isAwaitingHiderGps: false,
+        clearAnswerWait: true,
+      );
+    }).toList();
+    _hiderPreviewPendingQuestionIds.remove(questionId);
+    _forceCancelPendingQuestionNotification(questionId);
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        questions: updated,
+        vetoTokens: (_activeGame.vetoTokens - 1).clamp(0, 99),
+        questionTimer: _nextTimerForQuestions(updated),
+      ),
+      recompute: true,
+    );
+    _syncTicker();
+    _reconcilePendingQuestionNotifications();
+    if (_activeGame.lobby.enabled &&
+        _activeGame.lobby.roomCode.trim().isNotEmpty) {
+      _hasPendingQuestionsPublish = true;
+      await _publishQuestionsToLobby();
+    }
+    notifyListeners();
+    return true;
+  }
+
+  /// Plays one Randomize token on a waiting [questionId]: discards it without
+  /// penalty and immediately replaces it with a randomly chosen enabled
+  /// question from the same category (marked non-vetoable/non-randomizable).
+  @override
+  Future<TrackedQuestion?> randomizeQuestion(String questionId) async {
+    if (_activeGame.role != PlayerRole.hider ||
+        _activeGame.randomizeTokens <= 0) {
+      return null;
+    }
+    final target = _activeGame.questions
+        .where((q) => q.id == questionId)
+        .firstOrNull;
+    if (target == null || !target.canBeVetoedOrRandomized) {
+      return null;
+    }
+    final candidates = _buildRandomizedCandidates(target);
+    if (candidates.isEmpty) {
+      return null;
+    }
+    final chosenBuilder = candidates[_randomizeRng.nextInt(candidates.length)];
+    final waitMs = _newQuestionAnswerAvailableAtMs();
+    final hiderPos = effectiveHiderGroupLocation;
+    final replacement = chosenBuilder(waitMs, hiderPos);
+
+    final updated = <TrackedQuestion>[
+      for (final q in _activeGame.questions)
+        if (q.id == questionId)
+          q.copyWith(
+            isActive: false,
+            isRandomizedReplaced: true,
+            isAwaitingHiderGps: false,
+            clearAnswerWait: true,
+          )
+        else
+          q,
+      replacement,
+    ];
+
+    _hiderPreviewPendingQuestionIds.remove(questionId);
+    _forceCancelPendingQuestionNotification(questionId);
+    _notifiedHiderQuestionIds.add(replacement.id);
+
+    final waitSeconds = replacement is PhotoQuestion
+        ? replacement.timeLimitMinutes * 60
+        : 300;
+    final nextTimer = replacement.isWaitingForAnswer && !_debugDisableQuestionWait
+        ? CountdownTimerState(
+            totalSeconds: waitSeconds,
+            remainingSeconds: waitSeconds,
+            isRunning: true,
+            lastStartedAtEpochMs: DateTime.now().millisecondsSinceEpoch,
+          )
+        : _nextTimerForQuestions(updated);
+
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        questions: updated,
+        randomizeTokens: (_activeGame.randomizeTokens - 1).clamp(0, 99),
+        questionTimer: nextTimer,
+      ),
+      recompute: true,
+    );
+    _syncTicker();
+    if (replacement.isWaitingForAnswer) {
+      _showPendingQuestionNotification(replacement, isHider: true);
+    }
+    _reconcilePendingQuestionNotifications();
+    if (_activeGame.lobby.enabled &&
+        _activeGame.lobby.roomCode.trim().isNotEmpty) {
+      _hasPendingQuestionsPublish = true;
+      await _publishQuestionsToLobby();
+    }
+    notifyListeners();
+    return replacement;
   }
 
   @override

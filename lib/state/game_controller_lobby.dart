@@ -342,37 +342,120 @@ mixin _GameControllerLobby on _GameControllerBase {
     return res;
   }
 
-  /// Joins the lobby from a scanned/opened invite link. If a game is already
-  /// running, the join happens in a fresh temporary game so the running game
-  /// is restored untouched when the join fails.
-  Future<GameImportResult> joinLobbyFromInvite(LobbyInvite invite) async {
+  /// Returns `true` when [rawInput] resolves to the lobby room this device
+  /// is currently joined to as a non-host player.
+  bool isSameJoinedLobbyRoom(String rawInput) {
+    final parsed = LobbyInvite.tryParseString(rawInput);
+    final cleanCode =
+        LobbySyncService.normalizeRoomCode(parsed?.roomCode ?? rawInput);
+    final currentCode =
+        LobbySyncService.normalizeRoomCode(_activeGame.lobby.roomCode);
+    return _activeGame.lobby.enabled &&
+        !_activeGame.lobby.isHost &&
+        _activeGame.phase != GamePhase.setup &&
+        cleanCode.isNotEmpty &&
+        cleanCode == currentCode;
+  }
+
+  /// Joins a room from a raw room code or invite link string.
+  ///
+  /// When already connected as a non-host to that exact room, pulls & resyncs
+  /// setup/state in place without aborting or creating a temporary game.
+  /// When switching from another running game, keeps the previous game
+  /// stashed on disk until the new room pull succeeds.
+  Future<GameImportResult> joinLobbyFromCode(
+    String rawInput, {
+    String? relayBaseUrl,
+  }) async {
+    final parsed = LobbyInvite.tryParseString(rawInput);
+    final cleanCode =
+        LobbySyncService.normalizeRoomCode(parsed?.roomCode ?? rawInput);
+    final effectiveRelay = relayBaseUrl ?? parsed?.relayBaseUrl;
+    if (isSameJoinedLobbyRoom(cleanCode)) {
+      if (effectiveRelay != null && effectiveRelay.trim().isNotEmpty) {
+        await updateLobbyConfig(relayBaseUrl: effectiveRelay);
+      }
+      return joinLobbyAndPullSetup(cleanCode);
+    }
+
     final hadRunningGame = isSetupLocked || phase != GamePhase.setup;
     final previousGameId = hadRunningGame ? _activeGame.id : null;
     String? tempGameId;
-    if (hadRunningGame) {
-      await createGame(
+    if (hadRunningGame && cleanCode.isNotEmpty) {
+      _stashedRunningGameId = previousGameId;
+      final temp = JetLagGame.createDefault(
+        id: _uuid.v4(),
         name: 'Joined Hide & Seek Game',
         size: _activeGame.size,
+      ).copyWith(
+        lobby: GameLobbyState(
+          enabled: true,
+          isHost: false,
+          playerName: _activeGame.lobby.playerName,
+          relayBaseUrl: effectiveRelay?.trim().isNotEmpty == true
+              ? effectiveRelay!.trim().replaceAll(RegExp(r'/+$'), '')
+              : _activeGame.lobby.relayBaseUrl,
+        ),
       );
-      tempGameId = _activeGame.id;
+      tempGameId = temp.id;
+      _draftJoinGameId = tempGameId;
+      _games = [temp, ..._games];
+      _activeGame = temp;
+      clearQuestionDrafts();
+      _recomputeRegion();
+      _syncTicker();
+      _syncLobbyTicker();
+      notifyListeners();
+    } else {
+      await updateLobbyConfig(
+        enabled: true,
+        isHost: false,
+        relayBaseUrl: relayBaseUrl,
+      );
     }
-    await updateLobbyConfig(
-      enabled: true,
-      isHost: false,
-      relayBaseUrl: invite.relayBaseUrl,
-    );
-    final res = await joinLobbyAndPullSetup(invite.roomCode);
-    if (!res.isSuccess && previousGameId != null) {
-      await switchGame(previousGameId);
+
+    final res = await joinLobbyAndPullSetup(cleanCode);
+    if (_isDisposed) return res;
+    if (res.isSuccess) {
       if (tempGameId != null) {
-        await deleteGame(tempGameId);
+        _stashedRunningGameId = null;
+        _draftJoinGameId = null;
+        await _persist();
       }
+      return res;
+    }
+
+    if (previousGameId != null && tempGameId != null) {
+      _stashedRunningGameId = null;
+      _draftJoinGameId = null;
+      _games = _games.where((g) => g.id != tempGameId).toList();
+      final restored = _games.where((g) => g.id == previousGameId).firstOrNull;
+      if (restored != null) {
+        _activeGame = restored;
+      }
+      clearQuestionDrafts();
+      _recomputeRegion();
+      _syncTicker();
+      _syncLobbyTicker();
+      _reconcilePendingQuestionNotifications(restoreMissingForHider: true);
+      await _persist();
+      notifyListeners();
     }
     return res;
   }
 
+  /// Joins the lobby from a scanned/opened invite link. If a game is already
+  /// running, the join happens in a temporary game so the running game
+  /// is restored untouched when the join fails.
+  Future<GameImportResult> joinLobbyFromInvite(LobbyInvite invite) =>
+      joinLobbyFromCode(
+        invite.roomCode,
+        relayBaseUrl: invite.relayBaseUrl,
+      );
+
   /// Whether joining another lobby would abort a game that is already running.
-  bool get wouldAbortGameOnJoin => isSetupLocked || phase != GamePhase.setup;
+  bool get wouldAbortGameOnJoin =>
+      (isSetupLocked || phase != GamePhase.setup) && phase != GamePhase.gameOver;
 
   @override
   Future<void> updateLobbyConfig({
@@ -599,8 +682,7 @@ mixin _GameControllerLobby on _GameControllerBase {
         'Lobby rate-limited (HTTP 429). Retrying automatically in ${delaySecs}s.';
   }
 
-  @override
-  Future<LobbyPollResult> syncLobbyNow({
+  Future<LobbyPollResult> _pollLobbyRaw({
     bool fetchLocationFirst = true,
     bool forcePoll = false,
     String? since,
@@ -648,6 +730,24 @@ mixin _GameControllerLobby on _GameControllerBase {
     );
     if (_isDisposed) return poll;
     _isSyncingLobby = false;
+    return poll;
+  }
+
+  @override
+  Future<LobbyPollResult> syncLobbyNow({
+    bool fetchLocationFirst = true,
+    bool forcePoll = false,
+    String? since,
+  }) async {
+    final poll = await _pollLobbyRaw(
+      fetchLocationFirst: fetchLocationFirst,
+      forcePoll: forcePoll,
+      since: since,
+    );
+    if (_isDisposed || !poll.isSuccess && !_activeGame.lobby.enabled) {
+      return poll;
+    }
+    if (_isDisposed) return poll;
 
     if (poll.isSuccess) {
       await _applySuccessfulLobbyPoll(poll);
@@ -775,7 +875,10 @@ mixin _GameControllerLobby on _GameControllerBase {
     return null;
   }
 
-  Future<void> _applySuccessfulLobbyPoll(LobbyPollResult poll) async {
+  Future<void> _applySuccessfulLobbyPoll(
+    LobbyPollResult poll, {
+    bool forceRecompute = false,
+  }) async {
     _consecutiveLobby429s = 0;
     _lobbyBackoffUntil = null;
     if (poll.latestServerEventTimeSeconds != null) {
@@ -806,19 +909,24 @@ mixin _GameControllerLobby on _GameControllerBase {
       );
     }
 
+    final hidingSeconds = _activeGame.effectiveHidingPeriodMinutes * 60;
     var nextPhase = _activeGame.phase;
     var nextRoundNumber = _activeGame.roundNumber;
     var nextRole = _activeGame.role;
     var nextSetupComplete = _activeGame.isSetupComplete;
     var nextHidingStation = _activeGame.hidingStation;
     var clearHidingStation = false;
-    var roundWasReset = false;
+    var resetRoundLocalCollections = false;
     var nextRoundHistory = _activeGame.roundHistory;
+    var nextQuestions = _activeGame.questions;
+    var nextCards = _activeGame.cards;
+    var questionsChanged = false;
     int? nextRunElapsedSeconds;
     bool? nextRunTimerRunning;
     int? nextRunLastStartedAtEpochMs;
     var clearRunStart = false;
     CountdownTimerState? syncedHidingTimer;
+    CountdownTimerState? syncedQuestionTimer;
 
     final incomingControls = poll.controlEvents ??
         (poll.controlEvent != null
@@ -856,6 +964,17 @@ mixin _GameControllerLobby on _GameControllerBase {
         }
         continue;
       }
+      // Never allow historical events from earlier rounds/phases (e.g. a
+      // previous round's round_over from another device when this device's own
+      // newer start_game/zone_selected events were skipped after app restart)
+      // to rewind an active round back into Lobby.
+      if (!_isControlForwardTransition(
+        control,
+        currentRoundNumber: nextRoundNumber,
+        currentPhase: nextPhase,
+      )) {
+        continue;
+      }
 
       if (control.action == 'round_over') {
         nextPhase = control.phase;
@@ -881,11 +1000,24 @@ mixin _GameControllerLobby on _GameControllerBase {
         }
         nextHidingStation = null;
         clearHidingStation = true;
-        roundWasReset = true;
-        nextRunElapsedSeconds = null;
-        nextRunTimerRunning = null;
+        resetRoundLocalCollections = true;
+        nextQuestions = const <TrackedQuestion>[];
+        nextCards = const <HiderCard>[];
+        questionsChanged = true;
+        syncedHidingTimer = CountdownTimerState(
+          totalSeconds: hidingSeconds,
+          remainingSeconds: hidingSeconds,
+          isRunning: false,
+        );
+        syncedQuestionTimer = const CountdownTimerState(
+          totalSeconds: 300,
+          remainingSeconds: 300,
+          isRunning: false,
+        );
+        nextRunElapsedSeconds = 0;
+        nextRunTimerRunning = false;
         nextRunLastStartedAtEpochMs = null;
-        clearRunStart = false;
+        clearRunStart = true;
         _resetLocalRoundStateForSync(control.ts);
       } else if (control.action == 'start_game') {
         nextPhase = control.phase;
@@ -986,6 +1118,45 @@ mixin _GameControllerLobby on _GameControllerBase {
           nextHidingStation = null;
           clearHidingStation = true;
         }
+      } else if (control.action == 'round_ending') {
+        if (control.roundNumber >= nextRoundNumber) {
+          nextPhase = GamePhase.endingRound;
+          nextRoundNumber = control.roundNumber;
+          nextSetupComplete = true;
+          nextRunTimerRunning = false;
+          nextRunLastStartedAtEpochMs = null;
+          clearRunStart = true;
+          if (control.roundHistory != null &&
+              control.roundHistory!.length >= nextRoundHistory.length) {
+            nextRoundHistory = control.roundHistory!;
+          }
+          _resetDraftToolsForSync();
+        }
+      } else if (control.action == 'game_over') {
+        nextPhase = GamePhase.gameOver;
+        nextRoundNumber = control.roundNumber;
+        nextSetupComplete = true;
+        nextRunTimerRunning = false;
+        nextRunLastStartedAtEpochMs = null;
+        clearRunStart = true;
+        syncedHidingTimer = _activeGame.hidingTimer.copyWith(
+          isRunning: false,
+          clearStart: true,
+        );
+        syncedQuestionTimer = const CountdownTimerState(
+          totalSeconds: 300,
+          remainingSeconds: 300,
+          isRunning: false,
+        );
+        if (control.roundHistory != null &&
+            control.roundHistory!.length >= nextRoundHistory.length) {
+          nextRoundHistory = control.roundHistory!;
+        }
+        _hasPendingSetupPublish = false;
+        _hasPendingPresencePublish = false;
+        _hasPendingQuestionsPublish = false;
+        _pendingControlEvent = null;
+        _resetLocalRoundStateForSync(control.ts);
       } else {
         nextPhase = control.phase;
         nextRoundNumber = control.roundNumber;
@@ -996,13 +1167,6 @@ mixin _GameControllerLobby on _GameControllerBase {
     }
     nextLobby = _withLocalPlayerUpserted(nextLobby, roleOverride: nextRole);
 
-    var nextQuestions = roundWasReset
-        ? const <TrackedQuestion>[]
-        : _activeGame.questions;
-    var nextCards = roundWasReset
-        ? const <HiderCard>[]
-        : _activeGame.cards;
-    var questionsChanged = roundWasReset;
     final incomingQuestions = poll.sharedQuestions;
     final incomingCards = poll.sharedCards;
     final incomingTs = poll.sharedQuestionsUpdatedAtMs ?? 0;
@@ -1031,22 +1195,22 @@ mixin _GameControllerLobby on _GameControllerBase {
       questionsChanged = true;
     }
 
-    CountdownTimerState? syncedTimer;
-    if (questionsChanged) {
+    if (questionsChanged && !resetRoundLocalCollections ||
+        (questionsChanged && nextQuestions.isNotEmpty)) {
       final maxWait = nextQuestions.fold<int>(
         0,
         (m, q) =>
             q.answerWaitRemainingSeconds > m ? q.answerWaitRemainingSeconds : m,
       );
       if (maxWait > 0 && !_debugDisableQuestionWait) {
-        syncedTimer = CountdownTimerState(
+        syncedQuestionTimer = CountdownTimerState(
           totalSeconds: 300,
           remainingSeconds: maxWait,
           isRunning: true,
           lastStartedAtEpochMs: DateTime.now().millisecondsSinceEpoch,
         );
       } else {
-        syncedTimer = const CountdownTimerState(
+        syncedQuestionTimer = const CountdownTimerState(
           totalSeconds: 300,
           remainingSeconds: 300,
           isRunning: false,
@@ -1055,8 +1219,8 @@ mixin _GameControllerLobby on _GameControllerBase {
     }
 
     final prevQuestions = _activeGame.questions;
+    final phaseChanged = nextPhase != _activeGame.phase;
     _lastLobbySyncAt = DateTime.now();
-    final hidingSeconds = _activeGame.effectiveHidingPeriodMinutes * 60;
     final shouldRecomputeForPreview = _activeGame.role == PlayerRole.hider &&
         _hiderPreviewPendingQuestionIds.isNotEmpty &&
         poll.hiderGps != null;
@@ -1070,31 +1234,20 @@ mixin _GameControllerLobby on _GameControllerBase {
         clearHidingStation: clearHidingStation,
         lobby: nextLobby,
         questions: nextQuestions,
-        undoQuestionHistory: roundWasReset ? const [] : null,
-        redoQuestionHistory: roundWasReset ? const [] : null,
+        undoQuestionHistory: resetRoundLocalCollections ? const [] : null,
+        redoQuestionHistory: resetRoundLocalCollections ? const [] : null,
         cards: nextCards,
-        hidingTimer: roundWasReset
-            ? CountdownTimerState(
-                totalSeconds: hidingSeconds,
-                remainingSeconds: hidingSeconds,
-                isRunning: false,
-              )
-            : syncedHidingTimer,
-        questionTimer: roundWasReset
-            ? const CountdownTimerState(
-                totalSeconds: 300,
-                remainingSeconds: 300,
-                isRunning: false,
-              )
-            : syncedTimer,
-        runElapsedSeconds: roundWasReset ? 0 : nextRunElapsedSeconds,
-        runTimerRunning: roundWasReset ? false : nextRunTimerRunning,
-        runLastStartedAtEpochMs:
-            roundWasReset ? null : nextRunLastStartedAtEpochMs,
-        clearRunStart: roundWasReset || clearRunStart,
+        hidingTimer: syncedHidingTimer,
+        questionTimer: syncedQuestionTimer,
+        runElapsedSeconds: nextRunElapsedSeconds,
+        runTimerRunning: nextRunTimerRunning,
+        runLastStartedAtEpochMs: nextRunLastStartedAtEpochMs,
+        clearRunStart: clearRunStart,
+        vetoTokens: resetRoundLocalCollections ? 0 : null,
+        randomizeTokens: resetRoundLocalCollections ? 0 : null,
         roundHistory: nextRoundHistory,
       ),
-      recompute: questionsChanged || shouldRecomputeForPreview,
+      recompute: forceRecompute || questionsChanged || shouldRecomputeForPreview,
     );
     if (questionsChanged) {
       _notifyQuestionChanges(
@@ -1107,11 +1260,68 @@ mixin _GameControllerLobby on _GameControllerBase {
     }
     if (questionsChanged ||
         syncedHidingTimer != null ||
-        nextRunTimerRunning == true) {
+        nextRunTimerRunning == true ||
+        phaseChanged ||
+        forceRecompute) {
       _syncTicker();
+    }
+    if (nextPhase == GamePhase.gameOver) {
+      _syncLobbyTicker();
     }
     _syncBackgroundLocationTracking();
     await _resolveAwaitingGpsQuestionsIfPossible();
+  }
+
+  static GamePhase _effectiveTargetPhase(LobbyControlEvent control) =>
+      switch (control.action) {
+        'hiding_timer_aborted' => GamePhase.selectingZone,
+        'zone_selected' => GamePhase.playing,
+        'round_ending' => GamePhase.endingRound,
+        'game_over' => GamePhase.gameOver,
+        _ => control.phase,
+      };
+
+  static int _phaseStageOrder(GamePhase phase) => switch (phase) {
+        GamePhase.setup => 0,
+        GamePhase.lobby => 1,
+        GamePhase.hiding => 2,
+        GamePhase.selectingZone => 3,
+        GamePhase.playing => 4,
+        GamePhase.endingRound => 5,
+        GamePhase.gameOver => 99,
+      };
+
+  static bool _isControlForwardTransition(
+    LobbyControlEvent control, {
+    required int currentRoundNumber,
+    required GamePhase currentPhase,
+  }) {
+    if (currentPhase == GamePhase.gameOver) return false;
+    final targetPhase = _effectiveTargetPhase(control);
+    if (targetPhase == GamePhase.gameOver) return true;
+    if (control.roundNumber > currentRoundNumber) return true;
+    if (control.roundNumber < currentRoundNumber) return false;
+    return _phaseStageOrder(targetPhase) > _phaseStageOrder(currentPhase);
+  }
+
+  void _resetDraftToolsForSync() {
+    _draftRadarCenter = null;
+    _draftRadarRadiusMeters = null;
+    _draftRadarIsCustom = false;
+    _draftThermoStart = null;
+    _draftThermoEnd = null;
+    _draftThermoTargetMeters = null;
+    _draftMeasuringSeeker = null;
+    _draftMeasuringLandmarks.clear();
+    _draftMeasuringLandmarkNames.clear();
+    _previewLandmarkCategory = null;
+    _draftMatchingMode = null;
+    _draftMatchingLandmarkCategory = null;
+    _draftPreviewDistrict = null;
+    _draftPreviewTentacleCategory = null;
+    _activeQuestionPreview = null;
+    _pendingSeekerReturnSheet = null;
+    _activeTool = MapPlacementTool.none;
   }
 
   void _resetLocalRoundStateForSync(int controlTs) {
@@ -1125,6 +1335,13 @@ mixin _GameControllerLobby on _GameControllerBase {
     _notifiedSeekerCurseIds.clear();
     _pendingSeekerAnswerAlerts.clear();
     _pendingHiderAnswerAlerts.clear();
+    _pendingSeekerVetoAlerts.clear();
+    _notifiedSeekerVetoIds.clear();
+    _dismissedVetoPopupIds.clear();
+    _pendingSeekerRandomizedAlerts.clear();
+    _notifiedSeekerRandomizedIds.clear();
+    _armedPushActionByQuestion.clear();
+    _resetDraftToolsForSync();
   }
 
   CountdownTimerState? _hidingTimerForStartEvent(LobbyControlEvent control) {
@@ -1172,6 +1389,9 @@ mixin _GameControllerLobby on _GameControllerBase {
         continue;
       }
       _notifiedSeekerCurseIds.add(card.id);
+      if (card.effectiveBlocksQuestions) {
+        _resetDraftToolsForSync();
+      }
       if (!_pendingSeekerCurseAlerts.any((a) => a.id == card.id)) {
         _pendingSeekerCurseAlerts.add(card);
       }
@@ -1238,15 +1458,25 @@ mixin _GameControllerLobby on _GameControllerBase {
   }
 
   Future<GameImportResult> pullGameSetupFromLobby() async {
-    final poll = await syncLobbyNow(
+    final poll = await _pollLobbyRaw(
       fetchLocationFirst: false,
       forcePoll: true,
       since: '12h',
     );
+    if (_isDisposed) {
+      return const GameImportResult.failure('Disposed');
+    }
     if (!poll.isSuccess) {
+      if (poll.isRateLimited) {
+        _applyLobbyRateLimit(poll.retryAfterSeconds);
+      } else {
+        _lobbySyncError = poll.errorMessage;
+      }
+      notifyListeners();
       return GameImportResult.failure(poll.errorMessage);
     }
     if (poll.sharedGameJson == null) {
+      notifyListeners();
       return const GameImportResult.failure(
         'No shared game setup found in this lobby yet.',
       );
@@ -1255,41 +1485,60 @@ mixin _GameControllerLobby on _GameControllerBase {
       poll.sharedGameJson!,
       idGenerator: _uuid.v4,
     );
-    if (!decoded.isSuccess) return decoded;
+    if (!decoded.isSuccess) {
+      notifyListeners();
+      return decoded;
+    }
 
     final shared = decoded.games.first;
-    final nextPhase = _activeGame.phase == GamePhase.setup
-        ? GamePhase.lobby
-        : _activeGame.phase;
+    final wasSetup = _activeGame.phase == GamePhase.setup;
+    final initialPhase = wasSetup ? GamePhase.lobby : _activeGame.phase;
+    final sharedHidingSeconds = shared.effectiveHidingPeriodMinutes * 60;
     final mergedLobby = _withLocalPlayerUpserted(
       _activeGame.lobby.copyWith(
-        debugModeEnabled: poll.controlEvent?.debugModeEnabled ??
-            shared.lobby.debugModeEnabled,
-        seekerGroupGps: poll.seekerGps ?? _activeGame.lobby.seekerGroupGps,
-        hiderGroupGps: poll.hiderGps ?? _activeGame.lobby.hiderGroupGps,
-        players: poll.playerUpdates != null
-            ? _mergePlayerUpdates(
-                _activeGame.lobby.players,
-                poll.playerUpdates!,
-                sortDeterministically: _activeGame.roundNumber == 1 &&
-                    nextPhase == GamePhase.lobby,
-              )
-            : _activeGame.lobby.players,
+        autoAnswerEnabled: shared.lobby.autoAnswerEnabled,
+        hideHiderPinFromSeeker: shared.lobby.hideHiderPinFromSeeker,
+        debugModeEnabled: shared.lobby.debugModeEnabled,
       ),
     );
-    final merged = shared.copyWith(
+    // Apply host's static setup configuration (size, hiding duration, stations,
+    // regions, landmarks) BEFORE replaying controlEvents so hiding/round timers
+    // and phase transitions use the authoritative setup and stay running.
+    _activeGame = shared.copyWith(
+      id: _activeGame.id,
       role: _activeGame.role,
-      questions: poll.sharedQuestions ?? _activeGame.questions,
-      cards: poll.sharedCards ?? _activeGame.cards,
+      questions: _activeGame.questions,
+      undoQuestionHistory: _activeGame.undoQuestionHistory,
+      redoQuestionHistory: _activeGame.redoQuestionHistory,
+      cards: _activeGame.cards,
       lobby: mergedLobby,
       isSetupComplete: true,
-      phase: nextPhase,
+      phase: initialPhase,
       roundNumber: _activeGame.roundNumber,
-      roundHistory: poll.controlEvent?.roundHistory ?? _activeGame.roundHistory,
+      roundHistory: _activeGame.roundHistory,
+      hidingStation: _activeGame.hidingStation,
+      hidingTimer: wasSetup
+          ? CountdownTimerState(
+              totalSeconds: sharedHidingSeconds,
+              remainingSeconds: sharedHidingSeconds,
+              isRunning: false,
+            )
+          : _activeGame.hidingTimer,
+      questionTimer: _activeGame.questionTimer,
+      runElapsedSeconds: _activeGame.runElapsedSeconds,
+      runTimerRunning: _activeGame.runTimerRunning,
+      runLastStartedAtEpochMs: _activeGame.runLastStartedAtEpochMs,
+      vetoTokens: _activeGame.vetoTokens,
+      randomizeTokens: _activeGame.randomizeTokens,
     );
-    await _updateActiveGame(merged, recompute: true);
+    _games = _games
+        .map((g) => g.id == _activeGame.id ? _activeGame : g)
+        .toList();
+
+    await _applySuccessfulLobbyPoll(poll, forceRecompute: true);
+    _syncTicker();
     _syncLobbyTicker();
     notifyListeners();
-    return GameImportResult.success([merged]);
+    return GameImportResult.success([_activeGame]);
   }
 }

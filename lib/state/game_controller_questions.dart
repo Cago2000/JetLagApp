@@ -37,6 +37,7 @@ mixin _GameControllerQuestions on _GameControllerBase {
     if (_activeQuestionPreview == QuestionMapPreviewType.radar) {
       _activeQuestionPreview = null;
     }
+    notifyListeners();
   }
 
   @override
@@ -69,6 +70,7 @@ mixin _GameControllerQuestions on _GameControllerBase {
     if (_activeQuestionPreview == QuestionMapPreviewType.thermometer) {
       _activeQuestionPreview = null;
     }
+    notifyListeners();
   }
 
   @override
@@ -383,6 +385,7 @@ mixin _GameControllerQuestions on _GameControllerBase {
     if (_activeQuestionPreview == previewType) {
       _activeQuestionPreview = null;
     }
+    notifyListeners();
   }
 
   /// Sends a Photo question for tracking & countdown notifications only.

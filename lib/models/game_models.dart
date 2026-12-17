@@ -13,7 +13,9 @@ enum GamePhase {
   lobby('Lobby'),
   hiding('Hiding Period'),
   selectingZone('Selecting Zone'),
-  playing('Playing');
+  playing('Playing'),
+  endingRound('Round Over'),
+  gameOver('Game Over');
 
   const GamePhase(this.label);
   final String label;
@@ -222,6 +224,8 @@ class JetLagGame {
     this.undoQuestionHistory = const [],
     this.redoQuestionHistory = const [],
     this.roundHistory = const [],
+    this.vetoTokens = 0,
+    this.randomizeTokens = 0,
   });
 
   final String id;
@@ -237,6 +241,8 @@ class JetLagGame {
   final List<List<TrackedQuestion>> undoQuestionHistory;
   final List<List<TrackedQuestion>> redoQuestionHistory;
   final List<RoundRecord> roundHistory;
+  final int vetoTokens;
+  final int randomizeTokens;
   final CountdownTimerState hidingTimer;
   final CountdownTimerState questionTimer;
   final int runElapsedSeconds;
@@ -498,6 +504,7 @@ class JetLagGame {
       ];
 
   JetLagGame copyWith({
+    String? id,
     String? name,
     DateTime? updatedAt,
     GameSize? size,
@@ -510,6 +517,8 @@ class JetLagGame {
     List<List<TrackedQuestion>>? undoQuestionHistory,
     List<List<TrackedQuestion>>? redoQuestionHistory,
     List<RoundRecord>? roundHistory,
+    int? vetoTokens,
+    int? randomizeTokens,
     CountdownTimerState? hidingTimer,
     CountdownTimerState? questionTimer,
     int? runElapsedSeconds,
@@ -538,7 +547,7 @@ class JetLagGame {
     GameLobbyState? lobby,
   }) =>
       JetLagGame(
-        id: id,
+        id: id ?? this.id,
         name: name ?? this.name,
         updatedAt: updatedAt ?? this.updatedAt,
         size: size ?? this.size,
@@ -553,6 +562,8 @@ class JetLagGame {
         undoQuestionHistory: undoQuestionHistory ?? this.undoQuestionHistory,
         redoQuestionHistory: redoQuestionHistory ?? this.redoQuestionHistory,
         roundHistory: roundHistory ?? this.roundHistory,
+        vetoTokens: vetoTokens ?? this.vetoTokens,
+        randomizeTokens: randomizeTokens ?? this.randomizeTokens,
         hidingTimer: hidingTimer ?? this.hidingTimer,
         questionTimer: questionTimer ?? this.questionTimer,
         runElapsedSeconds: runElapsedSeconds ?? this.runElapsedSeconds,
@@ -608,6 +619,8 @@ class JetLagGame {
               .toList(),
         if (roundHistory.isNotEmpty)
           'roundHistory': roundHistory.map((r) => r.toJson()).toList(),
+        if (vetoTokens > 0) 'vetoTokens': vetoTokens,
+        if (randomizeTokens > 0) 'randomizeTokens': randomizeTokens,
         'hidingTimer': hidingTimer.toJson(),
         'questionTimer': questionTimer.toJson(),
         'runElapsedSeconds': runElapsedSeconds,
@@ -694,6 +707,9 @@ class JetLagGame {
           .whereType<Map<String, dynamic>>()
           .map(RoundRecord.fromJson)
           .toList(),
+      vetoTokens: ((json['vetoTokens'] as num?)?.toInt() ?? 0).clamp(0, 99),
+      randomizeTokens:
+          ((json['randomizeTokens'] as num?)?.toInt() ?? 0).clamp(0, 99),
       hidingTimer: json['hidingTimer'] != null
           ? CountdownTimerState.fromJson(
               json['hidingTimer'] as Map<String, dynamic>,

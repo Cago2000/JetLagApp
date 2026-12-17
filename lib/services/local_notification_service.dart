@@ -11,6 +11,13 @@ class LocalNotificationService {
 
   static const String answerQuestionActionId = 'answer_question';
   static const String waitQuestionActionId = 'wait_question';
+  static const String vetoQuestionActionId = 'veto_question';
+  static const String confirmVetoQuestionActionId = 'confirm_veto_question';
+  static const String randomizeQuestionActionId = 'randomize_question';
+  static const String confirmRandomizeQuestionActionId =
+      'confirm_randomize_question';
+  static const String cancelPowerupActionId = 'cancel_powerup_action';
+  static const String dismissVetoActionId = 'dismiss_veto';
   static const String pendingQuestionCategoryId = 'jetlag_pending_question';
 
   final FlutterLocalNotificationsPlugin? plugin;
@@ -101,6 +108,11 @@ class LocalNotificationService {
     bool? autoCancel,
     bool onlyAlertOnce = false,
     bool includeAnswerAction = false,
+    bool includeVetoAction = false,
+    bool vetoArmed = false,
+    bool includeRandomizeAction = false,
+    bool randomizeArmed = false,
+    bool includeDismissAction = false,
     int? countdownToEpochMs,
     String? payload,
   }) async {
@@ -110,23 +122,76 @@ class LocalNotificationService {
     try {
       final hasCountdown = ongoing && countdownToEpochMs != null;
       final effectiveAutoCancel = autoCancel ?? !ongoing;
-      final androidActions = includeAnswerAction
-          ? const <AndroidNotificationAction>[
-              AndroidNotificationAction(
-                answerQuestionActionId,
-                'Send Answer',
+      final List<AndroidNotificationAction>? androidActions = includeDismissAction
+          ? <AndroidNotificationAction>[
+              const AndroidNotificationAction(
+                dismissVetoActionId,
+                'OK',
                 titleColor: Color(0xFFF57A3C),
                 showsUserInterface: false,
-                cancelNotification: false,
-              ),
-              AndroidNotificationAction(
-                waitQuestionActionId,
-                'Wait',
-                titleColor: Color(0xFFF57A3C),
-                showsUserInterface: false,
-                cancelNotification: false,
+                cancelNotification: true,
               ),
             ]
+          : includeAnswerAction
+              ? ((vetoArmed || randomizeArmed)
+              ? <AndroidNotificationAction>[
+                  if (vetoArmed)
+                    const AndroidNotificationAction(
+                      confirmVetoQuestionActionId,
+                      'Confirm',
+                      titleColor: Color(0xFFEF4444),
+                      showsUserInterface: false,
+                      cancelNotification: false,
+                    )
+                  else
+                    const AndroidNotificationAction(
+                      confirmRandomizeQuestionActionId,
+                      'Confirm',
+                      titleColor: Color(0xFFF59E0B),
+                      showsUserInterface: false,
+                      cancelNotification: false,
+                    ),
+                  const AndroidNotificationAction(
+                    cancelPowerupActionId,
+                    'Cancel',
+                    titleColor: Color(0xFF94A3B8),
+                    showsUserInterface: false,
+                    cancelNotification: false,
+                  ),
+                ]
+              : <AndroidNotificationAction>[
+                  const AndroidNotificationAction(
+                    answerQuestionActionId,
+                    'Send Answer',
+                    titleColor: Color(0xFFF57A3C),
+                    showsUserInterface: false,
+                    cancelNotification: false,
+                  ),
+                  if (includeVetoAction)
+                    const AndroidNotificationAction(
+                      vetoQuestionActionId,
+                      'Veto',
+                      titleColor: Color(0xFFEF4444),
+                      showsUserInterface: false,
+                      cancelNotification: false,
+                    ),
+                  if (includeRandomizeAction)
+                    const AndroidNotificationAction(
+                      randomizeQuestionActionId,
+                      'Randomize',
+                      titleColor: Color(0xFFF59E0B),
+                      showsUserInterface: false,
+                      cancelNotification: false,
+                    ),
+                  if (!includeVetoAction && !includeRandomizeAction)
+                    const AndroidNotificationAction(
+                      waitQuestionActionId,
+                      'Wait',
+                      titleColor: Color(0xFFF57A3C),
+                      showsUserInterface: false,
+                      cancelNotification: false,
+                    ),
+                ])
           : null;
       final darwinCategory =
           includeAnswerAction ? pendingQuestionCategoryId : null;
