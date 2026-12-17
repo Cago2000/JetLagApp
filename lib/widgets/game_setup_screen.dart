@@ -2,6 +2,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../models/game_models.dart';
 import '../models/geo_models.dart';
 import '../models/question_models.dart';
 import '../models/station_models.dart';
@@ -9,11 +10,74 @@ import '../services/landmark_search_service.dart';
 import '../state/game_controller.dart';
 import 'custom_questions_screen.dart';
 import 'debug_menu_sheet.dart';
+import 'map_hud_widgets.dart';
+import 'map_overlays_builder.dart';
 import 'map_tracker_tab.dart';
 import 'region_picker_widgets.dart';
 import 'station_sheet.dart';
 
-enum _RegionSetupMode { city, circle, polygon }
+/// Shared numbered section card used across Game Setup steps.
+class SetupSectionCard extends StatelessWidget {
+  const SetupSectionCard({
+    super.key,
+    required this.stepNumber,
+    required this.title,
+    required this.child,
+    this.trailing,
+  });
+
+  final String stepNumber;
+  final String title;
+  final Widget child;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                CircleAvatar(
+                  radius: 13,
+                  backgroundColor: isDark ? cs.primary : null,
+                  foregroundColor: isDark ? Colors.white : null,
+                  child: Text(
+                    stepNumber,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                ),
+                ?trailing,
+              ],
+            ),
+            const SizedBox(height: 12),
+            child,
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 /// Pre-game setup screen where players configure game scale, role,
 /// play region, and train stations before opening the live tracker map.
@@ -36,25 +100,12 @@ class GameSetupScreen extends StatefulWidget {
 }
 
 class _GameSetupScreenState extends State<GameSetupScreen> {
-  static const GeoPoint _defaultCenter = GeoPoint(47.3769, 8.5417);
-  static const List<double> _circleRadiusOptions = [
-    5000,
-    10000,
-    15000,
-    25000,
-    50000,
-    100000,
-  ];
-
   late final TextEditingController _nameController;
-  late final TextEditingController _customRadiusKmController;
   late final TextEditingController _customHidingMinController;
   late final TextEditingController _customZoneRadiusMetersController;
   final MapController _previewMapController = MapController();
 
   String _trackedGameId = '';
-  _RegionSetupMode _regionMode = _RegionSetupMode.city;
-  double _circleRadiusMeters = 15000;
   bool _previewMapReady = false;
   late bool _loadTrainStations;
   bool _loadDistricts = true;
@@ -73,11 +124,6 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
       text: widget.controller.activeGame.name,
     );
     _trackedGameId = widget.controller.activeGame.id;
-    _circleRadiusMeters =
-        _defaultRadiusForSize(widget.controller.activeGame.size);
-    _customRadiusKmController = TextEditingController(
-      text: (_circleRadiusMeters / 1000).toStringAsFixed(0),
-    );
     _customHidingMinController = TextEditingController(
       text: '${widget.controller.activeGame.customHidingPeriodMinutes}',
     );
@@ -92,7 +138,6 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
   void dispose() {
     widget.controller.removeListener(_onControllerChanged);
     _nameController.dispose();
-    _customRadiusKmController.dispose();
     _customHidingMinController.dispose();
     _customZoneRadiusMetersController.dispose();
     _previewMapController.dispose();
@@ -104,9 +149,6 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
     if (game.id != _trackedGameId) {
       _trackedGameId = game.id;
       _nameController.text = game.name;
-      _circleRadiusMeters = _defaultRadiusForSize(game.size);
-      _customRadiusKmController.text =
-          (_circleRadiusMeters / 1000).toStringAsFixed(0);
       _customHidingMinController.text = '${game.customHidingPeriodMinutes}';
       _customZoneRadiusMetersController.text =
           game.customHidingZoneRadiusMeters.toStringAsFixed(0);
@@ -116,15 +158,53 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
     _fitPreviewIfReady();
   }
 
-  double _defaultRadiusForSize(GameSize size) => switch (size) {
-        GameSize.small => 5000,
-        GameSize.medium => 15000,
-        GameSize.large => 50000,
-        GameSize.custom => 15000,
-      };
+  ButtonStyle _segmentedButtonStyle(ColorScheme cs, {required bool isDark}) =>
+      SegmentedButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        visualDensity: VisualDensity.compact,
+        foregroundColor: isDark ? Colors.white : null,
+        selectedBackgroundColor: cs.primary,
+        selectedForegroundColor: cs.onPrimary,
+      );
+
+  Widget _buildDataFilterChip({
+    required ColorScheme cs,
+    required bool isDark,
+    required String label,
+    required bool selected,
+    required bool isActiveNow,
+    required ValueChanged<bool>? onSelected,
+  }) {
+    return FilterChip(
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      selectedColor: cs.primary,
+      checkmarkColor: cs.onPrimary,
+      labelStyle: selected
+          ? TextStyle(color: cs.onPrimary, fontWeight: FontWeight.w600)
+          : (isDark ? const TextStyle(color: Colors.white) : null),
+      avatar: isActiveNow
+          ? SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: selected ? cs.onPrimary : cs.primary,
+              ),
+            )
+          : null,
+      label: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      selected: selected,
+      onSelected: onSelected,
+    );
+  }
 
   GeoPoint get _fallbackCenter =>
-      widget.controller.currentLocation ?? _defaultCenter;
+      widget.controller.currentLocation ?? GeoMath.defaultCenter;
 
   void _fitPreviewIfReady() {
     final points = widget.controller.activeGame.allRegionBoundaryPoints;
@@ -150,41 +230,6 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
     if (typed.isNotEmpty && typed != widget.controller.activeGame.name) {
       await widget.controller.renameActiveGame(typed);
     }
-  }
-
-  Future<void> _applyQuickCircleAtGps() async {
-    final gps = await widget.controller.fetchCurrentLocation();
-    final center = gps ?? _fallbackCenter;
-    if (!mounted) return;
-    await widget.controller.setPresetCircleGameArea(
-      center,
-      _circleRadiusMeters,
-    );
-    _fitPreviewIfReady();
-    if (mounted && gps == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'GPS unavailable — created ${GeoMath.formatMeters(_circleRadiusMeters)} circle at default center.',
-          ),
-        ),
-      );
-    }
-  }
-
-  Future<void> _openRegionPicker({required bool drawPolygon}) async {
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) => _SetupRegionPickerPage(
-          controller: widget.controller,
-          initialCenter: _fallbackCenter,
-          initialDrawPolygon: drawPolygon,
-          circleRadiusMeters: _circleRadiusMeters,
-          mapBuilder: widget.mapBuilder,
-        ),
-      ),
-    );
-    _fitPreviewIfReady();
   }
 
   Future<void> _finishSetupAndOpenLobby() async {
@@ -214,13 +259,22 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
-        final game = widget.controller.activeGame;
-        final analysis = widget.controller.analysis;
-        final hasArea = game.hasGameArea;
-        final stations = game.activeStations;
-        final mode = game.stationSourceMode;
-        final radiusLabel =
-            GeoMath.formatMeters(game.effectiveHidingZoneRadiusMeters);
+        final isJetLagTheme =
+            widget.controller.themeMode == AppThemeMode.jetLag;
+        Widget buildSetupScaffold(BuildContext pageCtx) {
+          final theme = Theme.of(pageCtx);
+          final cs = theme.colorScheme;
+          final isDark = theme.brightness == Brightness.dark;
+          final fieldStyle = isDark ? const TextStyle(color: Colors.white) : null;
+          final fieldFill = isDark ? const Color(0xFF283A4E) : null;
+          final game = widget.controller.activeGame;
+          final analysis = widget.controller.analysis;
+          final hasArea = game.hasGameArea;
+          final stations = game.activeStations;
+          final mode = game.stationSourceMode;
+          final radiusLabel =
+              GeoMath.formatMeters(game.effectiveHidingZoneRadiusMeters);
+          final hasMultipleCities = game.selectedRegions.length > 1;
 
         final previewPolygons = <Polygon>[
           for (final poly in game.effectiveRegionPolygons)
@@ -229,11 +283,15 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                   .map((p) => LatLng(p.latitude, p.longitude))
                   .toList(),
               color: Colors.teal.withValues(alpha: 0.14),
-              borderColor: Colors.teal.shade700,
-              borderStrokeWidth: 2.5,
+              borderColor: hasMultipleCities
+                  ? Colors.transparent
+                  : singleCityBorderColor(isJetLagTheme: isJetLagTheme),
+              borderStrokeWidth: hasMultipleCities ? 0 : 2.5,
             ),
         ];
 
+        final previewPolylines =
+            buildMultiCityBorderPolylines(game.selectedRegions);
         final previewCircles = const <CircleMarker>[];
 
         final previewMarkers = <Marker>[
@@ -246,9 +304,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                 child: Container(
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
-                    color: s.source == StationSource.custom
-                        ? Colors.deepPurple.shade600
-                        : Colors.teal.shade700,
+                    color: stationPinColor(s, game.selectedRegions),
                     shape: BoxShape.circle,
                     border: Border.all(color: Colors.white, width: 1.5),
                   ),
@@ -307,7 +363,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             children: [
               // 1. Game Details & Scale
-              _SetupSectionCard(
+              SetupSectionCard(
                 stepNumber: '1',
                 title: 'Game Scale',
                 child: Column(
@@ -315,9 +371,12 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                   children: [
                     TextField(
                       controller: _nameController,
-                      decoration: const InputDecoration(
+                      style: fieldStyle,
+                      decoration: InputDecoration(
                         labelText: 'Game Name',
-                        border: OutlineInputBorder(),
+                        filled: isDark,
+                        fillColor: fieldFill,
+                        border: const OutlineInputBorder(),
                         isDense: true,
                       ),
                       onSubmitted: (_) => _saveGameNameIfNeeded(),
@@ -325,15 +384,12 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                     const SizedBox(height: 12),
                     Text(
                       'Game Size',
-                      style: Theme.of(context).textTheme.labelLarge,
+                      style: theme.textTheme.labelLarge,
                     ),
                     const SizedBox(height: 6),
                     SegmentedButton<GameSize>(
                       showSelectedIcon: false,
-                      style: SegmentedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        visualDensity: VisualDensity.compact,
-                      ),
+                      style: _segmentedButtonStyle(cs, isDark: isDark),
                       segments: [
                         for (final s in GameSize.values)
                           ButtonSegment(
@@ -349,15 +405,8 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                           ),
                       ],
                       selected: {game.size},
-                      onSelectionChanged: (sel) {
-                        final next = sel.first;
-                        setState(() {
-                          _circleRadiusMeters = _defaultRadiusForSize(next);
-                          _customRadiusKmController.text =
-                              (_circleRadiusMeters / 1000).toStringAsFixed(0);
-                        });
-                        widget.controller.setGameSize(next);
-                      },
+                      onSelectionChanged: (sel) =>
+                          widget.controller.setGameSize(sel.first),
                     ),
                     if (game.size == GameSize.custom) ...[
                       const SizedBox(height: 10),
@@ -368,12 +417,18 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                             child: TextField(
                               controller: _customHidingMinController,
                               keyboardType: TextInputType.number,
-                              decoration: const InputDecoration(
+                              style: fieldStyle,
+                              decoration: InputDecoration(
                                 labelText: 'Hiding Time',
                                 suffixText: 'min',
-                                border: OutlineInputBorder(),
+                                suffixStyle: isDark
+                                    ? const TextStyle(color: Color(0xFFD1D5DB))
+                                    : null,
+                                filled: isDark,
+                                fillColor: fieldFill,
+                                border: const OutlineInputBorder(),
                                 isDense: true,
-                                contentPadding: EdgeInsets.symmetric(
+                                contentPadding: const EdgeInsets.symmetric(
                                   horizontal: 10,
                                   vertical: 12,
                                 ),
@@ -394,12 +449,18 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                             child: TextField(
                               controller: _customZoneRadiusMetersController,
                               keyboardType: TextInputType.number,
-                              decoration: const InputDecoration(
+                              style: fieldStyle,
+                              decoration: InputDecoration(
                                 labelText: 'Hiding Zone Radius',
                                 suffixText: 'm',
-                                border: OutlineInputBorder(),
+                                suffixStyle: isDark
+                                    ? const TextStyle(color: Color(0xFFD1D5DB))
+                                    : null,
+                                filled: isDark,
+                                fillColor: fieldFill,
+                                border: const OutlineInputBorder(),
                                 isDense: true,
-                                contentPadding: EdgeInsets.symmetric(
+                                contentPadding: const EdgeInsets.symmetric(
                                   horizontal: 10,
                                   vertical: 12,
                                 ),
@@ -420,8 +481,18 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                       ),
                       const SizedBox(height: 10),
                       OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: isDark ? Colors.white : cs.primary,
+                          backgroundColor:
+                              isDark ? jetLagLightBlueTagColor : null,
+                          side: BorderSide(
+                            color: isDark
+                                ? const Color(0xFF4E6D92)
+                                : cs.primary,
+                          ),
+                        ),
                         onPressed: () {
-                          Navigator.of(context).push<void>(
+                          Navigator.of(pageCtx).push<void>(
                             MaterialPageRoute(
                               builder: (_) => CustomQuestionsScreen(
                                 controller: widget.controller,
@@ -443,7 +514,9 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                     const SizedBox(height: 6),
                     Text(
                       '${game.size.scopeDescription} • ${game.effectiveHidingPeriodMinutes} min hiding period • $radiusLabel station zone',
-                      style: Theme.of(context).textTheme.bodySmall,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: isDark ? Colors.white : null,
+                      ),
                     ),
                   ],
                 ),
@@ -451,7 +524,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
               const SizedBox(height: 12),
 
               // 2. Play Region
-              _SetupSectionCard(
+              SetupSectionCard(
                 stepNumber: '2',
                 title: 'Select Play Region',
                 trailing: hasArea
@@ -463,7 +536,8 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                           maxLines: 1,
                           softWrap: false,
                         ),
-                        backgroundColor: Colors.teal.withValues(alpha: 0.14),
+                        backgroundColor:
+                            Colors.teal.withValues(alpha: isDark ? 0.28 : 0.14),
                       )
                     : null,
                 child: Column(
@@ -472,7 +546,8 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                     ClipRRect(
                       borderRadius: BorderRadius.circular(12),
                       child: SizedBox(
-                        height: 185,
+                        height: (MediaQuery.sizeOf(context).height * 0.25)
+                            .clamp(185.0, 250.0),
                         child: widget.mapBuilder != null
                             ? widget.mapBuilder!(
                                 context,
@@ -482,7 +557,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                   _fallbackCenter.longitude,
                                 ),
                                 polygons: previewPolygons,
-                                polylines: const [],
+                                polylines: previewPolylines,
                                 circles: previewCircles,
                                 markers: previewMarkers,
                                 onCameraCenterChanged: (_) {},
@@ -512,6 +587,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                         'com.example.jetlag_app',
                                   ),
                                   PolygonLayer(polygons: previewPolygons),
+                                  PolylineLayer(polylines: previewPolylines),
                                   CircleLayer(circles: previewCircles),
                                   MarkerLayer(markers: previewMarkers),
                                 ],
@@ -519,188 +595,26 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    SegmentedButton<_RegionSetupMode>(
-                      showSelectedIcon: false,
-                      style: SegmentedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                      segments: const [
-                        ButtonSegment(
-                          value: _RegionSetupMode.city,
-                          icon: Icon(Icons.location_city, size: 16),
-                          label: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              'City / Region',
-                              maxLines: 1,
-                              softWrap: false,
-                            ),
-                          ),
-                        ),
-                        ButtonSegment(
-                          value: _RegionSetupMode.circle,
-                          icon: Icon(Icons.radio_button_unchecked, size: 16),
-                          label: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              'Radius',
-                              maxLines: 1,
-                              softWrap: false,
-                            ),
-                          ),
-                        ),
-                        ButtonSegment(
-                          value: _RegionSetupMode.polygon,
-                          icon: Icon(Icons.polyline, size: 16),
-                          label: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              'Polygon',
-                              maxLines: 1,
-                              softWrap: false,
-                            ),
-                          ),
-                        ),
-                      ],
-                      selected: {_regionMode},
-                      onSelectionChanged: (sel) =>
-                          setState(() => _regionMode = sel.first),
+                    CityRegionSearchPanel(
+                      controller: widget.controller,
+                      onRegionChanged: _fitPreviewIfReady,
                     ),
-                    const SizedBox(height: 12),
-                    if (_regionMode == _RegionSetupMode.city)
-                      CityRegionSearchPanel(
-                        controller: widget.controller,
-                        onRegionChanged: _fitPreviewIfReady,
-                      )
-                    else if (_regionMode == _RegionSetupMode.circle) ...[
-                      Text(
-                        'Circle Radius',
-                        style: Theme.of(context).textTheme.labelLarge,
-                      ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          for (final r in _circleRadiusOptions)
-                            ChoiceChip(
-                              label: Text(GeoMath.formatMeters(r)),
-                              selected: _circleRadiusMeters == r,
-                              onSelected: (_) => setState(() {
-                                _circleRadiusMeters = r;
-                                _customRadiusKmController.text =
-                                    (r / 1000).toStringAsFixed(0);
-                              }),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          SizedBox(
-                            width: 108,
-                            child: TextField(
-                              controller: _customRadiusKmController,
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                decimal: true,
-                              ),
-                              decoration: const InputDecoration(
-                                labelText: 'Custom (km)',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                                contentPadding: EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 12,
-                                ),
-                              ),
-                              onChanged: (raw) {
-                                final parsed = double.tryParse(
-                                  raw.trim().replaceAll(',', '.'),
-                                );
-                                if (parsed != null && parsed > 0) {
-                                  setState(() {
-                                    _circleRadiusMeters = parsed * 1000.0;
-                                  });
-                                }
-                              },
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: FilledButton.icon(
-                              style: FilledButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 12,
-                                ),
-                              ),
-                              onPressed: widget.controller.isLocating
-                                  ? null
-                                  : _applyQuickCircleAtGps,
-                              icon: const Icon(Icons.my_location, size: 18),
-                              label: FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Text(
-                                  'Circle (${GeoMath.formatMeters(_circleRadiusMeters)})',
-                                  maxLines: 1,
-                                  softWrap: false,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      OutlinedButton.icon(
-                        onPressed: () =>
-                            _openRegionPicker(drawPolygon: false),
-                        icon: const Icon(Icons.pin_drop, size: 18),
-                        label: const FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            'Pick Circle Center on Map',
-                            maxLines: 1,
-                            softWrap: false,
-                          ),
-                        ),
-                      ),
-                    ] else ...[
-                      Text(
-                        'Draw a custom polygon boundary or tweak the points of an existing city boundary on the map.',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                      const SizedBox(height: 8),
-                      FilledButton.icon(
-                        onPressed: () => _openRegionPicker(drawPolygon: true),
-                        icon: const Icon(Icons.polyline, size: 18),
-                        label: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            hasArea
-                                ? 'Edit Current Boundary on Map'
-                                : 'Draw Custom Polygon on Map',
-                            maxLines: 1,
-                            softWrap: false,
-                          ),
-                        ),
-                      ),
-                    ],
-                    if (hasArea) ...[
+                    if (hasArea && game.selectedRegions.isEmpty) ...[
                       const SizedBox(height: 8),
                       Align(
                         alignment: Alignment.centerRight,
                         child: TextButton.icon(
                           onPressed: widget.controller.clearGameArea,
-                          icon: const Icon(
+                          icon: Icon(
                             Icons.delete_outline,
                             size: 18,
-                            color: Colors.red,
+                            color: isDark ? Colors.red.shade300 : Colors.red,
                           ),
-                          label: const Text(
+                          label: Text(
                             'Clear Region',
-                            style: TextStyle(color: Colors.red),
+                            style: TextStyle(
+                              color: isDark ? Colors.red.shade300 : Colors.red,
+                            ),
                           ),
                         ),
                       ),
@@ -711,7 +625,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
               const SizedBox(height: 12),
 
               // 3. Unified Region API Data Loader (Stations, Districts, Landmarks, Water, Sea Level)
-              _SetupSectionCard(
+              SetupSectionCard(
                 stepNumber: '3',
                 title: 'Load Region Data',
                 trailing: stations.isNotEmpty
@@ -723,24 +637,38 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                           maxLines: 1,
                           softWrap: false,
                         ),
-                        backgroundColor: Colors.teal.withValues(alpha: 0.14),
+                        backgroundColor:
+                            Colors.teal.withValues(alpha: isDark ? 0.28 : 0.14),
                       )
                     : Chip(
                         visualDensity: VisualDensity.compact,
                         materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        label: const Text(
+                        label: Text(
                           'Min 1 station',
                           maxLines: 1,
                           softWrap: false,
+                          style: TextStyle(
+                            color: isDark
+                                ? const Color(0xFFBAE6FD)
+                                : Colors.blue.shade800,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
-                        backgroundColor: Colors.orange.withValues(alpha: 0.18),
+                        backgroundColor: isDark
+                            ? jetLagLightBlueTagColor
+                            : Colors.lightBlue.withValues(alpha: 0.16),
+                        side: BorderSide(
+                          color: isDark
+                              ? const Color(0xFF60A5FA)
+                              : Colors.lightBlue.shade300,
+                        ),
                       ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
                       'Toggle which aspects to fetch inside your region, then load them all at once.',
-                      style: Theme.of(context).textTheme.bodySmall,
+                      style: theme.textTheme.bodySmall,
                     ),
                     const SizedBox(height: 6),
                     Row(
@@ -750,7 +678,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                             'Transit & Boundaries',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.labelMedium,
+                            style: theme.textTheme.labelMedium,
                           ),
                         ),
                         TextButton(
@@ -799,55 +727,31 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                       runSpacing: 6,
                       children: [
                         if (mode != StationSourceMode.custom)
-                          FilterChip(
-                            visualDensity: VisualDensity.compact,
-                            materialTapTargetSize:
-                                MaterialTapTargetSize.shrinkWrap,
-                            avatar: widget.controller.regionDataCurrentAspect ==
-                                    'Train Stations'
-                                ? const SizedBox(
-                                    width: 14,
-                                    height: 14,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : null,
-                            label: Text(
-                              game.apiStations.isEmpty
-                                  ? 'Train Stations'
-                                  : 'Train Stations (${game.apiStations.length})',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
+                          _buildDataFilterChip(
+                            cs: cs,
+                            isDark: isDark,
+                            label: game.apiStations.isEmpty
+                                ? 'Train Stations'
+                                : 'Train Stations (${game.apiStations.length})',
                             selected: _loadTrainStations,
+                            isActiveNow:
+                                widget.controller.regionDataCurrentAspect ==
+                                    'Train Stations',
                             onSelected: widget.controller.isLoadingRegionData
                                 ? null
                                 : (val) =>
                                     setState(() => _loadTrainStations = val),
                           ),
-                        FilterChip(
-                          visualDensity: VisualDensity.compact,
-                          materialTapTargetSize:
-                              MaterialTapTargetSize.shrinkWrap,
-                          avatar: widget.controller.regionDataCurrentAspect ==
-                                  'Districts'
-                              ? const SizedBox(
-                                  width: 14,
-                                  height: 14,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : null,
-                          label: Text(
-                            game.districts.isEmpty
-                                ? 'Districts'
-                                : 'Districts (${game.districts.length})',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                        _buildDataFilterChip(
+                          cs: cs,
+                          isDark: isDark,
+                          label: widget.controller.isDistrictsLoadedForRegion
+                              ? 'Districts (${game.districts.length})'
+                              : 'Districts',
                           selected: _loadDistricts,
+                          isActiveNow:
+                              widget.controller.regionDataCurrentAspect ==
+                                  'Districts',
                           onSelected: widget.controller.isLoadingRegionData
                               ? null
                               : (val) => setState(() => _loadDistricts = val),
@@ -861,7 +765,12 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                         contentPadding: EdgeInsets.zero,
                         dense: true,
                         controlAffinity: ListTileControlAffinity.leading,
-                        title: const Text('Include subway & light rail stations'),
+                        title: Text(
+                          'Include subway & light rail stations',
+                          style: isDark
+                              ? const TextStyle(color: Colors.white)
+                              : null,
+                        ),
                         value: widget.controller.includeSubwayAndLightRail,
                         onChanged: widget.controller.isLoadingRegionData
                             ? null
@@ -872,7 +781,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                     const SizedBox(height: 10),
                     Text(
                       'Landmarks & Terrain',
-                      style: Theme.of(context).textTheme.labelMedium,
+                      style: theme.textTheme.labelMedium,
                     ),
                     const SizedBox(height: 6),
                     Wrap(
@@ -895,6 +804,8 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                               .length);
                               final selected =
                                   _selectedLandmarkCategories.contains(cat);
+                              final isLoaded = widget.controller
+                                  .isLandmarkCategoryLoadedForRegion(cat);
                               final isActiveNow =
                                   widget.controller.regionDataCurrentAspect ==
                                       cat.label;
@@ -902,28 +813,15 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                   ? (game.hasElevationGrid
                                       ? '${cat.label} (Loaded)'
                                       : cat.label)
-                                  : (count == 0
-                                      ? cat.label
-                                      : '${cat.label} ($count)');
-                              return FilterChip(
-                                visualDensity: VisualDensity.compact,
-                                materialTapTargetSize:
-                                    MaterialTapTargetSize.shrinkWrap,
-                                avatar: isActiveNow
-                                    ? const SizedBox(
-                                        width: 14,
-                                        height: 14,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                        ),
-                                      )
-                                    : null,
-                                label: Text(
-                                  chipText,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
+                                  : (isLoaded
+                                      ? '${cat.label} ($count)'
+                                      : cat.label);
+                              return _buildDataFilterChip(
+                                cs: cs,
+                                isDark: isDark,
+                                label: chipText,
                                 selected: selected,
+                                isActiveNow: isActiveNow,
                                 onSelected:
                                     widget.controller.isLoadingRegionData
                                         ? null
@@ -968,7 +866,14 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                 .length;
                         final hasAnyLoaded = game.apiStations.isNotEmpty ||
                             game.districts.isNotEmpty ||
-                            game.totalCachedLandmarkCount > 0;
+                            game.cachedLandmarks.isNotEmpty ||
+                            game.waterFeatures.isNotEmpty ||
+                            game.hasElevationGrid ||
+                            widget.controller.isDistrictsLoadedForRegion ||
+                            widget.controller
+                                .isLandmarkCategoryLoadedForRegion(
+                              MeasuringCategory.coastlineOrWater,
+                            );
                         final buttonLabel = widget.controller.isLoadingRegionData
                             ? (widget.controller.regionDataLoadStatus ??
                                 'Loading...')
@@ -1065,7 +970,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                         padding: const EdgeInsets.only(top: 6),
                         child: Text(
                           'Select a play region in Step 2 first so all API data is filtered to your region.',
-                          style: Theme.of(context).textTheme.bodySmall,
+                          style: theme.textTheme.bodySmall,
                         ),
                       ),
                     if (widget.controller.regionDataLoadErrors.isNotEmpty)
@@ -1079,7 +984,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                               Text(
                                 err,
                                 style: TextStyle(
-                                  color: Theme.of(context).colorScheme.error,
+                                  color: cs.error,
                                   fontSize: 12,
                                 ),
                               ),
@@ -1089,15 +994,12 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                     const Divider(height: 22),
                     Text(
                       'Station Source',
-                      style: Theme.of(context).textTheme.labelMedium,
+                      style: theme.textTheme.labelMedium,
                     ),
                     const SizedBox(height: 6),
                     SegmentedButton<StationSourceMode>(
                       showSelectedIcon: false,
-                      style: SegmentedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        visualDensity: VisualDensity.compact,
-                      ),
+                      style: _segmentedButtonStyle(cs, isDark: isDark),
                       segments: [
                         for (final m in StationSourceMode.values)
                           ButtonSegment(
@@ -1125,7 +1027,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                     const SizedBox(height: 4),
                     Text(
                       mode.description,
-                      style: Theme.of(context).textTheme.bodySmall,
+                      style: theme.textTheme.bodySmall,
                     ),
                     if (mode != StationSourceMode.api) ...[
                       const SizedBox(height: 10),
@@ -1133,17 +1035,27 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                         spacing: 8,
                         runSpacing: 8,
                         children: [
-                          FilledButton.tonalIcon(
+                          FilledButton.icon(
                             onPressed: () => showBulkImportStationsDialog(
-                              context,
+                              pageCtx,
                               widget.controller,
                             ),
                             icon: const Icon(Icons.playlist_add, size: 18),
                             label: const Text('Paste / Import GPS List'),
                           ),
                           OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: isDark ? Colors.white : cs.primary,
+                              backgroundColor:
+                                  isDark ? jetLagLightBlueTagColor : null,
+                              side: BorderSide(
+                                color: isDark
+                                    ? const Color(0xFF4E6D92)
+                                    : cs.primary,
+                              ),
+                            ),
                             onPressed: () => showAddSingleStationDialog(
-                              context,
+                              pageCtx,
                               widget.controller,
                               fallbackCenter: _fallbackCenter,
                             ),
@@ -1170,9 +1082,11 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                           alignment: Alignment.centerRight,
                           child: TextButton(
                             onPressed: widget.controller.clearCustomStations,
-                            child: const Text(
+                            child: Text(
                               'Clear Custom List',
-                              style: TextStyle(color: Colors.red),
+                              style: TextStyle(
+                                color: isDark ? Colors.red.shade300 : Colors.red,
+                              ),
                             ),
                           ),
                         ),
@@ -1184,7 +1098,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
 
               // 4. Map Display Options
               const SizedBox(height: 12),
-              _SetupSectionCard(
+              SetupSectionCard(
                 stepNumber: '4',
                 title: 'Map Display',
                 child: Column(
@@ -1211,402 +1125,61 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
               ),
             ],
           ),
-          bottomNavigationBar: SafeArea(
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.surface,
-                border: Border(
-                  top: BorderSide(
-                    color: Theme.of(context).colorScheme.outlineVariant,
-                  ),
+          bottomNavigationBar: Container(
+            decoration: BoxDecoration(
+              color: isJetLagTheme
+                  ? jetLagNavyColor
+                  : theme.colorScheme.surface,
+              border: Border(
+                top: BorderSide(
+                  color: theme.colorScheme.outlineVariant,
                 ),
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    stations.isEmpty
-                        ? 'Add or load at least 1 train station in Step 3 before opening the lobby (required for Hiding Zone selection).'
-                        : hasArea
-                            ? 'Ready: ${analysis.totalAreaSqKm.toStringAsFixed(1)} km² region • ${stations.length} station(s) (setup locks when lobby opens)'
-                            : '${stations.length} station(s) ready — setup locks once you open the lobby.',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: stations.isEmpty
-                              ? Colors.orange.shade800
-                              : null,
-                          fontWeight:
-                              stations.isEmpty ? FontWeight.w600 : null,
-                        ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 8),
-                  FilledButton.icon(
-                    onPressed:
-                        stations.isEmpty ? null : _finishSetupAndOpenLobby,
-                    icon: const Icon(Icons.groups),
-                    label: const Text('Open Lobby'),
-                  ),
-                ],
-              ),
             ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _SetupSectionCard extends StatelessWidget {
-  const _SetupSectionCard({
-    required this.stepNumber,
-    required this.title,
-    required this.child,
-    this.trailing,
-  });
-
-  final String stepNumber;
-  final String title;
-  final Widget child;
-  final Widget? trailing;
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                CircleAvatar(
-                  radius: 13,
-                  child: Text(
-                    stepNumber,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                  ),
-                ),
-                ?trailing,
-              ],
-            ),
-            const SizedBox(height: 12),
-            child,
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _SetupRegionPickerPage extends StatefulWidget {
-  const _SetupRegionPickerPage({
-    required this.controller,
-    required this.initialCenter,
-    required this.initialDrawPolygon,
-    required this.circleRadiusMeters,
-    this.mapBuilder,
-  });
-
-  final GameController controller;
-  final GeoPoint initialCenter;
-  final bool initialDrawPolygon;
-  final double circleRadiusMeters;
-  final MapCanvasBuilder? mapBuilder;
-
-  @override
-  State<_SetupRegionPickerPage> createState() => _SetupRegionPickerPageState();
-}
-
-class _SetupRegionPickerPageState extends State<_SetupRegionPickerPage> {
-  final MapController _mapController = MapController();
-  late bool _drawPolygon;
-  late List<GeoPoint> _polygonPoints;
-  late GeoPoint _circleCenter;
-  late double _radiusMeters;
-
-  @override
-  void initState() {
-    super.initState();
-    _drawPolygon = widget.initialDrawPolygon;
-    _polygonPoints =
-        List<GeoPoint>.from(widget.controller.activeGame.gameAreaPoints);
-    _circleCenter = widget.initialCenter;
-    _radiusMeters = widget.circleRadiusMeters;
-  }
-
-  @override
-  void dispose() {
-    _mapController.dispose();
-    super.dispose();
-  }
-
-  void _handleTap(LatLng latLng) {
-    final point = GeoPoint(latLng.latitude, latLng.longitude);
-    setState(() {
-      if (_drawPolygon) {
-        _polygonPoints = [..._polygonPoints, point];
-      } else {
-        _circleCenter = point;
-      }
-    });
-  }
-
-  Future<void> _saveAndReturn() async {
-    if (_drawPolygon) {
-      if (_polygonPoints.length < 3) return;
-      await widget.controller.setGameAreaPoints(_polygonPoints);
-    } else {
-      await widget.controller.setPresetCircleGameArea(
-        _circleCenter,
-        _radiusMeters,
-      );
-    }
-    if (mounted) Navigator.of(context).pop();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final activeRing = _drawPolygon
-        ? _polygonPoints
-        : GeoMath.circleRing(_circleCenter, _radiusMeters, segments: 32);
-
-    final polygons = <Polygon>[
-      if (activeRing.length >= 3)
-        Polygon(
-          points: activeRing
-              .map((p) => LatLng(p.latitude, p.longitude))
-              .toList(),
-          color: Colors.teal.withValues(alpha: 0.16),
-          borderColor: Colors.teal.shade700,
-          borderStrokeWidth: 3.0,
-        ),
-    ];
-
-    final polylines = <Polyline>[
-      if (_drawPolygon && _polygonPoints.length == 2)
-        Polyline(
-          points: _polygonPoints
-              .map((p) => LatLng(p.latitude, p.longitude))
-              .toList(),
-          color: Colors.teal.shade700,
-          strokeWidth: 3.0,
-        ),
-    ];
-
-    final markers = <Marker>[
-      if (_drawPolygon)
-        for (var i = 0; i < _polygonPoints.length; i++)
-          Marker(
-            point: LatLng(
-              _polygonPoints[i].latitude,
-              _polygonPoints[i].longitude,
-            ),
-            width: 28,
-            height: 28,
-            child: CircleAvatar(
-              backgroundColor: Colors.amber.shade800,
-              child: Text(
-                '${i + 1}',
-                style: const TextStyle(color: Colors.white, fontSize: 11),
-              ),
-            ),
-          )
-      else
-        Marker(
-          point: LatLng(_circleCenter.latitude, _circleCenter.longitude),
-          width: 32,
-          height: 32,
-          child: const CircleAvatar(
-            backgroundColor: Colors.teal,
-            child: Icon(Icons.my_location, color: Colors.white, size: 16),
-          ),
-        ),
-    ];
-
-    final canSave = !_drawPolygon || _polygonPoints.length >= 3;
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(_drawPolygon ? 'Draw Region Polygon' : 'Pick Circle Center'),
-      ),
-      body: Stack(
-        children: [
-          Positioned.fill(
-            child: widget.mapBuilder != null
-                ? widget.mapBuilder!(
-                    context,
-                    mapController: _mapController,
-                    initialCenter: LatLng(
-                      widget.initialCenter.latitude,
-                      widget.initialCenter.longitude,
-                    ),
-                    polygons: polygons,
-                    polylines: polylines,
-                    circles: const [],
-                    markers: markers,
-                    onCameraCenterChanged: (_) {},
-                    onTap: _handleTap,
-                  )
-                : FlutterMap(
-                    mapController: _mapController,
-                    options: MapOptions(
-                      initialCenter: LatLng(
-                        widget.initialCenter.latitude,
-                        widget.initialCenter.longitude,
-                      ),
-                      initialZoom: 11.5,
-                      onTap: (_, latLng) => _handleTap(latLng),
-                    ),
-                    children: [
-                      TileLayer(
-                        urlTemplate:
-                            'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                        userAgentPackageName: 'com.example.jetlag_app',
-                      ),
-                      PolygonLayer(polygons: polygons),
-                      PolylineLayer(polylines: polylines),
-                      MarkerLayer(markers: markers),
-                    ],
-                  ),
-          ),
-          Positioned(
-            top: 12,
-            left: 12,
-            right: 12,
-            child: Card(
+            child: SafeArea(
+              top: false,
               child: Padding(
-                padding: const EdgeInsets.all(10),
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    SegmentedButton<bool>(
-                      showSelectedIcon: false,
-                      style: SegmentedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                      segments: const [
-                        ButtonSegment(
-                          value: true,
-                          label: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              'Draw Polygon',
-                              maxLines: 1,
-                              softWrap: false,
-                            ),
-                          ),
-                        ),
-                        ButtonSegment(
-                          value: false,
-                          label: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              'Circle Center',
-                              maxLines: 1,
-                              softWrap: false,
-                            ),
-                          ),
-                        ),
-                      ],
-                      selected: {_drawPolygon},
-                      onSelectionChanged: (sel) =>
-                          setState(() => _drawPolygon = sel.first),
-                    ),
-                    const SizedBox(height: 6),
                     Text(
-                      _drawPolygon
-                          ? 'Tap the map to add boundary points (${_polygonPoints.length} placed).'
-                          : 'Tap the map to position the ${GeoMath.formatMeters(_radiusMeters)} circle.',
-                      style: Theme.of(context).textTheme.bodySmall,
+                      stations.isEmpty
+                          ? 'Add or load at least 1 train station in Step 3 before opening the lobby (required for Hiding Zone selection).'
+                          : hasArea
+                              ? 'Ready: ${analysis.totalAreaSqKm.toStringAsFixed(1)} km² region • ${stations.length} station(s) (setup locks when lobby opens)'
+                              : '${stations.length} station(s) ready — setup locks once you open the lobby.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                            color: isDark
+                                ? Colors.white
+                                : (stations.isEmpty
+                                    ? Colors.orange.shade800
+                                    : null),
+                            fontWeight:
+                                stations.isEmpty ? FontWeight.w600 : null,
+                          ),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 8),
+                    FilledButton.icon(
+                      onPressed:
+                          stations.isEmpty ? null : _finishSetupAndOpenLobby,
+                      icon: const Icon(Icons.groups),
+                      label: const Text('Open Lobby'),
                     ),
                   ],
                 ),
               ),
             ),
           ),
-        ],
-      ),
-      bottomNavigationBar: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Row(
-            children: [
-              if (_drawPolygon) ...[
-                TextButton.icon(
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    minimumSize: const Size(0, 36),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  onPressed: _polygonPoints.isEmpty
-                      ? null
-                      : () => setState(() {
-                            _polygonPoints = _polygonPoints.sublist(
-                              0,
-                              _polygonPoints.length - 1,
-                            );
-                          }),
-                  icon: const Icon(Icons.undo, size: 18),
-                  label: const Text('Undo', maxLines: 1, softWrap: false),
-                ),
-                TextButton(
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    minimumSize: const Size(0, 36),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  onPressed: _polygonPoints.isEmpty
-                      ? null
-                      : () => setState(() => _polygonPoints = []),
-                  child: const Text('Clear', maxLines: 1, softWrap: false),
-                ),
-              ],
-              const SizedBox(width: 8),
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                    ),
-                    onPressed: canSave ? _saveAndReturn : null,
-                    icon: const Icon(Icons.check, size: 18),
-                    label: const FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        'Use This Region',
-                        maxLines: 1,
-                        softWrap: false,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+        );
+        }
+
+        return isJetLagTheme
+            ? JetLagDarkBlueScope(child: Builder(builder: buildSetupScaffold))
+            : buildSetupScaffold(context);
+      },
     );
   }
 }

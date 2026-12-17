@@ -60,9 +60,61 @@ void main() {
 
     await reloaded.undoLastQuestion();
     expect(reloaded.activeGame.questions, isEmpty);
+    expect(reloaded.canRedoQuestion, isTrue);
 
     controller.dispose();
     reloaded.dispose();
+  });
+
+  test('GameController persists undo/redo history across app reopen', () async {
+    final controller = GameController(locationService: _FakeLocationService());
+    await controller.initialize();
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      10000,
+    );
+
+    await controller.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 1600,
+      isHit: true,
+    );
+    await controller.addRadarQuestion(
+      center: const GeoPoint(47.3800, 8.5450),
+      radiusMeters: 3200,
+      isHit: false,
+    );
+    await controller.undoLastQuestion();
+    await controller.undoLastQuestion();
+    expect(controller.activeGame.questions, isEmpty);
+    expect(controller.canRedoQuestion, isTrue);
+    controller.dispose();
+
+    // Reopen app -> Redo stack persists and restores both questions
+    final reopened = GameController(locationService: _FakeLocationService());
+    await reopened.initialize();
+    expect(reopened.activeGame.questions, isEmpty);
+    expect(reopened.canRedoQuestion, isTrue);
+    await reopened.redoLastQuestion();
+    expect(reopened.activeGame.questions.length, 1);
+    await reopened.redoLastQuestion();
+    expect(reopened.activeGame.questions.length, 2);
+
+    // Delete all questions -> reopen app -> Undo stack persists and restores them
+    await reopened.removeQuestion(reopened.activeGame.questions.first.id);
+    await reopened.removeQuestion(reopened.activeGame.questions.single.id);
+    expect(reopened.activeGame.questions, isEmpty);
+    reopened.dispose();
+
+    final reopenedAfterDelete =
+        GameController(locationService: _FakeLocationService());
+    await reopenedAfterDelete.initialize();
+    expect(reopenedAfterDelete.activeGame.questions, isEmpty);
+    expect(reopenedAfterDelete.canUndoQuestion, isTrue);
+    await reopenedAfterDelete.undoLastQuestion();
+    await reopenedAfterDelete.undoLastQuestion();
+    expect(reopenedAfterDelete.activeGame.questions.length, 2);
+    reopenedAfterDelete.dispose();
   });
 
   test('GameController updates timers and hiding zone when game size changes',

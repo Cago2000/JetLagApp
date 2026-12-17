@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:jetlag_app/models/geo_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
 import 'package:jetlag_app/models/station_models.dart';
+import 'package:jetlag_app/services/api_cache.dart';
 import 'package:jetlag_app/services/elevation_service.dart';
 import 'package:jetlag_app/services/landmark_search_service.dart';
 import 'package:jetlag_app/services/location_service.dart';
@@ -727,6 +728,85 @@ void main() {
       expect(districtCalls, 1); // unchanged!
       expect(hospitalCalls, 1); // unchanged!
       expect(controller.isTrainStationsLoadedForRegion, isTrue);
+
+      controller.dispose();
+    });
+
+    test(
+        'treats empty Nominatim response with Overpass 504 as no data available and skips duplicate API calls',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      var nominatimCalls = 0;
+      var overpassCalls = 0;
+
+      final apiCache = ApiCache();
+      final rawClient = MockClient((request) async {
+        if (request.url.host == 'nominatim.openstreetmap.org') {
+          nominatimCalls++;
+          return http.Response.bytes(
+            utf8.encode('[]'),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        overpassCalls++;
+        return http.Response('Gateway Timeout', 504);
+      });
+
+      final cachedClient = CachingHttpClient(rawClient, cache: apiCache);
+      final service = LandmarkSearchService(
+        client: cachedClient,
+        emptyResultCache: apiCache,
+      );
+
+      final controller = GameController(
+        locationService: _FakeLocationService(),
+        landmarkService: service,
+      );
+      await controller.initialize();
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(51.4556, 7.0116),
+        8000,
+      );
+
+      final run1 = await controller.loadSelectedRegionData(
+        landmarkCategories: const [MeasuringCategory.aquarium],
+      );
+      expect(run1.errors, isEmpty);
+      expect(
+        controller.isLandmarkCategoryLoadedForRegion(MeasuringCategory.aquarium),
+        isTrue,
+      );
+      expect(
+        controller.activeGame.landmarksForCategory(MeasuringCategory.aquarium),
+        isEmpty,
+      );
+      expect(nominatimCalls, 1);
+      expect(overpassCalls, 3); // 3 Overpass fallback endpoints tried once
+
+      // Subsequent load & Measuring API call skip completely inside GameController
+      final run2 = await controller.loadSelectedRegionData(
+        landmarkCategories: const [MeasuringCategory.aquarium],
+      );
+      expect(run2.errors, isEmpty);
+      final measuringRes = await controller.fetchMeasuringLandmarks(
+        category: MeasuringCategory.aquarium,
+        seekerPosition: const GeoPoint(51.4556, 7.0116),
+      );
+      expect(measuringRes.isSuccess, isTrue);
+      expect(measuringRes.landmarks, isEmpty);
+      expect(nominatimCalls, 1);
+      expect(overpassCalls, 3);
+
+      // Even a fresh service call for the same bounding box hits cached empty result without 504 retry
+      final freshRes = await service.fetchLandmarks(
+        category: MeasuringCategory.aquarium,
+        regionPolygons: controller.activeGame.effectiveRegionPolygons,
+      );
+      expect(freshRes.isSuccess, isTrue);
+      expect(freshRes.landmarks, isEmpty);
+      expect(nominatimCalls, 1);
+      expect(overpassCalls, 3);
 
       controller.dispose();
     });

@@ -5,8 +5,9 @@ import '../models/lobby_invite.dart';
 import '../state/game_controller.dart';
 import 'debug_menu_sheet.dart';
 import 'game_setup_screen.dart';
-import 'lobby_invite_sheet.dart';
 import 'lobby_sheet.dart';
+import 'map_hud_widgets.dart';
+import 'settings_tab.dart';
 import 'map_tracker_tab.dart';
 
 enum StartFlowStep {
@@ -94,7 +95,7 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
     required String actionLabel,
     required String description,
   }) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Abort current game?'),
@@ -230,6 +231,11 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
               child: const Icon(Icons.bug_report),
             ),
           ),
+        IconButton(
+          tooltip: 'Settings',
+          onPressed: () => openDesignSettingsPage(context, widget.controller),
+          icon: const Icon(Icons.settings_outlined),
+        ),
       ];
 
   @override
@@ -267,39 +273,41 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
 
   Widget _buildLobbyRoleChoice(BuildContext context) {
     final theme = Theme.of(context);
+    final isJetLag = isJetLagHudTheme(theme);
     final activeGame = widget.controller.activeGame;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Jet Lag: Hide & Seek'),
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        foregroundColor: isJetLag ? Colors.white : theme.colorScheme.onSurface,
         actions: _utilityActions(context),
       ),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 480),
-          child: ListView(
-            shrinkWrap: true,
-            padding: const EdgeInsets.all(20),
-            children: [
-              const Icon(
-                Icons.groups,
-                size: 52,
-                color: Color(0xFF0F766E),
-              ),
-              const SizedBox(height: 12),
+      body: SafeArea(
+        top: false,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
+            child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.all(20),
+              children: [
               Text(
-                'Host or Join a Lobby?',
-                style: theme.textTheme.headlineSmall?.copyWith(
-                  fontWeight: FontWeight.w800,
+                'Jet Lag: Hide & Seek',
+                style: theme.textTheme.headlineMedium?.copyWith(
+                  fontWeight: FontWeight.w900,
+                  color: isJetLag ? Colors.white : null,
                 ),
                 textAlign: TextAlign.center,
               ),
-              const SizedBox(height: 6),
-              Text(
-                'Host sets up the game once and opens a room; other players join with the room code.',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
+              const SizedBox(height: 16),
+              Center(
+                child: SizedBox.square(
+                  dimension: 88,
+                  child: Image.asset(
+                    'assets/images/jetlag_emblem.png',
+                    fit: BoxFit.contain,
+                  ),
                 ),
-                textAlign: TextAlign.center,
               ),
               const SizedBox(height: 24),
               if (widget.onResumeActiveGame != null) ...[
@@ -318,7 +326,7 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                 title: 'Host Lobby',
                 subtitle:
                     'Configure Game Setup once, then publish a room code for players to join.',
-                color: const Color(0xFF0F766E),
+                color: theme.colorScheme.primary,
                 onTap: _chooseHost,
               ),
               const SizedBox(height: 12),
@@ -327,12 +335,13 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                 title: 'Join Lobby',
                 subtitle:
                     'Enter a host room code to pull their region, stations, and landmarks.',
-                color: theme.colorScheme.secondary,
+                color: theme.colorScheme.primary,
                 onTap: _chooseJoin,
               ),
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -341,92 +350,147 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
-        final theme = Theme.of(context);
+        final isJetLag = widget.controller.themeMode == AppThemeMode.jetLag;
         final controller = widget.controller;
-        return Scaffold(
-          appBar: AppBar(
-            leading: IconButton(
-              tooltip: 'Back',
-              onPressed: () =>
-                  setState(() => _step = StartFlowStep.lobbyRoleChoice),
-              icon: const Icon(Icons.arrow_back),
+        Widget buildBody(BuildContext pageCtx) {
+          final theme = Theme.of(pageCtx);
+          return Scaffold(
+            appBar: AppBar(
+              leading: IconButton(
+                tooltip: 'Back',
+                onPressed: () =>
+                    setState(() => _step = StartFlowStep.lobbyRoleChoice),
+                icon: const Icon(Icons.arrow_back),
+              ),
+              title: const Text('Join Lobby'),
+              actions: _utilityActions(pageCtx),
             ),
-            title: const Text('Join Lobby'),
-            actions: _utilityActions(context),
-          ),
-          body: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 480),
-              child: ListView(
-                shrinkWrap: true,
-                padding: const EdgeInsets.all(20),
-                children: [
-                  Icon(
-                    Icons.login,
-                    size: 48,
-                    color: theme.colorScheme.secondary,
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    'Enter Host Room Code',
-                    style: theme.textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.w800,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Ask the host for the room code displayed in their lobby to pull the locked game setup.',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 20),
-                  TextField(
-                    controller: _joinCodeController,
-                    keyboardType: TextInputType.visiblePassword,
-                    textCapitalization: TextCapitalization.characters,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    maxLength: 160,
-                    decoration: const InputDecoration(
-                      labelText: 'Room Code',
-                      hintText: 'e.g. K7M2QX9TPA or invite link',
-                      counterText: '',
-                      border: OutlineInputBorder(),
-                    ),
-                    onSubmitted: (_) => _joinAndEnterLobby(),
-                  ),
-                  const SizedBox(height: 12),
-                  FilledButton.icon(
-                    onPressed:
-                        controller.isSyncingLobby ? null : _joinAndEnterLobby,
-                    icon: controller.isSyncingLobby
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.download),
-                    label: const Text('Join & Pull Setup'),
-                  ),
-                  if (controller.lobbySyncError != null) ...[
-                    const SizedBox(height: 10),
-                    Text(
-                      controller.lobbySyncError!,
-                      style: TextStyle(
-                        color: theme.colorScheme.error,
-                        fontSize: 12,
+            body: SafeArea(
+              top: false,
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 480),
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.all(20),
+                    children: [
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(20),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Center(
+                                child: CircleAvatar(
+                                  radius: 30,
+                                  backgroundColor: isJetLag
+                                      ? Colors.white.withValues(alpha: 0.14)
+                                      : theme.colorScheme.primary
+                                          .withValues(alpha: 0.12),
+                                  child: Icon(
+                                    Icons.login,
+                                    size: 30,
+                                    color: isJetLag
+                                        ? Colors.white
+                                        : theme.colorScheme.primary,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              Text(
+                                'Enter Host Room Code',
+                                style: theme.textTheme.headlineSmall?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                  color: isJetLag ? Colors.white : null,
+                                ),
+                                textAlign: TextAlign.center,
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                'Ask the host for the room code displayed in their lobby to pull the locked game setup.',
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  color: isJetLag
+                                      ? const Color(0xFFD1D5DB)
+                                      : theme.colorScheme.onSurfaceVariant,
+                                ),
+                                textAlign: TextAlign.center,
+                              ),
+                              const SizedBox(height: 20),
+                              TextField(
+                                controller: _joinCodeController,
+                                keyboardType: TextInputType.visiblePassword,
+                                textCapitalization:
+                                    TextCapitalization.characters,
+                                autocorrect: false,
+                                enableSuggestions: false,
+                                maxLength: 160,
+                                style: isJetLag
+                                    ? const TextStyle(color: Colors.white)
+                                    : null,
+                                decoration: InputDecoration(
+                                  labelText: 'Room Code',
+                                  hintText: 'e.g. K7M2QX9TPA or invite link',
+                                  counterText: '',
+                                  prefixIcon: const Icon(Icons.vpn_key_outlined),
+                                  filled: isJetLag,
+                                  fillColor: isJetLag
+                                      ? const Color(0xFF283A4E)
+                                      : null,
+                                  border: const OutlineInputBorder(),
+                                ),
+                                onSubmitted: (_) => _joinAndEnterLobby(),
+                              ),
+                              const SizedBox(height: 14),
+                              FilledButton.icon(
+                                style: FilledButton.styleFrom(
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 14),
+                                ),
+                                onPressed: controller.isSyncingLobby
+                                    ? null
+                                    : _joinAndEnterLobby,
+                                icon: controller.isSyncingLobby
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(Icons.download),
+                                label: const Text('Join & Pull Setup'),
+                              ),
+                              if (controller.lobbySyncError != null) ...[
+                                const SizedBox(height: 10),
+                                Text(
+                                  controller.lobbySyncError!,
+                                  style: TextStyle(
+                                    color: isJetLag
+                                        ? Colors.red.shade300
+                                        : theme.colorScheme.error,
+                                    fontSize: 12,
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
                       ),
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
-                ],
+                    ],
+                  ),
+                ),
               ),
             ),
-          ),
-        );
+          );
+        }
+
+        return isJetLag
+            ? Theme(
+                data: jetLagDarkBlueTheme(context),
+                child: Builder(builder: buildBody),
+              )
+            : buildBody(context);
       },
     );
   }
@@ -440,161 +504,147 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
         final isHost = lobby.isHost;
         final analysis = widget.controller.analysis;
         final stations = game.activeStations;
+        final isJetLag = widget.controller.themeMode == AppThemeMode.jetLag;
 
-        return Scaffold(
-          appBar: AppBar(
-            leading: IconButton(
-              tooltip: 'Main Menu',
-              onPressed: () {
-                if (widget.onReturnToMainMenu != null) {
-                  widget.onReturnToMainMenu!();
-                } else {
-                  setState(() => _step = StartFlowStep.lobbyRoleChoice);
-                }
-              },
-              icon: const Icon(Icons.home_outlined),
+        Widget buildLobbyScaffold(BuildContext pageCtx) {
+          final theme = Theme.of(pageCtx);
+          return Scaffold(
+            appBar: AppBar(
+              leading: IconButton(
+                tooltip: 'Main Menu',
+                onPressed: () {
+                  if (widget.onReturnToMainMenu != null) {
+                    widget.onReturnToMainMenu!();
+                  } else {
+                    setState(() => _step = StartFlowStep.lobbyRoleChoice);
+                  }
+                },
+                icon: const Icon(Icons.home_outlined),
+              ),
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Lobby',
+                    style: TextStyle(fontSize: 18),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    'Round ${game.roundNumber} • ${game.name}',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.appBarTheme.foregroundColor
+                          ?.withValues(alpha: 0.82),
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+              actions: _utilityActions(pageCtx, includeDebugMenu: true),
             ),
-            title: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            body: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
               children: [
-                const Text(
-                  'Lobby',
-                  style: TextStyle(fontSize: 18),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                Card(
+                  margin: EdgeInsets.zero,
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          game.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '${game.size.label} • ${analysis.totalAreaSqKm.toStringAsFixed(1)} km² • ${stations.length} stations',
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-                Text(
-                  'Round ${game.roundNumber} • ${game.name}',
-                  style: Theme.of(context).textTheme.bodySmall,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                const SizedBox(height: 12),
+                LobbyPanel(
+                  controller: widget.controller,
+                  showRoomCodeSection: isHost,
                 ),
               ],
             ),
-            actions: _utilityActions(context, includeDebugMenu: true),
-          ),
-          body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-            children: [
-              Card(
-                margin: EdgeInsets.zero,
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Icon(
-                            Icons.lock_outline,
-                            size: 18,
-                            color: Color(0xFF0F766E),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Locked Game Setup',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleSmall
-                                  ?.copyWith(fontWeight: FontWeight.w700),
-                            ),
-                          ),
-                          if (lobby.roomCode.trim().isNotEmpty)
-                            ActionChip(
-                              visualDensity: VisualDensity.compact,
-                              materialTapTargetSize:
-                                  MaterialTapTargetSize.shrinkWrap,
-                              avatar: const Icon(Icons.qr_code_2, size: 16),
-                              tooltip: 'Show Invite QR Code',
-                              label: Text(
-                                lobby.roomCode,
-                                maxLines: 1,
-                                softWrap: false,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              onPressed: () => showLobbyInviteSheet(
-                                context,
-                                widget.controller,
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        '${game.size.label} • ${analysis.totalAreaSqKm.toStringAsFixed(1)} km² • ${stations.length} stations • ${game.districts.length} districts',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              LobbyPanel(
-                controller: widget.controller,
-                showRoomCodeSection: isHost,
-              ),
-            ],
-          ),
-          bottomNavigationBar: SafeArea(
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+            bottomNavigationBar: Container(
               decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.surface,
+                color: isJetLag
+                    ? jetLagNavyColor
+                    : theme.colorScheme.surface,
                 border: Border(
                   top: BorderSide(
-                    color: Theme.of(context).colorScheme.outlineVariant,
+                    color: theme.colorScheme.outlineVariant,
                   ),
                 ),
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    isHost
-                        ? (widget.controller.canHostStartGame
-                            ? 'Ready — ${game.effectiveHidingPeriodMinutes} min hiding timer starts first, then ${widget.controller.leadHider!.displayName} selects the Hiding Zone.'
-                            : 'Assign at least 1 Hider above before starting the game.')
-                        : 'Choose your name, team & GPS above — waiting for Host to start.',
-                    style: Theme.of(context).textTheme.bodySmall,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 8),
-                  if (isHost)
-                    FilledButton.icon(
-                      onPressed: widget.controller.canHostStartGame
-                          ? _startGame
-                          : null,
-                      icon: const Icon(Icons.play_arrow),
-                      label: Text(
-                        game.roundNumber > 1
-                            ? 'Start Round ${game.roundNumber}'
-                            : 'Start Game',
-                      ),
-                    )
-                  else
-                    FilledButton.icon(
-                      onPressed: null,
-                      icon: const Icon(Icons.hourglass_top),
-                      label: const FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          'Waiting for host to start game',
-                          maxLines: 1,
-                          softWrap: false,
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                    Text(
+                      isHost
+                          ? (widget.controller.canHostStartGame
+                              ? 'Ready — ${game.effectiveHidingPeriodMinutes} min hiding timer starts first, then ${widget.controller.leadHider!.displayName} selects the Hiding Zone.'
+                              : 'Assign at least 1 Hider above before starting the game.')
+                          : 'Choose your name, team & GPS above — waiting for Host to start.',
+                      style: theme.textTheme.bodySmall,
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 8),
+                    if (isHost)
+                      FilledButton.icon(
+                        onPressed: widget.controller.canHostStartGame
+                            ? _startGame
+                            : null,
+                        icon: const Icon(Icons.play_arrow),
+                        label: Text(
+                          game.roundNumber > 1
+                              ? 'Start Round ${game.roundNumber}'
+                              : 'Start Game',
+                        ),
+                      )
+                    else
+                      FilledButton.icon(
+                        onPressed: null,
+                        icon: const Icon(Icons.hourglass_top),
+                        label: const FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            'Waiting for host to start game',
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
+                ),
               ),
             ),
-          ),
-        );
+          );
+        }
+
+        return isJetLag
+            ? Theme(
+                data: jetLagDarkBlueTheme(context),
+                child: Builder(builder: buildLobbyScaffold),
+              )
+            : buildLobbyScaffold(context);
       },
     );
   }
@@ -617,7 +667,16 @@ class _ModeChoiceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isJetLag =
+        Theme.of(context).appBarTheme.backgroundColor == const Color(0xFF202F40);
     return Card(
+      color: isJetLag ? const Color(0xFF202F40) : null,
+      shape: isJetLag
+          ? RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: const BorderSide(color: Color(0xFF33475E)),
+            )
+          : null,
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
@@ -627,8 +686,14 @@ class _ModeChoiceCard extends StatelessWidget {
             children: [
               CircleAvatar(
                 radius: 24,
-                backgroundColor: color.withValues(alpha: 0.14),
-                child: Icon(icon, color: color, size: 26),
+                backgroundColor: isJetLag
+                    ? Colors.white.withValues(alpha: 0.14)
+                    : color.withValues(alpha: 0.14),
+                child: Icon(
+                  icon,
+                  color: isJetLag ? Colors.white : color,
+                  size: 26,
+                ),
               ),
               const SizedBox(width: 16),
               Expanded(
@@ -641,18 +706,24 @@ class _ModeChoiceCard extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.titleMedium?.copyWith(
                             fontWeight: FontWeight.w700,
+                            color: isJetLag ? Colors.white : null,
                           ),
                     ),
                     const SizedBox(height: 4),
                     Text(
                       subtitle,
-                      style: Theme.of(context).textTheme.bodySmall,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: isJetLag ? const Color(0xFFD1D5DB) : null,
+                          ),
                     ),
                   ],
                 ),
               ),
               const SizedBox(width: 8),
-              const Icon(Icons.chevron_right),
+              Icon(
+                Icons.chevron_right,
+                color: isJetLag ? const Color(0xFFD1D5DB) : null,
+              ),
             ],
           ),
         ),

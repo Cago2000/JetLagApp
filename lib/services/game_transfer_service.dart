@@ -213,7 +213,6 @@ class GameTransferPreview {
   final String? errorMessage;
 
   bool get isValid => errorMessage == null && games.isNotEmpty;
-  bool get hasAnyRunProgress => games.any((g) => g.hasRunProgress);
 }
 
 /// Result of exporting a game to a JSON file on disk.
@@ -460,14 +459,6 @@ class GameTransferService {
     final safe = slug.isEmpty ? 'game' : slug;
     final suffix = setupTemplateOnly ? '_setup' : '';
     return 'jetlag_$safe$suffix.json';
-  }
-
-  /// Formats a byte count cleanly as B / KB / MB.
-  static String formatByteSize(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    final kb = bytes / 1024;
-    if (kb < 1024) return '${kb.toStringAsFixed(1)} KB';
-    return '${(kb / 1024).toStringAsFixed(2)} MB';
   }
 
   /// Saves [game] as a single `.json` file on disk.

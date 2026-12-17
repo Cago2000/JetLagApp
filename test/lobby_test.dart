@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:jetlag_app/geometry/map_geometry_engine.dart';
 import 'package:jetlag_app/models/game_models.dart';
 import 'package:jetlag_app/models/geo_models.dart';
 import 'package:jetlag_app/models/lobby_invite.dart';
@@ -1041,7 +1042,7 @@ void main() {
 
       expect(hiderNotifs.sent.length, 1);
       expect(hiderNotifs.sent.single.title, 'New Question');
-      expect(hiderNotifs.sent.single.body, contains('Radar 1.50 km'));
+      expect(hiderNotifs.sent.single.body, 'Radar (1.50 km)');
       expect(hiderNotifs.sent.single.ongoing, isTrue);
       expect(hiderNotifs.sent.single.autoCancel, isFalse);
       expect(hiderNotifs.sent.single.includeAnswerAction, isTrue);
@@ -1085,7 +1086,7 @@ void main() {
       // Seeker receives swipe-to-dismiss persistent Answer Arrived push notification
       expect(seekerNotifs.sent.length, 1);
       expect(seekerNotifs.sent.single.title, 'Answer Arrived');
-      expect(seekerNotifs.sent.single.body, contains('Radar 1.50 km'));
+      expect(seekerNotifs.sent.single.body, contains('Radar (1.50 km)'));
       expect(seekerNotifs.sent.single.body, contains('YES (Inside)'));
       expect(seekerNotifs.sent.single.ongoing, isFalse);
       expect(seekerNotifs.sent.single.autoCancel, isFalse);
@@ -1227,6 +1228,32 @@ void main() {
       expect(q.targetStationNameLength, 9);
       expect(q.title, 'Matching: Station Name Length (9)');
       expect(
+        MatchingQuestion(
+          id: 'md1',
+          createdAt: DateTime(2026),
+          isActive: true,
+          seekerPosition: const GeoPoint(51.45, 7.0),
+          landmarks: const [],
+          category: MeasuringCategory.custom,
+          districtName: 'Frohnhausen',
+          isSame: true,
+        ).title,
+        'Matching: District (Frohnhausen)',
+      );
+      expect(
+        MatchingQuestion(
+          id: 'ml1',
+          createdAt: DateTime(2026),
+          isActive: true,
+          seekerPosition: const GeoPoint(51.45, 7.0),
+          category: MeasuringCategory.hospital,
+          landmarks: const [GeoPoint(51.45, 7.0)],
+          landmarkNames: const ['Alfried Krupp Hospital'],
+          isSame: true,
+        ).title,
+        'Matching: Hospital (Alfried Krupp Hospital)',
+      );
+      expect(
         controller.nextQuestionCostMultiplier(
           TrackedQuestion.stationNameLengthMatchingCostKey(),
         ),
@@ -1246,6 +1273,28 @@ void main() {
           .firstWhere((s) => s.name == 'Alt-Stett');
       expect(controller.isStationInValidRegion(oerlikon), isFalse);
       expect(controller.isStationInValidRegion(altStett), isTrue);
+      // Same -> everything outside 9-letter stations' hiding zones (including Oerlikon) is eliminated
+      expect(
+        MapGeometryEngine.isPointInValidRegion(
+          GeoMath.destinationPoint(oerlikon.location, 800, 0),
+          controller.analysis,
+        ),
+        isFalse,
+      );
+
+      // Station Name Length continues evaluating against the Hider's closest station (GPS)
+      await controller.setHidingStation(altStett.location);
+      await controller.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: oerlikon.location,
+      );
+      final gpsClosestEval = await controller.autoAnswerStationNameLengthMatching(
+        seekerPosition: const GeoPoint(47.3780, 8.5405),
+      );
+      expect(gpsClosestEval, isNotNull);
+      expect(gpsClosestEval!.hiderStationName, 'Oerlikon');
+      expect(gpsClosestEval.hiderLength, 8);
+      expect(gpsClosestEval.isSame, isFalse);
 
       controller.dispose();
     });
@@ -2248,19 +2297,30 @@ void main() {
       expect(controller.currentLocation, moved);
       expect(controller.effectiveHiderGroupLocation ?? controller.effectiveSeekerGroupLocation, moved);
 
-      // Enabling Mock GPS stops background tracking
-      controller.setMockGpsEnabled(true);
+      // Round over returns to Lobby phase -> stops automatic background tracking
+      await controller.setRole(PlayerRole.hider, forceDebug: true);
+      await controller.endRoundAndPrepareNextRound();
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(controller.isBackgroundTrackingActive, isFalse);
 
-      // Disabling Mock GPS resumes background tracking
-      controller.setMockGpsEnabled(false);
+      // Turning GPS Sharing on starts background tracking even in Lobby; Mock GPS turns it off
+      await controller.setGpsSharingEnabled(true);
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(controller.isBackgroundTrackingActive, isTrue);
 
-      // Round over returns to Lobby phase -> stops background tracking
-      await controller.setRole(PlayerRole.hider, forceDebug: true);
-      await controller.endRoundAndPrepareNextRound();
+      controller.setMockGpsEnabled(true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(controller.gpsSharingEnabled, isFalse);
+      expect(controller.isBackgroundTrackingActive, isFalse);
+
+      // Disabling Mock GPS leaves Live GPS off until toggled back on
+      controller.setMockGpsEnabled(false);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(controller.isBackgroundTrackingActive, isFalse);
+      await controller.setGpsSharingEnabled(true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(controller.isBackgroundTrackingActive, isTrue);
+      await controller.setGpsSharingEnabled(false);
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(controller.isBackgroundTrackingActive, isFalse);
 
