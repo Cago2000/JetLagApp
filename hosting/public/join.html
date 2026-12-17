@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Join Lobby</title>
+  <meta property="og:title" content="Join Lobby" />
+  <meta property="og:description" content="Tap to open Jet Lag: Hide &amp; Seek and join this lobby." />
+  <meta property="og:site_name" content="Jet Lag: Hide &amp; Seek" />
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #202F40;
+      color: #ffffff;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      box-sizing: border-box;
+    }
+    .card {
+      width: 100%;
+      max-width: 400px;
+      background: #283A4E;
+      border: 1px solid #38506B;
+      border-radius: 16px;
+      padding: 24px;
+      text-align: center;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 22px;
+      font-weight: 800;
+    }
+    p {
+      margin: 0 0 18px;
+      color: #D1D5DB;
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    .code {
+      display: inline-block;
+      margin: 4px 0 18px;
+      padding: 10px 18px;
+      background: #334B66;
+      border: 1px solid #4E6D92;
+      border-radius: 10px;
+      font-size: 22px;
+      font-weight: 800;
+      letter-spacing: 2px;
+    }
+    .btn {
+      display: block;
+      width: 100%;
+      box-sizing: border-box;
+      padding: 14px 16px;
+      border: none;
+      border-radius: 12px;
+      background: #F57A3C;
+      color: #ffffff;
+      font-size: 16px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .btn-secondary {
+      margin-top: 10px;
+      background: #334B66;
+      border: 1px solid #4E6D92;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .hidden {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1 id="titleEl">Join Lobby</h1>
+    <p id="status">Opening the Jet Lag app to join this lobby...</p>
+    <div id="codeBox" class="code hidden"></div>
+    <a id="openBtn" class="btn hidden" href="#">Open Jet Lag App</a>
+    <button id="copyBtn" class="btn btn-secondary hidden" type="button">Copy Room Code</button>
+  </div>
+  <script>
+    (function () {
+      const params = new URLSearchParams(window.location.search);
+      const room = (params.get('room') || params.get('ROOM') || '').trim();
+      const relay = (params.get('relay') || params.get('RELAY') || '').trim();
+      const lobbyName = (params.get('name') || params.get('NAME') || '').trim();
+
+      const titleEl = document.getElementById('titleEl');
+      const statusEl = document.getElementById('status');
+      const codeBox = document.getElementById('codeBox');
+      const openBtn = document.getElementById('openBtn');
+      const copyBtn = document.getElementById('copyBtn');
+
+      if (lobbyName) {
+        titleEl.textContent = 'Join Lobby: ' + lobbyName;
+        document.title = 'Join Lobby: ' + lobbyName;
+      }
+
+      if (!room) {
+        statusEl.textContent = 'No lobby room code found in this link.';
+        return;
+      }
+
+      let deepLink = 'jetlag://join?room=' + encodeURIComponent(room);
+      if (relay && /^https?:\/\//i.test(relay)) {
+        deepLink += '&relay=' + encodeURIComponent(relay);
+      }
+
+      codeBox.textContent = room;
+      codeBox.classList.remove('hidden');
+      openBtn.setAttribute('href', deepLink);
+      openBtn.classList.remove('hidden');
+      copyBtn.classList.remove('hidden');
+
+      copyBtn.addEventListener('click', function () {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(room).then(function () {
+            copyBtn.textContent = 'Copied!';
+          });
+        }
+      });
+
+      setTimeout(function () {
+        window.location.replace(deepLink);
+      }, 150);
+    })();
+  </script>
+</body>
+</html>

@@ -116,6 +116,19 @@ ThemeData jetLagDarkBlueTheme(
         side: const BorderSide(color: Color(0xFF38506B)),
       ),
     ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: _jetLagHudNavy,
+      surfaceTintColor: Colors.transparent,
+      iconColor: Colors.white,
+      textStyle: const TextStyle(color: Colors.white, fontSize: 14),
+      labelTextStyle: const WidgetStatePropertyAll(
+        TextStyle(color: Colors.white, fontSize: 14),
+      ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: const BorderSide(color: Color(0xFF38506B)),
+      ),
+    ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(foregroundColor: Colors.white),
     ),
@@ -266,6 +279,14 @@ class TerrainLayerButton extends StatelessWidget {
         tooltip: 'Terrain layers',
         initialValue: selected,
         onSelected: onSelected,
+        color: isJetLag ? _jetLagHudNavy : null,
+        surfaceTintColor: isJetLag ? Colors.transparent : null,
+        shape: isJetLag
+            ? RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: const BorderSide(color: Color(0xFF38506B)),
+              )
+            : null,
         icon: Icon(
           Icons.layers,
           color: selected == MapTerrainLayer.standard
@@ -274,11 +295,38 @@ class TerrainLayerButton extends StatelessWidget {
         ),
         itemBuilder: (context) => [
           for (final layer in layers)
-            CheckedPopupMenuItem<MapTerrainLayer>(
-              value: layer,
-              checked: layer == selected,
-              child: Text(layer.label),
-            ),
+            if (isJetLag)
+              PopupMenuItem<MapTerrainLayer>(
+                value: layer,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      layer == selected ? Icons.check : Icons.layers_outlined,
+                      size: 18,
+                      color: layer == selected
+                          ? _jetLagHudActive
+                          : Colors.white70,
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      layer.label,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: layer == selected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              CheckedPopupMenuItem<MapTerrainLayer>(
+                value: layer,
+                checked: layer == selected,
+                child: Text(layer.label),
+              ),
         ],
       ),
     );
@@ -306,6 +354,8 @@ class AreaStatusCard extends StatelessWidget {
     this.showSyncButton = false,
     this.isSyncingLobby = false,
     this.onSyncLobby,
+    this.roundElapsedSeconds,
+    this.showRoundTime = false,
   });
 
   final bool gameAreaDefined;
@@ -325,6 +375,8 @@ class AreaStatusCard extends StatelessWidget {
   final bool showSyncButton;
   final bool isSyncingLobby;
   final VoidCallback? onSyncLobby;
+  final int? roundElapsedSeconds;
+  final bool showRoundTime;
 
   @override
   Widget build(BuildContext context) {
@@ -346,6 +398,9 @@ class AreaStatusCard extends StatelessWidget {
         : stationText == null
             ? 'Configure region in Game Setup'
             : 'Configure region in Game Setup • $stationText';
+    final roundTimeText = showRoundTime && roundElapsedSeconds != null
+        ? JetLagGame.formatRoundDuration(roundElapsedSeconds!)
+        : null;
 
     return Card(
       elevation: 4,
@@ -376,12 +431,58 @@ class AreaStatusCard extends StatelessWidget {
                             color: primaryFg,
                           ),
                         ),
-                        if (subtitle != null) ...[
+                        if (subtitle != null || roundTimeText != null) ...[
                           const SizedBox(height: 2),
-                          ScaledSingleLineText(
-                            subtitle,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: secondaryFg,
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (subtitle != null)
+                                    Text(
+                                      subtitle,
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        color: secondaryFg,
+                                      ),
+                                    ),
+                                  if (subtitle != null && roundTimeText != null)
+                                    Text(
+                                      ' • ',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        color: secondaryFg,
+                                      ),
+                                    ),
+                                  if (roundTimeText != null) ...[
+                                    Icon(
+                                      Icons.timer_outlined,
+                                      size: 13,
+                                      color: isJetLag
+                                          ? _jetLagHudActive
+                                          : theme.colorScheme.primary,
+                                    ),
+                                    const SizedBox(width: 3),
+                                    Text(
+                                      roundTimeText,
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        color: primaryFg,
+                                        fontWeight: FontWeight.w700,
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
                             ),
                           ),
                         ],

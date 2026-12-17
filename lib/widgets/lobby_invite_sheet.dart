@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:screen_brightness/screen_brightness.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../models/lobby_invite.dart';
 import '../models/lobby_models.dart';
@@ -24,6 +25,7 @@ Future<void> showLobbyInviteSheet(
     relayBaseUrl: relay.isNotEmpty && relay != GameLobbyState.defaultRelayBaseUrl
         ? relay
         : null,
+    lobbyName: controller.activeGame.name,
   );
   final isJetLag = isJetLagHudTheme(Theme.of(context));
 
@@ -51,6 +53,38 @@ class _LobbyInviteSheet extends StatefulWidget {
 
 class _LobbyInviteSheetState extends State<_LobbyInviteSheet> {
   bool _boostBrightness = false;
+  bool _copiedCode = false;
+  Timer? _copyFeedbackTimer;
+
+  void _markCopiedCode() {
+    _copyFeedbackTimer?.cancel();
+    setState(() => _copiedCode = true);
+    _copyFeedbackTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) {
+        setState(() => _copiedCode = false);
+      }
+    });
+  }
+
+  Future<void> _shareInviteLink(BuildContext buttonCtx) async {
+    final shareLink = widget.invite.toShareLink();
+    final box = buttonCtx.findRenderObject() as RenderBox?;
+    final origin =
+        box == null ? null : (box.localToGlobal(Offset.zero) & box.size);
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          text: shareLink,
+          subject: widget.invite.shareHeadline,
+          sharePositionOrigin: origin,
+        ),
+      );
+    } catch (_) {
+      unawaited(
+        Clipboard.setData(ClipboardData(text: shareLink)).catchError((_) {}),
+      );
+    }
+  }
 
   Future<void> _setBrightnessBoost(bool enabled) async {
     setState(() => _boostBrightness = enabled);
@@ -67,6 +101,7 @@ class _LobbyInviteSheetState extends State<_LobbyInviteSheet> {
 
   @override
   void dispose() {
+    _copyFeedbackTimer?.cancel();
     if (_boostBrightness) {
       unawaited(
         ScreenBrightness.instance
@@ -82,7 +117,7 @@ class _LobbyInviteSheetState extends State<_LobbyInviteSheet> {
     final mq = MediaQuery.of(context);
     final systemBottom = mq.viewInsets.bottom > 0 ? 0.0 : mq.viewPadding.bottom;
     final theme = Theme.of(context);
-    final link = widget.invite.toString();
+    final qrData = widget.invite.toString();
 
     return SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(
@@ -146,7 +181,7 @@ class _LobbyInviteSheetState extends State<_LobbyInviteSheet> {
                 borderRadius: BorderRadius.circular(12),
               ),
               child: QrImageView(
-                data: link,
+                data: qrData,
                 version: QrVersions.auto,
                 size: 240,
                 backgroundColor: Colors.white,
@@ -169,33 +204,26 @@ class _LobbyInviteSheetState extends State<_LobbyInviteSheet> {
             children: [
               Expanded(
                 child: OutlinedButton.icon(
-                  onPressed: () async {
-                    await Clipboard.setData(
-                      ClipboardData(text: widget.invite.roomCode),
+                  onPressed: () {
+                    unawaited(
+                      Clipboard.setData(
+                        ClipboardData(text: widget.invite.roomCode),
+                      ).catchError((_) {}),
                     );
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Room code copied.')),
-                      );
-                    }
+                    _markCopiedCode();
                   },
-                  icon: const Icon(Icons.copy, size: 16),
-                  label: const Text('Copy code'),
+                  icon: Icon(_copiedCode ? Icons.check : Icons.copy, size: 16),
+                  label: Text(_copiedCode ? 'Copied code!' : 'Copy code'),
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () async {
-                    await Clipboard.setData(ClipboardData(text: link));
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Invite link copied.')),
-                      );
-                    }
-                  },
-                  icon: const Icon(Icons.link, size: 16),
-                  label: const Text('Copy link'),
+                child: Builder(
+                  builder: (shareCtx) => FilledButton.icon(
+                    onPressed: () => _shareInviteLink(shareCtx),
+                    icon: const Icon(Icons.share, size: 16),
+                    label: const Text('Share'),
+                  ),
                 ),
               ),
             ],

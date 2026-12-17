@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'geo_models.dart';
 import 'lobby_models.dart';
 import 'question_models.dart';
@@ -213,12 +215,13 @@ class JetLagGame {
     this.waterFeatures = const [],
     this.elevationGrid,
     this.cachedLandmarks = const {},
-    this.lobby = const GameLobbyState(),
+      this.lobby = const GameLobbyState(),
     this.customHidingPeriodMinutes = 60,
     this.customHidingZoneRadiusMeters = 500,
     this.disabledQuestionKeys = const {},
     this.undoQuestionHistory = const [],
     this.redoQuestionHistory = const [],
+    this.roundHistory = const [],
   });
 
   final String id;
@@ -233,6 +236,7 @@ class JetLagGame {
   final List<TrackedQuestion> questions;
   final List<List<TrackedQuestion>> undoQuestionHistory;
   final List<List<TrackedQuestion>> redoQuestionHistory;
+  final List<RoundRecord> roundHistory;
   final CountdownTimerState hidingTimer;
   final CountdownTimerState questionTimer;
   final int runElapsedSeconds;
@@ -431,6 +435,24 @@ class JetLagGame {
     );
   }
 
+  int effectiveRunElapsedSeconds([DateTime? now]) {
+    final base = runElapsedSeconds < 0 ? 0 : runElapsedSeconds;
+    if (!runTimerRunning || runLastStartedAtEpochMs == null) return base;
+    final nowMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    final delta = ((nowMs - runLastStartedAtEpochMs!) / 1000).floor();
+    return delta > 0 ? base + delta : base;
+  }
+
+  static String formatRoundDuration(int totalSeconds) {
+    final clamped = totalSeconds < 0 ? 0 : totalSeconds;
+    final hours = clamped ~/ 3600;
+    final mins = (clamped % 3600) ~/ 60;
+    final secs = clamped % 60;
+    final mStr = mins.toString().padLeft(2, '0');
+    final sStr = secs.toString().padLeft(2, '0');
+    return hours > 0 ? '$hours:$mStr:$sStr' : '$mStr:$sStr';
+  }
+
   int get totalBonusMinutes => cards
       .where((c) => c.type == DeckCardType.timeBonus && c.isInHand)
       .fold(0, (sum, c) => sum + c.bonusMinutes);
@@ -480,6 +502,7 @@ class JetLagGame {
     List<TrackedQuestion>? questions,
     List<List<TrackedQuestion>>? undoQuestionHistory,
     List<List<TrackedQuestion>>? redoQuestionHistory,
+    List<RoundRecord>? roundHistory,
     CountdownTimerState? hidingTimer,
     CountdownTimerState? questionTimer,
     int? runElapsedSeconds,
@@ -522,6 +545,7 @@ class JetLagGame {
         questions: questions ?? this.questions,
         undoQuestionHistory: undoQuestionHistory ?? this.undoQuestionHistory,
         redoQuestionHistory: redoQuestionHistory ?? this.redoQuestionHistory,
+        roundHistory: roundHistory ?? this.roundHistory,
         hidingTimer: hidingTimer ?? this.hidingTimer,
         questionTimer: questionTimer ?? this.questionTimer,
         runElapsedSeconds: runElapsedSeconds ?? this.runElapsedSeconds,
@@ -575,6 +599,8 @@ class JetLagGame {
           'redoQuestionHistory': redoQuestionHistory
               .map((snap) => snap.map((q) => q.toJson()).toList())
               .toList(),
+        if (roundHistory.isNotEmpty)
+          'roundHistory': roundHistory.map((r) => r.toJson()).toList(),
         'hidingTimer': hidingTimer.toJson(),
         'questionTimer': questionTimer.toJson(),
         'runElapsedSeconds': runElapsedSeconds,
@@ -657,6 +683,10 @@ class JetLagGame {
           .toList(),
       undoQuestionHistory: _parseQuestionHistory(json['undoQuestionHistory']),
       redoQuestionHistory: _parseQuestionHistory(json['redoQuestionHistory']),
+      roundHistory: (json['roundHistory'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(RoundRecord.fromJson)
+          .toList(),
       hidingTimer: json['hidingTimer'] != null
           ? CountdownTimerState.fromJson(
               json['hidingTimer'] as Map<String, dynamic>,
@@ -731,6 +761,38 @@ class JetLagGame {
           ],
     ];
   }
+}
+
+/// Completed round summary recording the Hider team and round duration.
+class RoundRecord {
+  const RoundRecord({
+    required this.roundNumber,
+    required this.hiderTeamNames,
+    required this.durationSeconds,
+  });
+
+  final int roundNumber;
+  final List<String> hiderTeamNames;
+  final int durationSeconds;
+
+  Map<String, dynamic> toJson() => {
+        'roundNumber': roundNumber,
+        'hiderTeamNames': hiderTeamNames,
+        'durationSeconds': durationSeconds,
+      };
+
+  factory RoundRecord.fromJson(Map<String, dynamic> json) => RoundRecord(
+        roundNumber:
+            ((json['roundNumber'] as num?)?.toInt() ?? 1).clamp(1, 999),
+        hiderTeamNames: (json['hiderTeamNames'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList(),
+        durationSeconds: math.max(
+          0,
+          (json['durationSeconds'] as num?)?.toInt() ?? 0,
+        ),
+      );
 }
 
 /// Catalog of standard cards inspired by Jet Lag: Hide & Seek / lifack.ch.

@@ -7,6 +7,7 @@ import 'package:latlong2/latlong.dart' hide Path;
 import 'package:material_ui/material_ui.dart';
 
 import '../models/geo_models.dart';
+import 'map_hud_widgets.dart';
 
 /// Colour palette used by the Sea Level terrain layer.
 class SeaLevelPalette {
@@ -243,14 +244,25 @@ class SeaLevelLegend extends StatelessWidget {
     // Same range the colour ramp is scaled to (ground at/below 0 m is water).
     final lowM = minM > 0 ? minM : 0;
     final midM = ((lowM + maxM) / 2).round();
-    final cs = Theme.of(context).colorScheme;
-    final labelStyle = TextStyle(fontSize: 10, color: cs.onSurface);
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isJetLag = isJetLagHudTheme(theme);
+    final labelStyle = TextStyle(
+      fontSize: 10,
+      color: isJetLag ? Colors.white : cs.onSurface,
+    );
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       decoration: BoxDecoration(
-        color: cs.surfaceContainer.withValues(alpha: 0.92),
+        color: isJetLag
+            ? jetLagNavyColor.withValues(alpha: 0.84)
+            : cs.surfaceContainer.withValues(alpha: 0.92),
         borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.4)),
+        border: Border.all(
+          color: isJetLag
+              ? Colors.white.withValues(alpha: 0.16)
+              : cs.outlineVariant.withValues(alpha: 0.4),
+        ),
       ),
       child: IntrinsicWidth(
         child: Column(

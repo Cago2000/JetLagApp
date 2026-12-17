@@ -742,6 +742,19 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
               side: const BorderSide(color: Color(0xFF38506B)),
             ),
           ),
+          popupMenuTheme: PopupMenuThemeData(
+            color: jetLagNavy,
+            surfaceTintColor: Colors.transparent,
+            iconColor: Colors.white,
+            textStyle: const TextStyle(color: Colors.white, fontSize: 14),
+            labelTextStyle: const WidgetStatePropertyAll(
+              TextStyle(color: Colors.white, fontSize: 14),
+            ),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: const BorderSide(color: Color(0xFF38506B)),
+            ),
+          ),
           snackBarTheme: const SnackBarThemeData(
             backgroundColor: jetLagNavy,
             contentTextStyle: TextStyle(color: Colors.white),

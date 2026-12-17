@@ -12,11 +12,13 @@ class SettingsTab extends StatelessWidget {
     required this.controller,
     this.onReturnToHome,
     this.designOnly = false,
+    this.showDebugModeSetting = true,
   });
 
   final GameController controller;
   final VoidCallback? onReturnToHome;
   final bool designOnly;
+  final bool showDebugModeSetting;
 
   @override
   Widget build(BuildContext context) {
@@ -215,6 +217,47 @@ class SettingsTab extends StatelessWidget {
                 ),
               ),
               ],
+              if (showDebugModeSetting &&
+                  controller.lobby.enabled &&
+                  controller.lobby.isHost) ...[
+                const SizedBox(height: 12),
+                Card(
+                  color: isJetLag ? jetLagNavyColor : null,
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(Icons.bug_report, color: headerIconColor),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Debug Options',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: titleStyle,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          title: const Text('Debug Mode'),
+                          subtitle: const Text(
+                            'Host only — enables Debug Menu options for all players in this lobby.',
+                          ),
+                          value: controller.lobby.debugModeEnabled,
+                          onChanged: (val) => controller.setLobbyDebugMode(val),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ],
           );
         }
@@ -323,11 +366,13 @@ class MapVisualSettingsSection extends StatelessWidget {
   }
 }
 
-/// Opens a Settings page from the Main Menu / Lobby displaying only design options.
+/// Opens a Settings page from the Main Menu / Lobby displaying design options
+/// (and Host-only Debug Mode when opened from inside an active Lobby).
 Future<void> openDesignSettingsPage(
   BuildContext context,
-  GameController controller,
-) {
+  GameController controller, {
+  bool showDebugModeSetting = false,
+}) {
   return Navigator.of(context).push<void>(
     MaterialPageRoute<void>(
       builder: (_) => ListenableBuilder(
@@ -344,6 +389,7 @@ Future<void> openDesignSettingsPage(
               child: SettingsTab(
                 controller: controller,
                 designOnly: true,
+                showDebugModeSetting: showDebugModeSetting,
               ),
             ),
           );

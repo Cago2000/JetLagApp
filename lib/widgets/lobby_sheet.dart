@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../models/game_models.dart';
 import '../models/lobby_invite.dart';
 import '../models/lobby_models.dart';
 import '../state/game_controller.dart';
@@ -292,7 +293,7 @@ class _LobbyPanelState extends State<LobbyPanel> {
                         textCapitalization: TextCapitalization.characters,
                         autocorrect: false,
                         enableSuggestions: false,
-                        maxLength: 160,
+                        maxLength: 500,
                         style: fieldStyle,
                         decoration: InputDecoration(
                           labelText: 'Room Code',
@@ -362,19 +363,8 @@ class _LobbyPanelState extends State<LobbyPanel> {
                 controller: controller,
                 allowRoleSwitch: !controller.isTeamsLocked,
               ),
-              if (isHostMode) ...[
-                const SizedBox(height: 6),
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: const Text('Debug Mode'),
-                  subtitle: const Text(
-                    'Host only — enables Debug Menu options for all players in this lobby.',
-                  ),
-                  value: lobby.debugModeEnabled,
-                  onChanged: (val) => controller.setLobbyDebugMode(val),
-                ),
-              ],
+              const SizedBox(height: 12),
+              LobbyRoundHistorySection(controller: controller),
               if (controller.lobbySyncError != null) ...[
                 const SizedBox(height: 8),
                 Text(
@@ -415,9 +405,7 @@ class _LobbyPanelState extends State<LobbyPanel> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            controller.gpsSharingEnabled
-                                ? 'GPS On'
-                                : (myTeamGps != null ? 'GPS Paused' : 'GPS Off'),
+                            'GPS',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -497,13 +485,6 @@ class LobbyTeamRosterSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          'Teams (${hiders.length + seekers.length} players)',
-          style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                fontWeight: FontWeight.w700,
-              ),
-        ),
-        const SizedBox(height: 8),
         _TeamRosterBox(
           title: 'Hider Team',
           color: Theme.of(context).brightness == Brightness.dark
@@ -534,6 +515,275 @@ class LobbyTeamRosterSection extends StatelessWidget {
           joinLabel: 'Join Seekers',
         ),
       ],
+    );
+  }
+}
+
+/// Lists completed rounds ranked from longest hiding time to shortest, plus
+/// the currently active round if running.
+class LobbyRoundHistorySection extends StatelessWidget {
+  const LobbyRoundHistorySection({
+    super.key,
+    required this.controller,
+  });
+
+  final GameController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark ||
+        isJetLagHudTheme(theme);
+    final colorScheme = theme.colorScheme;
+    final sortedHistory = [...controller.roundHistory]
+      ..sort((a, b) {
+        final byDuration = b.durationSeconds.compareTo(a.durationSeconds);
+        return byDuration != 0
+            ? byDuration
+            : a.roundNumber.compareTo(b.roundNumber);
+      });
+    final game = controller.activeGame;
+    final isLiveRound =
+        (game.phase == GamePhase.selectingZone ||
+            game.phase == GamePhase.playing) &&
+        controller.isRoundTimerRunning;
+    final totalRoundsCount = sortedHistory.length + (isLiveRound ? 1 : 0);
+    final accentColor = isDark ? const Color(0xFFF57A3C) : colorScheme.primary;
+    final borderColor = isDark
+        ? Colors.white.withValues(alpha: 0.20)
+        : colorScheme.outlineVariant;
+    final fillColor = isDark
+        ? jetLagLightBlueTagColor.withValues(alpha: 0.45)
+        : colorScheme.surfaceContainerHighest.withValues(alpha: 0.55);
+
+    var currentRank = 1;
+
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: fillColor,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: borderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.emoji_events_outlined, size: 15, color: accentColor),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Leaderboard',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 12,
+                    color: isDark ? Colors.white : colorScheme.onSurface,
+                  ),
+                ),
+              ),
+              if (totalRoundsCount > 0)
+                Text(
+                  '$totalRoundsCount ${totalRoundsCount == 1 ? 'round' : 'rounds'}',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: isDark
+                        ? Colors.white70
+                        : colorScheme.onSurfaceVariant,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (sortedHistory.isEmpty && !isLiveRound)
+            Text(
+              'No completed rounds yet.',
+              style: TextStyle(
+                fontSize: 12,
+                color: isDark ? Colors.white70 : colorScheme.onSurfaceVariant,
+              ),
+            )
+          else ...[
+            for (var i = 0; i < sortedHistory.length; i++) ...[
+              _RoundHistoryRow(
+                rank: i == 0 ||
+                        sortedHistory[i].durationSeconds !=
+                            sortedHistory[i - 1].durationSeconds
+                    ? (currentRank = i + 1)
+                    : currentRank,
+                roundNumber: sortedHistory[i].roundNumber,
+                hiderNames: sortedHistory[i].hiderTeamNames,
+                durationText: JetLagGame.formatRoundDuration(
+                  sortedHistory[i].durationSeconds,
+                ),
+                isDark: isDark,
+                accentColor: accentColor,
+              ),
+              if (i < sortedHistory.length - 1 || isLiveRound)
+                const SizedBox(height: 4),
+            ],
+            if (isLiveRound)
+              _RoundHistoryRow(
+                rank: null,
+                roundNumber: game.roundNumber,
+                hiderNames: controller.lobby.hiderPlayers
+                    .map((p) => p.displayName)
+                    .toList(),
+                durationText: JetLagGame.formatRoundDuration(
+                  controller.effectiveRunElapsedSeconds,
+                ),
+                isDark: isDark,
+                accentColor: accentColor,
+                isLive: true,
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _RoundHistoryRow extends StatelessWidget {
+  const _RoundHistoryRow({
+    required this.rank,
+    required this.roundNumber,
+    required this.hiderNames,
+    required this.durationText,
+    required this.isDark,
+    required this.accentColor,
+    this.isLive = false,
+  });
+
+  final int? rank;
+  final int roundNumber;
+  final List<String> hiderNames;
+  final String durationText;
+  final bool isDark;
+  final Color accentColor;
+  final bool isLive;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final teamText =
+        hiderNames.isEmpty ? 'No players listed' : hiderNames.join(', ');
+    final secondaryColor =
+        isDark ? Colors.white70 : colorScheme.onSurfaceVariant;
+    final primaryColor = isDark ? Colors.white : colorScheme.onSurface;
+    final isFirst = rank == 1 && !isLive;
+
+    final (IconData icon, Color rankColor, String badgeLabel) = isLive
+        ? (Icons.play_circle_outline, accentColor, 'LIVE')
+        : switch (rank) {
+            1 => (
+                Icons.emoji_events,
+                isDark ? Colors.amber.shade300 : Colors.amber.shade800,
+                '#1',
+              ),
+            2 => (
+                Icons.military_tech,
+                isDark ? const Color(0xFFD0D7E2) : Colors.blueGrey.shade600,
+                '#2',
+              ),
+            3 => (
+                Icons.military_tech,
+                isDark ? const Color(0xFFE09F67) : Colors.brown.shade600,
+                '#3',
+              ),
+            _ => (
+                Icons.flag_outlined,
+                secondaryColor,
+                '#${rank ?? roundNumber}',
+              ),
+          };
+    final timeColor = isLive
+        ? accentColor
+        : (isFirst ? rankColor : primaryColor);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: isFirst ? rankColor.withValues(alpha: 0.12) : null,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: isFirst
+              ? rankColor.withValues(alpha: 0.35)
+              : Colors.transparent,
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          SizedBox(
+            width: 54,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: 16, color: rankColor),
+                    const SizedBox(width: 4),
+                    Text(
+                      badgeLabel,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 11,
+                        color: rankColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Round $roundNumber',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 12,
+                    color: isLive ? accentColor : primaryColor,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  teamText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: secondaryColor,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Icon(Icons.timer_outlined, size: 13, color: timeColor),
+          const SizedBox(width: 4),
+          Text(
+            durationText,
+            style: TextStyle(
+              fontWeight: FontWeight.w700,
+              fontSize: 12,
+              color: timeColor,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

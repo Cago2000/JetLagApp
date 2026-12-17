@@ -24,9 +24,6 @@ typedef LandmarkCandidate = ({
   MeasuringCategory category,
 });
 
-const _jetLagSeekerPin = Color(0xFFF57A3C);
-const _jetLagNavyPin = Color(0xFF202F40);
-
 const _multiCityPalette = <Color>[
   Color(0xFF0D9488),
   Color(0xFF2563EB),
@@ -1179,9 +1176,8 @@ void _addGpsAndTeamOverlays({
     return '${name.isEmpty ? '${role.label} Group' : name} (${role.label})';
   }
 
-  final isJetLagTheme = controller.themeMode == AppThemeMode.jetLag;
-  final seekerColor = isJetLagTheme ? _jetLagSeekerPin : Colors.blue.shade800;
-  final hiderColor = isJetLagTheme ? _jetLagNavyPin : Colors.green.shade700;
+  final seekerColor = Colors.blue.shade800;
+  final hiderColor = Colors.green.shade700;
 
   if (game.lobby.enabled) {
     final seekerGps = game.lobby.seekerGroupGps;
@@ -1218,13 +1214,9 @@ void _addGpsAndTeamOverlays({
 
   if (controller.currentLocation != null) {
     final isMock = controller.useMockGps;
-    final ownLiveColor = isJetLagTheme
-        ? (game.role == PlayerRole.hider ? _jetLagNavyPin : _jetLagSeekerPin)
-        : Colors.blue.shade600;
+    final ownLiveColor = game.role == PlayerRole.hider ? hiderColor : seekerColor;
     final dotColor = isMock ? Colors.amber.shade700 : ownLiveColor;
-    final dotAccent = isMock
-        ? Colors.amber.shade800
-        : (isJetLagTheme ? ownLiveColor : Colors.blue.shade700);
+    final dotAccent = isMock ? Colors.amber.shade800 : ownLiveColor;
     markers.add(
       Marker(
         point: _toLatLng(controller.currentLocation!),

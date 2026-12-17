@@ -41,6 +41,8 @@ class LobbyControlEvent {
     this.players,
     this.hidingStation,
     this.hidingEndsAtEpochMs,
+    this.roundStartedAtEpochMs,
+    this.roundHistory,
     this.debugModeEnabled,
     this.newRoomCode,
   });
@@ -54,6 +56,8 @@ class LobbyControlEvent {
   final List<LobbyPlayer>? players;
   final GeoPoint? hidingStation;
   final int? hidingEndsAtEpochMs;
+  final int? roundStartedAtEpochMs;
+  final List<RoundRecord>? roundHistory;
   final bool? debugModeEnabled;
   final String? newRoomCode;
 
@@ -73,6 +77,10 @@ class LobbyControlEvent {
         if (hidingStation != null) 'hidingStation': hidingStation!.toJson(),
         if (hidingEndsAtEpochMs != null)
           'hidingEndsAtEpochMs': hidingEndsAtEpochMs,
+        if (roundStartedAtEpochMs != null)
+          'roundStartedAtEpochMs': roundStartedAtEpochMs,
+        if (roundHistory != null)
+          'roundHistory': roundHistory!.map((r) => r.toJson()).toList(),
         if (debugModeEnabled != null) 'debugModeEnabled': debugModeEnabled,
         if (newRoomCode != null && newRoomCode!.isNotEmpty)
           'newRoomCode': newRoomCode,
@@ -104,6 +112,14 @@ class LobbyControlEvent {
         : null;
     final roundNum = (json['roundNumber'] as num?)?.toInt() ?? 1;
     final hidingEndsAt = (json['hidingEndsAtEpochMs'] as num?)?.toInt();
+    final roundStartedAt = (json['roundStartedAtEpochMs'] as num?)?.toInt();
+    final rawHistory = json['roundHistory'];
+    final roundHistory = rawHistory is List<dynamic>
+        ? rawHistory
+            .whereType<Map<String, dynamic>>()
+            .map(RoundRecord.fromJson)
+            .toList()
+        : null;
     final debugMode = json['debugModeEnabled'] as bool?;
     return LobbyControlEvent(
       action: action,
@@ -115,6 +131,8 @@ class LobbyControlEvent {
       players: players,
       hidingStation: hidingStation,
       hidingEndsAtEpochMs: hidingEndsAt,
+      roundStartedAtEpochMs: roundStartedAt,
+      roundHistory: roundHistory,
       debugModeEnabled: debugMode,
       newRoomCode: json['newRoomCode'] as String?,
     );
