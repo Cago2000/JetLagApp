@@ -1,0 +1,439 @@
+part of 'game_controller.dart';
+
+mixin _GameControllerQuestions on _GameControllerBase {
+  // ---------------------------------------------------------------------------
+  // Questions & Region Elimination
+  // ---------------------------------------------------------------------------
+
+  @override
+  Future<void> addRadarQuestion({
+    required GeoPoint center,
+    required double radiusMeters,
+    required bool isHit,
+    String notes = '',
+    int? answerAvailableAtEpochMs,
+    bool isAwaitingHiderGps = false,
+    bool isCustomRadius = false,
+  }) async {
+    final question = RadarQuestion(
+      id: _uuid.v4(),
+      createdAt: DateTime.now(),
+      isActive: true,
+      center: center,
+      radiusMeters: radiusMeters,
+      isHit: isHit,
+      notes: notes,
+      answerAvailableAtEpochMs: answerAvailableAtEpochMs,
+      isAwaitingHiderGps: isAwaitingHiderGps,
+      questionKey: TrackedQuestion.radarCostKey(
+        radiusMeters,
+        isCustom: isCustomRadius,
+      ),
+    );
+    await _appendQuestion(question);
+    _draftRadarCenter = null;
+    _draftRadarRadiusMeters = null;
+    _draftRadarIsCustom = false;
+    if (_activeQuestionPreview == QuestionMapPreviewType.radar) {
+      _activeQuestionPreview = null;
+    }
+  }
+
+  @override
+  Future<void> addThermometerQuestion({
+    required GeoPoint start,
+    required GeoPoint end,
+    required bool isHotter,
+    double? targetDistanceMeters,
+    String notes = '',
+    int? answerAvailableAtEpochMs,
+    bool isAwaitingHiderGps = false,
+  }) async {
+    final question = ThermometerQuestion(
+      id: _uuid.v4(),
+      createdAt: DateTime.now(),
+      isActive: true,
+      start: start,
+      end: end,
+      isHotter: isHotter,
+      targetDistanceMeters: targetDistanceMeters,
+      notes: notes,
+      answerAvailableAtEpochMs: answerAvailableAtEpochMs,
+      isAwaitingHiderGps: isAwaitingHiderGps,
+      questionKey: TrackedQuestion.thermometerCostKey(targetDistanceMeters),
+    );
+    await _appendQuestion(question);
+    _draftThermoStart = null;
+    _draftThermoEnd = null;
+    _draftThermoTargetMeters = null;
+    if (_activeQuestionPreview == QuestionMapPreviewType.thermometer) {
+      _activeQuestionPreview = null;
+    }
+  }
+
+  @override
+  Future<void> addMeasuringQuestion({
+    required GeoPoint seekerPosition,
+    required List<GeoPoint> landmarks,
+    required MeasuringCategory category,
+    required bool isCloser,
+    List<List<GeoPoint>> borderPolygons = const [],
+    List<List<GeoPoint>> waterPolylines = const [],
+    double? seekerElevationMeters,
+    ElevationGrid? elevationGrid,
+    String customLabel = '',
+    String notes = '',
+    int? answerAvailableAtEpochMs,
+    bool isAwaitingHiderGps = false,
+  }) async {
+    final effectiveBorders = category == MeasuringCategory.border &&
+            borderPolygons.isEmpty
+        ? _activeGame.effectiveRegionPolygons
+        : borderPolygons;
+    final effectiveWater = category == MeasuringCategory.coastlineOrWater &&
+            waterPolylines.isEmpty
+        ? _activeGame.allWaterPolylines
+        : waterPolylines;
+    final effectiveGrid = category == MeasuringCategory.seaLevel
+        ? (elevationGrid ?? _activeGame.elevationGrid)
+        : null;
+    final effectiveSeekerElevation = category == MeasuringCategory.seaLevel
+        ? (seekerElevationMeters ?? effectiveGrid?.sampleMeters(seekerPosition))
+        : null;
+    final seaLevelPolygons = (category == MeasuringCategory.seaLevel &&
+            effectiveGrid != null &&
+            effectiveGrid.isValid &&
+            effectiveSeekerElevation != null)
+        ? MapGeometryEngine.buildElevationContourPolygons(
+            grid: effectiveGrid,
+            thresholdMeters: effectiveSeekerElevation,
+            clipPolygons: _activeGame.effectiveRegionPolygons,
+          )
+        : const <GeoPolygon>[];
+    final question = MeasuringQuestion(
+      id: _uuid.v4(),
+      createdAt: DateTime.now(),
+      isActive: true,
+      seekerPosition: seekerPosition,
+      landmarks: List<GeoPoint>.from(landmarks),
+      borderPolygons: effectiveBorders
+          .map((ring) => List<GeoPoint>.from(ring))
+          .toList(),
+      waterPolylines: effectiveWater
+          .map((line) => List<GeoPoint>.from(line))
+          .toList(),
+      seekerElevationMeters: effectiveSeekerElevation,
+      elevationGrid: effectiveGrid,
+      seaLevelPolygons: seaLevelPolygons,
+      category: category,
+      isCloser: isCloser,
+      customLabel: customLabel,
+      notes: notes,
+      answerAvailableAtEpochMs: answerAvailableAtEpochMs,
+      isAwaitingHiderGps: isAwaitingHiderGps,
+    );
+    await _appendQuestion(question);
+    _resetDraftAfterQuestionSubmit(
+      QuestionMapPreviewType.measuring,
+      clearLandmarks: true,
+      clearMeasuringCategory: true,
+    );
+  }
+
+  @override
+  Future<void> addMatchingQuestion({
+    required GeoPoint seekerPosition,
+    required List<GeoPoint> landmarks,
+    required MeasuringCategory category,
+    required bool isSame,
+    String customLabel = '',
+    String notes = '',
+    int? answerAvailableAtEpochMs,
+    bool isAwaitingHiderGps = false,
+  }) async {
+    final question = MatchingQuestion(
+      id: _uuid.v4(),
+      createdAt: DateTime.now(),
+      isActive: true,
+      seekerPosition: seekerPosition,
+      landmarks: List<GeoPoint>.from(landmarks),
+      category: category,
+      isSame: isSame,
+      customLabel: customLabel,
+      notes: notes,
+      answerAvailableAtEpochMs: answerAvailableAtEpochMs,
+      isAwaitingHiderGps: isAwaitingHiderGps,
+    );
+    await _appendQuestion(question);
+    _resetDraftAfterQuestionSubmit(
+      QuestionMapPreviewType.matching,
+      clearLandmarks: true,
+      clearMatchingContext: true,
+    );
+  }
+
+  /// Info about [point] built only from data already on the device (loaded
+  /// regions, districts, elevation grid, stations). Instant and offline.
+  GpsLocationInfo localLocationInfo(GeoPoint point) {
+    String? city;
+    for (final r in _activeGame.selectedRegions) {
+      if (r.points.length >= 3 &&
+          MapGeometryEngine.isPointInRing(point, r.points)) {
+        city = r.name;
+        break;
+      }
+    }
+
+    final polygons = _activeGame.effectiveRegionPolygons;
+    final GpsAreaStatus status;
+    if (polygons.isEmpty) {
+      status = GpsAreaStatus.noArea;
+    } else if (MapGeometryEngine.isPointInValidRegion(point, _analysis)) {
+      status = GpsAreaStatus.remaining;
+    } else if (polygons.any(
+      (ring) => ring.length >= 3 && MapGeometryEngine.isPointInRing(point, ring),
+    )) {
+      status = GpsAreaStatus.eliminated;
+    } else {
+      status = GpsAreaStatus.outside;
+    }
+
+    final station = findNearestStation(point);
+    return GpsLocationInfo(
+      position: point,
+      city: city,
+      district: findDistrictForPoint(point)?.name,
+      elevationMeters: _activeGame.elevationGrid?.sampleMeters(point),
+      nearestStationName: station?.name,
+      nearestStationMeters:
+          station == null ? null : GeoMath.haversineMeters(point, station.location),
+      areaStatus: status,
+      isMock: _useMockGps,
+      updatedAt: _useMockGps ? null : _lastLocationFetchedAt,
+    );
+  }
+
+  /// Completes [base] with city/district (reverse geocoding when the loaded
+  /// region data doesn't cover [base].position) and elevation (live lookup when
+  /// no cached grid covers it). Never throws.
+  Future<GpsLocationInfo> resolveLocationInfo(
+    GpsLocationInfo base, {
+    bool reverseGeocode = true,
+  }) async {
+    String? city = base.city;
+    String? district = base.district;
+    if (reverseGeocode && (city == null || district == null)) {
+      final rev = await _regionSearchService.reverseGeocode(base.position);
+      city ??= rev?.city;
+      district ??= rev?.district;
+    }
+    double? elevation = base.elevationMeters;
+    elevation ??= await _elevationService.fetchSingleElevation(base.position);
+    return base.copyWith(
+      city: city,
+      district: district,
+      elevationMeters: elevation,
+    );
+  }
+
+  @override
+  DistrictBoundary? findDistrictForPoint(GeoPoint point) {
+    for (final d in _activeGame.districts) {
+      if (d.points.length >= 3 &&
+          MapGeometryEngine.isPointInRing(point, d.points)) {
+        return d;
+      }
+    }
+    return null;
+  }
+
+  TrainStation? findNearestStation(
+    GeoPoint point, [
+    List<TrainStation>? stations,
+  ]) {
+    final list = stations ?? _activeGame.activeStations;
+    if (list.isEmpty) return null;
+    var best = list.first;
+    var bestDist = GeoMath.haversineMeters(point, best.location);
+    for (final station in list.skip(1)) {
+      final d = GeoMath.haversineMeters(point, station.location);
+      if (d < bestDist) {
+        bestDist = d;
+        best = station;
+      }
+    }
+    return best;
+  }
+
+  @override
+  Future<void> addDistrictMatchingQuestion({
+    required GeoPoint seekerPosition,
+    required DistrictBoundary district,
+    required bool isSame,
+    String notes = '',
+    int? answerAvailableAtEpochMs,
+    bool isAwaitingHiderGps = false,
+  }) async {
+    final question = MatchingQuestion(
+      id: _uuid.v4(),
+      createdAt: DateTime.now(),
+      isActive: true,
+      seekerPosition: seekerPosition,
+      landmarks: const [],
+      category: MeasuringCategory.custom,
+      isSame: isSame,
+      districtName: district.name,
+      districtPolygon: List<GeoPoint>.from(district.points),
+      notes: notes,
+      answerAvailableAtEpochMs: answerAvailableAtEpochMs,
+      isAwaitingHiderGps: isAwaitingHiderGps,
+    );
+    await _appendQuestion(question);
+    _resetDraftAfterQuestionSubmit(
+      QuestionMapPreviewType.matching,
+      clearMatchingContext: true,
+    );
+  }
+
+  @override
+  Future<void> addStationNameLengthMatchingQuestion({
+    required GeoPoint seekerPosition,
+    required List<TrainStation> stations,
+    required bool isSame,
+    String notes = '',
+    int? answerAvailableAtEpochMs,
+    bool isAwaitingHiderGps = false,
+  }) async {
+    final question = MatchingQuestion(
+      id: _uuid.v4(),
+      createdAt: DateTime.now(),
+      isActive: true,
+      seekerPosition: seekerPosition,
+      landmarks: stations.map((s) => s.location).toList(),
+      landmarkNames: stations.map((s) => s.name).toList(),
+      category: MeasuringCategory.railStation,
+      isStationNameLength: true,
+      isSame: isSame,
+      notes: notes,
+      answerAvailableAtEpochMs: answerAvailableAtEpochMs,
+      isAwaitingHiderGps: isAwaitingHiderGps,
+    );
+    await _appendQuestion(question);
+    _resetDraftAfterQuestionSubmit(
+      QuestionMapPreviewType.matching,
+      clearMatchingContext: true,
+    );
+  }
+
+  @override
+  Future<void> addTentacleQuestion({
+    required GeoPoint seekerPosition,
+    required TentacleCategory category,
+    required List<LandmarkPin> inRangeCandidates,
+    int? matchedCandidateIndex,
+    String notes = '',
+    int? answerAvailableAtEpochMs,
+    bool isAwaitingHiderGps = false,
+  }) async {
+    final question = TentacleQuestion(
+      id: _uuid.v4(),
+      createdAt: DateTime.now(),
+      isActive: true,
+      seekerPosition: seekerPosition,
+      radiusMeters: category.radiusMeters,
+      category: category,
+      candidateLocations: inRangeCandidates.map((p) => p.location).toList(),
+      candidateNames: inRangeCandidates.map((p) => p.name).toList(),
+      matchedCandidateIndex: matchedCandidateIndex,
+      notes: notes,
+      answerAvailableAtEpochMs: answerAvailableAtEpochMs,
+      isAwaitingHiderGps: isAwaitingHiderGps,
+    );
+    await _appendQuestion(question);
+    _resetDraftAfterQuestionSubmit(
+      QuestionMapPreviewType.tentacles,
+      clearTentaclesCategory: true,
+    );
+  }
+
+  void _resetDraftAfterQuestionSubmit(
+    QuestionMapPreviewType previewType, {
+    bool clearLandmarks = false,
+    bool clearMeasuringCategory = false,
+    bool clearMatchingContext = false,
+    bool clearTentaclesCategory = false,
+  }) {
+    _draftMeasuringSeeker = null;
+    if (clearLandmarks) {
+      _draftMeasuringLandmarks.clear();
+      _draftMeasuringLandmarkNames.clear();
+    }
+    if (clearMeasuringCategory) {
+      _previewLandmarkCategory = null;
+    }
+    if (clearMatchingContext) {
+      _draftMatchingMode = null;
+      _draftMatchingLandmarkCategory = null;
+      _draftPreviewDistrict = null;
+    }
+    if (clearTentaclesCategory) {
+      _draftPreviewTentacleCategory = null;
+    }
+    _pendingSeekerReturnSheet = null;
+    if (_activeQuestionPreview == previewType) {
+      _activeQuestionPreview = null;
+    }
+  }
+
+  /// Sends a Photo question for tracking & countdown notifications only.
+  /// Photo questions are never answered automatically in-app — photos are sent
+  /// via external chat messenger. When the timer expires, both Hiders and
+  /// Seekers receive a push notification and in-app popup.
+  Future<PhotoQuestion> addPhotoQuestion({
+    required PhotoCategory category,
+    String notes = '',
+    int? answerAvailableAtEpochMs,
+  }) async {
+    final limitMinutes = _activeGame.effectivePhotoTimeLimitMinutes;
+    final effectiveWaitMs = answerAvailableAtEpochMs ??
+        (_debugDisableQuestionWait
+            ? null
+            : DateTime.now()
+                .add(Duration(minutes: limitMinutes))
+                .millisecondsSinceEpoch);
+    final question = PhotoQuestion(
+      id: _uuid.v4(),
+      createdAt: DateTime.now(),
+      isActive: true,
+      category: category,
+      timeLimitMinutes: limitMinutes,
+      notes: notes,
+      answerAvailableAtEpochMs: effectiveWaitMs,
+    );
+    await _appendQuestion(question);
+    return question;
+  }
+
+  /// Filters preloaded landmarks of [category] to those within [category.radiusMeters]
+  /// of [seekerPosition], sorted nearest-first.
+  @override
+  List<LandmarkPin> tentacleCandidatesInRange({
+    required GeoPoint seekerPosition,
+    required TentacleCategory category,
+  }) {
+    final all = _activeGame.landmarksForCategory(category.landmarkCategory);
+    final inRange = all
+        .where(
+          (p) =>
+              GeoMath.haversineMeters(seekerPosition, p.location) <=
+              category.radiusMeters,
+        )
+        .toList()
+      ..sort(
+        (a, b) => GeoMath.haversineMeters(seekerPosition, a.location)
+            .compareTo(GeoMath.haversineMeters(seekerPosition, b.location)),
+      );
+    return inRange;
+  }
+
+}

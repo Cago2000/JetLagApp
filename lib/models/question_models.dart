@@ -676,6 +676,10 @@ sealed class TrackedQuestion {
 
   QuestionType get type;
   String get title;
+
+  /// Title formatted for popups and push notifications (with distance/context
+  /// in parentheses when applicable).
+  String get popupTitle => title;
   String get answerLabel;
   String get positiveAnswerLabel;
   String get negativeAnswerLabel;
@@ -788,6 +792,9 @@ class RadarQuestion extends TrackedQuestion {
   String get title => 'Radar ${GeoMath.formatMeters(radiusMeters)}';
 
   @override
+  String get popupTitle => 'Radar (${GeoMath.formatMeters(radiusMeters)})';
+
+  @override
   String get answerLabel => isHit ? positiveAnswerLabel : negativeAnswerLabel;
 
   @override
@@ -895,6 +902,10 @@ class ThermometerQuestion extends TrackedQuestion {
   @override
   String get title =>
       'Thermometer ${GeoMath.formatMeters(targetDistanceMeters ?? actualDistanceMeters)}';
+
+  @override
+  String get popupTitle =>
+      'Thermometer (${GeoMath.formatMeters(targetDistanceMeters ?? actualDistanceMeters)})';
 
   @override
   String get answerLabel => isHotter ? positiveAnswerLabel : negativeAnswerLabel;
@@ -1302,14 +1313,20 @@ class MatchingQuestion extends TrackedQuestion {
 
   @override
   String get title {
-    if (isDistrictMatch) return 'Matching: District';
+    if (isDistrictMatch) {
+      final d = districtName.trim();
+      return d.isNotEmpty ? 'Matching: District ($d)' : 'Matching: District';
+    }
     if (isStationNameLength) {
       final len = targetStationNameLength;
       return len != null
           ? 'Matching: Station Name Length ($len)'
           : 'Matching: Station Name Length';
     }
-    return 'Matching: $categoryDisplay';
+    final nearest = seekerNearestLandmarkName?.trim() ?? '';
+    return nearest.isNotEmpty
+        ? 'Matching: $categoryDisplay ($nearest)'
+        : 'Matching: $categoryDisplay';
   }
 
   @override

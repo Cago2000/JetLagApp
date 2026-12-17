@@ -4,67 +4,82 @@ import '../models/lobby_invite.dart';
 import '../models/lobby_models.dart';
 import '../state/game_controller.dart';
 import 'lobby_invite_sheet.dart';
+import 'map_hud_widgets.dart';
 
 Future<void> showLobbySheet(BuildContext context, GameController controller) {
+  final isJetLag = isJetLagHudTheme(Theme.of(context));
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
+    backgroundColor: isJetLag ? jetLagNavyColor : null,
     builder: (ctx) {
-      return DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.88,
-        minChildSize: 0.5,
-        maxChildSize: 0.96,
-        builder: (_, scrollController) {
-          return ListenableBuilder(
-            listenable: controller,
-            builder: (context, _) {
-              final mq = MediaQuery.of(context);
-              final systemBottom =
-                  mq.viewInsets.bottom > 0 ? 0.0 : mq.viewPadding.bottom;
-              return ListView(
-                controller: scrollController,
-                padding: EdgeInsets.fromLTRB(
-                  16,
-                  12,
-                  16,
-                  mq.viewInsets.bottom + systemBottom + 24,
-                ),
-                children: [
-                  Row(
+      Widget buildSheet(BuildContext sheetCtx) => DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.88,
+            minChildSize: 0.5,
+            maxChildSize: 0.96,
+            builder: (_, scrollController) {
+              return ListenableBuilder(
+                listenable: controller,
+                builder: (context, _) {
+                  final mq = MediaQuery.of(context);
+                  final systemBottom =
+                      mq.viewInsets.bottom > 0 ? 0.0 : mq.viewPadding.bottom;
+                  final dark = Theme.of(context).brightness == Brightness.dark;
+                  return ListView(
+                    controller: scrollController,
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      12,
+                      16,
+                      mq.viewInsets.bottom + systemBottom + 24,
+                    ),
                     children: [
-                      const Icon(Icons.groups, color: Color(0xFF0F766E)),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text(
-                          'Lobby',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.groups,
+                            color: dark
+                                ? Colors.white
+                                : Theme.of(ctx).colorScheme.primary,
                           ),
-                        ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Lobby',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w800,
+                                color: dark ? Colors.white : null,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: () => Navigator.of(ctx).pop(),
+                            icon: const Icon(Icons.close),
+                          ),
+                        ],
                       ),
-                      IconButton(
-                        onPressed: () => Navigator.of(ctx).pop(),
-                        icon: const Icon(Icons.close),
+                      const SizedBox(height: 8),
+                      LobbyPanel(
+                        controller: controller,
+                        embedInCard: false,
                       ),
                     ],
-                  ),
-                  const SizedBox(height: 8),
-                  LobbyPanel(
-                    controller: controller,
-                    showPickOnMap: true,
-                    onPickedMapTool: () => Navigator.of(ctx).pop(),
-                  ),
-                ],
+                  );
+                },
               );
             },
           );
-        },
-      );
+      return isJetLag
+          ? JetLagDarkBlueScope(
+              cardColor: const Color(0xFF283A4E),
+              child: Builder(builder: buildSheet),
+            )
+          : buildSheet(ctx);
     },
   );
 }
@@ -73,15 +88,13 @@ class LobbyPanel extends StatefulWidget {
   const LobbyPanel({
     super.key,
     required this.controller,
-    this.showPickOnMap = false,
-    this.onPickedMapTool,
     this.showRoomCodeSection = true,
+    this.embedInCard = true,
   });
 
   final GameController controller;
-  final bool showPickOnMap;
-  final VoidCallback? onPickedMapTool;
   final bool showRoomCodeSection;
+  final bool embedInCard;
 
   @override
   State<LobbyPanel> createState() => _LobbyPanelState();
@@ -174,50 +187,52 @@ class _LobbyPanelState extends State<LobbyPanel> {
         ? lobby.seekerGroupGps
         : lobby.hiderGroupGps;
     final isHostMode = lobby.isHost;
+    final canEditRoomCode = !controller.isTeamsLocked;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final fieldStyle = isDark ? const TextStyle(color: Colors.white) : null;
+    final fieldFill = isDark ? const Color(0xFF283A4E) : null;
 
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
+    final content = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (widget.showRoomCodeSection) ...[
               if (isHostMode) ...[
-                Text(
-                  'Game setup is published automatically. Share this room code (or the QR code) or change it anytime.',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 8),
                 Row(
                   children: [
                     Expanded(
                       child: TextField(
                         controller: _roomController,
+                        readOnly: !canEditRoomCode,
                         keyboardType: TextInputType.visiblePassword,
                         textCapitalization: TextCapitalization.characters,
                         autocorrect: false,
                         enableSuggestions: false,
                         maxLength: 14,
-                        decoration: const InputDecoration(
+                        style: fieldStyle,
+                        decoration: InputDecoration(
                           labelText: 'Room Code',
                           hintText: 'e.g. K7M2QX9TPA',
                           counterText: '',
-                          border: OutlineInputBorder(),
+                          filled: isDark,
+                          fillColor: fieldFill,
+                          border: const OutlineInputBorder(),
                           isDense: true,
                         ),
-                        onSubmitted: (val) async {
-                          final res =
-                              await controller.changeHostRoomCode(val);
-                          _roomController.text = controller.lobby.roomCode;
-                          _showSnack(
-                            res.isSuccess
-                                ? 'Room code updated to ${controller.lobby.roomCode}.'
-                                : (res.errorMessage ??
-                                    'Could not update room code'),
-                            isError: !res.isSuccess,
-                          );
-                        },
+                        onSubmitted: !canEditRoomCode
+                            ? null
+                            : (val) async {
+                                final res =
+                                    await controller.changeHostRoomCode(val);
+                                _roomController.text =
+                                    controller.lobby.roomCode;
+                                _showSnack(
+                                  res.isSuccess
+                                      ? 'Room code updated to ${controller.lobby.roomCode}.'
+                                      : (res.errorMessage ??
+                                          'Could not update room code'),
+                                  isError: !res.isSuccess,
+                                );
+                              },
                       ),
                     ),
                     const SizedBox(width: 4),
@@ -234,30 +249,32 @@ class _LobbyPanelState extends State<LobbyPanel> {
                           : () => showLobbyInviteSheet(context, controller),
                       icon: const Icon(Icons.qr_code_2, size: 22),
                     ),
-                    IconButton(
-                      tooltip: 'Generate New Room Code',
-                      visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints.tightFor(
-                        width: 36,
-                        height: 36,
+                    if (canEditRoomCode)
+                      IconButton(
+                        tooltip: 'Generate New Room Code',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 36,
+                          height: 36,
+                        ),
+                        padding: EdgeInsets.zero,
+                        onPressed: controller.isSyncingLobby
+                            ? null
+                            : () async {
+                                final res =
+                                    await controller.changeHostRoomCode('');
+                                _roomController.text =
+                                    controller.lobby.roomCode;
+                                _showSnack(
+                                  res.isSuccess
+                                      ? 'New room code: ${controller.lobby.roomCode}.'
+                                      : (res.errorMessage ??
+                                          'Could not update room code'),
+                                  isError: !res.isSuccess,
+                                );
+                              },
+                        icon: const Icon(Icons.refresh, size: 20),
                       ),
-                      padding: EdgeInsets.zero,
-                      onPressed: controller.isSyncingLobby
-                          ? null
-                          : () async {
-                              final res =
-                                  await controller.changeHostRoomCode('');
-                              _roomController.text = controller.lobby.roomCode;
-                              _showSnack(
-                                res.isSuccess
-                                    ? 'New room code: ${controller.lobby.roomCode}.'
-                                    : (res.errorMessage ??
-                                        'Could not update room code'),
-                                isError: !res.isSuccess,
-                              );
-                            },
-                      icon: const Icon(Icons.refresh, size: 20),
-                    ),
                   ],
                 ),
               ] else ...[
@@ -276,11 +293,14 @@ class _LobbyPanelState extends State<LobbyPanel> {
                         autocorrect: false,
                         enableSuggestions: false,
                         maxLength: 160,
-                        decoration: const InputDecoration(
+                        style: fieldStyle,
+                        decoration: InputDecoration(
                           labelText: 'Room Code',
                           hintText: 'e.g. K7M2QX9TPA',
                           counterText: '',
-                          border: OutlineInputBorder(),
+                          filled: isDark,
+                          fillColor: fieldFill,
+                          border: const OutlineInputBorder(),
                           isDense: true,
                         ),
                         onSubmitted: _joinFromInput,
@@ -321,10 +341,13 @@ class _LobbyPanelState extends State<LobbyPanel> {
             ],
             TextField(
                 controller: _nameController,
-                decoration: const InputDecoration(
+                style: fieldStyle,
+                decoration: InputDecoration(
                   labelText: 'Your Player Name',
                   hintText: 'e.g. Alex',
-                  border: OutlineInputBorder(),
+                  filled: isDark,
+                  fillColor: fieldFill,
+                  border: const OutlineInputBorder(),
                   isDense: true,
                 ),
                 onChanged: (val) =>
@@ -356,7 +379,10 @@ class _LobbyPanelState extends State<LobbyPanel> {
                 const SizedBox(height: 8),
                 Text(
                   controller.lobbySyncError!,
-                  style: TextStyle(color: Colors.red.shade700, fontSize: 12),
+                  style: TextStyle(
+                    color: isDark ? Colors.red.shade300 : Colors.red.shade700,
+                    fontSize: 12,
+                  ),
                 ),
               ],
               const SizedBox(height: 12),
@@ -378,8 +404,8 @@ class _LobbyPanelState extends State<LobbyPanel> {
                       myTeamGps != null
                           ? Icons.gps_fixed
                           : Icons.gps_not_fixed,
-                      color: myTeamGps != null
-                          ? Colors.teal.shade700
+                      color: (controller.gpsSharingEnabled || myTeamGps != null)
+                          ? const Color(0xFFF57A3C)
                           : Theme.of(context).colorScheme.outline,
                       size: 20,
                     ),
@@ -394,9 +420,10 @@ class _LobbyPanelState extends State<LobbyPanel> {
                                 : (myTeamGps != null ? 'GPS Paused' : 'GPS Off'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontWeight: FontWeight.w700,
                               fontSize: 13,
+                              color: Theme.of(context).colorScheme.onSurface,
                             ),
                           ),
                           Text(
@@ -430,7 +457,20 @@ class _LobbyPanelState extends State<LobbyPanel> {
                 ),
               ),
           ],
-        ),
+        );
+
+    if (!widget.embedInCard) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: content,
+      );
+    }
+
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: content,
       ),
     );
   }
@@ -457,38 +497,18 @@ class LobbyTeamRosterSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Teams (${hiders.length + seekers.length} players)',
-                style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
+        Text(
+          'Teams (${hiders.length + seekers.length} players)',
+          style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.w700,
               ),
-            ),
-            if (!allowRoleSwitch)
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.lock_outline,
-                    size: 14,
-                    color: Theme.of(context).colorScheme.outline,
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    'Teams locked',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
-              ),
-          ],
         ),
         const SizedBox(height: 8),
         _TeamRosterBox(
           title: 'Hider Team',
-          color: Colors.green.shade700,
+          color: Theme.of(context).brightness == Brightness.dark
+              ? Colors.green.shade300
+              : Colors.green.shade700,
           players: hiders,
           localPlayerId: myId,
           isMyTeam: myRole == PlayerRole.hider,
@@ -501,7 +521,9 @@ class LobbyTeamRosterSection extends StatelessWidget {
         const SizedBox(height: 8),
         _TeamRosterBox(
           title: 'Seeker Team',
-          color: Colors.blue.shade800,
+          color: Theme.of(context).brightness == Brightness.dark
+              ? Colors.blue.shade300
+              : Colors.blue.shade800,
           players: seekers,
           localPlayerId: myId,
           isMyTeam: myRole == PlayerRole.seeker,
@@ -773,7 +795,9 @@ class LobbyGroupGpsTile extends StatelessWidget {
                       subtitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 11),
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            fontSize: 11,
+                          ),
                     ),
                   ],
                 ),

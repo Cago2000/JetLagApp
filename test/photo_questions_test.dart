@@ -233,11 +233,12 @@ void main() {
 
     final incomingPush = notif.sent.where((n) => n.title == 'New Photo Question');
     expect(incomingPush.length, 1);
+    expect(incomingPush.first.body, 'Photo: The Sky');
     expect(incomingPush.first.includeAnswerAction, isTrue);
     expect(incomingPush.first.countdownToEpochMs, isNotNull);
 
     expect(find.text('Incoming Photo Question'), findsOneWidget);
-    expect(find.text('Photo: The Sky'), findsOneWidget);
+    expect(find.textContaining('Photo: The Sky'), findsOneWidget);
     expect(
       find.text(PhotoCategory.theSky.specification),
       findsOneWidget,
@@ -295,6 +296,81 @@ void main() {
     expect(find.textContaining('Photo sent'), findsOneWidget);
     expect(find.textContaining('Time ran out'), findsOneWidget);
 
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Photo prompt picker leaves headroom at top and has top-right X to close without selecting',
+      (tester) async {
+    final controller = GameController(
+      locationService: _FakeLocationService(),
+    );
+    await controller.initialize();
+    await controller.createGame(name: 'Large Photo Test', size: GameSize.large);
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      15000,
+    );
+    await controller.completeSetup();
+    await controller.setRole(PlayerRole.seeker);
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) =>
+            const SizedBox(key: Key('mock_osm_map')),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Photo'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('A Tree'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('photo_prompt_selector')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Select Photo Prompt'), findsOneWidget);
+    final headerRect = tester.getRect(find.text('Select Photo Prompt'));
+    expect(headerRect.top, greaterThan(100));
+
+    final closeBtn = find.descendant(
+      of: find.byType(BottomSheet).last,
+      matching: find.byTooltip('Close'),
+    );
+    expect(closeBtn, findsOneWidget);
+    expect(
+      tester.getRect(closeBtn).left,
+      greaterThan(headerRect.right - 4),
+    );
+
+    // Tapping top-right X dismisses without changing selection from A Tree
+    await tester.tap(closeBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('Select Photo Prompt'), findsNothing);
+    expect(find.text('A Tree'), findsOneWidget);
+
+    // Selecting another prompt updates the form cleanly
+    await tester.tap(find.byKey(const Key('photo_prompt_selector')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('The Sky'));
+    await tester.pumpAndSettle();
+    expect(find.text('The Sky'), findsOneWidget);
+    expect(find.text(PhotoCategory.theSky.specification), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
     controller.dispose();
   });
 }

@@ -12,6 +12,7 @@ import 'package:jetlag_app/models/geo_models.dart';
 import 'package:jetlag_app/models/lobby_invite.dart';
 import 'package:jetlag_app/models/question_models.dart';
 import 'package:jetlag_app/models/station_models.dart';
+import 'package:jetlag_app/services/elevation_service.dart';
 import 'package:jetlag_app/services/game_transfer_service.dart';
 import 'package:jetlag_app/services/landmark_search_service.dart';
 import 'package:jetlag_app/services/lobby_sync_service.dart';
@@ -19,6 +20,8 @@ import 'package:jetlag_app/services/local_notification_service.dart';
 import 'package:jetlag_app/services/location_service.dart';
 import 'package:jetlag_app/services/region_search_service.dart';
 import 'package:jetlag_app/state/game_controller.dart';
+import 'package:jetlag_app/widgets/map_hud_widgets.dart';
+import 'package:jetlag_app/widgets/question_sheets/question_sheet_common.dart';
 import 'package:jetlag_app/widgets/station_sheet.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -110,6 +113,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Radar Question'), findsOneWidget);
+    expect(find.text('Are you within 1.60 km of me?'), findsOneWidget);
+    expect(find.text('Draw 2, Keep 1'), findsOneWidget);
     await tester.tap(find.text('YES (Inside)'));
     await tester.pumpAndSettle();
 
@@ -130,10 +135,73 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Switch to Questions tab and verify entry appears
+    // Asking the same 1.60 km Radar again shows doubled numbers in bold orange without (2x)
+    controller.setDebugDisableQuestionWait(true);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Radar'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(QuestionSheetHeader),
+        matching: find.textContaining('(2x)'),
+      ),
+      findsNothing,
+    );
+    final doubledCostWidget = tester.widget<Text>(
+      find.descendant(
+        of: find.byType(QuestionSheetHeader),
+        matching: find.textContaining('Draw 4, Keep 2'),
+      ),
+    );
+    final costSpans =
+        (doubledCostWidget.textSpan! as TextSpan).children!.cast<TextSpan>();
+    expect(costSpans[1].text, '4');
+    expect(costSpans[1].style?.color, const Color(0xFFF57A3C));
+    expect(costSpans[1].style?.fontWeight, FontWeight.w700);
+    expect(costSpans[3].text, '2');
+    expect(costSpans[3].style?.color, const Color(0xFFF57A3C));
+    expect(costSpans[3].style?.fontWeight, FontWeight.w700);
+    Navigator.of(tester.element(find.text('Radar Question'))).pop();
+    await tester.pumpAndSettle();
+    controller.setDebugDisableQuestionWait(false);
+
+    // Switch to Questions tab and verify entry appears (without Delete All button)
     await tester.tap(find.text('Questions'));
     await tester.pumpAndSettle();
     expect(find.textContaining('1 / 1 Active Questions'), findsOneWidget);
+    expect(find.byTooltip('Clear all questions'), findsNothing);
+    expect(find.text('#1'), findsOneWidget);
+    expect(find.text('Radar (1.60 km)'), findsOneWidget);
+    final numRect = tester.getRect(find.text('#1'));
+    final iconAvatarFinder = find.ancestor(
+      of: find.byIcon(Icons.radar).first,
+      matching: find.byType(CircleAvatar),
+    );
+    final avatarRect = tester.getRect(iconAvatarFinder);
+    final cardFinder =
+        find.ancestor(of: find.text('#1'), matching: find.byType(Card));
+    final panelRect = tester.getRect(
+      find.descendant(of: cardFinder, matching: find.byType(Material)).first,
+    );
+    expect(numRect.top, greaterThanOrEqualTo(avatarRect.bottom));
+    expect((numRect.center.dx - avatarRect.center.dx).abs(), lessThan(4));
+    expect(
+      ((numRect.top - avatarRect.bottom) - (panelRect.bottom - numRect.bottom))
+          .abs(),
+      lessThan(2),
+    );
+
+    // Repeat the same Radar 1.60 km question -> appends (2) directly to title
+    await controller.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 1600,
+      isHit: false,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('#2'), findsOneWidget);
+    expect(find.text('Radar (1.60 km)(2)'), findsOneWidget);
+    await controller.undoLastQuestion();
+    await tester.pumpAndSettle();
 
     // Switch to Curses tab (only curses tracked; stopwatch & manual timers removed)
     await tester.tap(find.text('Curses'));
@@ -143,8 +211,22 @@ void main() {
     expect(find.text('Question Response Timer'), findsNothing);
     expect(find.text('Role & Game Scale'), findsNothing);
     expect(find.text('Active Curses'), findsOneWidget);
+    final cursesHeaderCard = find.ancestor(
+      of: find.text('Active Curses'),
+      matching: find.byType(Card),
+    );
+    expect(cursesHeaderCard, findsOneWidget);
+    expect(
+      find.descendant(of: cursesHeaderCard, matching: find.text('Add Curse')),
+      findsOneWidget,
+    );
+    expect(
+      Theme.of(tester.element(cursesHeaderCard)).cardTheme.color,
+      const Color(0xFF202F40),
+    );
     // In Seeker mode, Add Curse is disabled/greyed out
     expect(find.text('Only Hiders can play curses.'), findsOneWidget);
+    expect(find.text('Enjoy it.'), findsOneWidget);
     await tester.tap(find.text('Add Curse'));
     await tester.pumpAndSettle();
     expect(find.text('Add Active Curse'), findsNothing);
@@ -152,6 +234,7 @@ void main() {
     // Switch to Hider mode -> Add Curse is enabled and only Curses can be added & cleared
     await controller.setRole(PlayerRole.hider);
     await tester.pumpAndSettle();
+    expect(find.text('Enjoy it.'), findsNothing);
     await tester.tap(find.text('Add Curse'));
     await tester.pumpAndSettle();
     expect(find.text('+2 Min Time Bonus'), findsNothing);
@@ -176,7 +259,13 @@ void main() {
 
   testWidgets('Stations sheet supports switching to Custom List and importing GPS coords',
       (WidgetTester tester) async {
-    final controller = GameController(locationService: _FakeLocationService());
+    final offlineElevation = ElevationService(
+      client: MockClient((_) async => http.Response('', 404)),
+    );
+    final controller = GameController(
+      locationService: _FakeLocationService(),
+      elevationService: offlineElevation,
+    );
     await controller.initialize();
     await controller.setPresetCircleGameArea(
       const GeoPoint(47.3769, 8.5417),
@@ -346,7 +435,8 @@ void main() {
     await tester.pumpAndSettle();
 
     // Starts directly on Host / Join Lobby choice screen (Solo removed)
-    expect(find.text('Host or Join a Lobby?'), findsOneWidget);
+    expect(find.text('Jet Lag: Hide & Seek'), findsOneWidget);
+    expect(find.text('Host or Join a Lobby?'), findsNothing);
     expect(find.text('Solo'), findsNothing);
     expect(find.text('Host Lobby'), findsOneWidget);
     expect(find.text('Join Lobby'), findsOneWidget);
@@ -361,27 +451,28 @@ void main() {
     expect(find.text('Select Play Region'), findsOneWidget);
     expect(find.text('Open Lobby'), findsOneWidget);
 
-    // Switch to Radius mode and select a quick circle region during setup
-    final radiusModeBtn = find.text('Radius');
-    await tester.scrollUntilVisible(
-      radiusModeBtn,
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.ensureVisible(radiusModeBtn);
-    await tester.pumpAndSettle();
-    await tester.tap(radiusModeBtn);
-    await tester.pumpAndSettle();
+    // City search panel is shown directly (City / Region, Radius, Polygon selector removed)
+    expect(find.text('City / Region'), findsNothing);
+    expect(find.text('Radius'), findsNothing);
+    expect(find.text('Polygon'), findsNothing);
+    expect(find.text('Find'), findsOneWidget);
 
-    final circleBtn = find.text('Circle (15.0 km)');
-    await tester.scrollUntilVisible(
-      circleBtn,
-      200,
-      scrollable: find.byType(Scrollable).first,
+    await controller.applyRegionPlace(
+      RegionPlace(
+        id: 'zurich_test',
+        name: 'Zurich',
+        displayName: 'Zurich',
+        placeType: 'city',
+        center: const GeoPoint(47.3769, 8.5417),
+        boundaryPolygon: const [
+          GeoPoint(47.35, 8.50),
+          GeoPoint(47.40, 8.50),
+          GeoPoint(47.40, 8.58),
+          GeoPoint(47.35, 8.58),
+        ],
+        hasExactPolygon: true,
+      ),
     );
-    await tester.ensureVisible(circleBtn);
-    await tester.pumpAndSettle();
-    await tester.tap(circleBtn);
     await tester.pumpAndSettle();
 
     expect(controller.activeGame.gameAreaPoints.length, greaterThanOrEqualTo(3));
@@ -433,6 +524,7 @@ void main() {
     expect(find.text('Lobby'), findsOneWidget);
     expect(find.text('Hider Team (0)'), findsOneWidget);
     expect(find.text('Seeker Team (1)'), findsOneWidget);
+    expect(find.byTooltip('Generate New Room Code'), findsOneWidget);
     expect(find.text('Start Game'), findsOneWidget);
 
     await tester.tap(find.text('Join Hiders'));
@@ -790,17 +882,33 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Open Measuring sheet
+    // Open Measuring sheet -> defaults to first available category (Hospital here since no stations)
     await tester.tap(find.text('Measure'));
     await tester.pumpAndSettle();
 
-    // Switch category from Rail Station to Hospital
-    await tester.tap(find.text('Rail Station'));
+    await tester.tap(find.byKey(const Key('measuring_category_selector')));
+    await tester.pumpAndSettle();
+
+    // Unloaded categories (e.g. Museum, Aquarium) are hidden when missing data; picker has headroom + X button
+    expect(find.text('Museum'), findsNothing);
+    expect(find.text('Aquarium'), findsNothing);
+    final pickerTitleRect = tester.getRect(find.text('Select Landmark Category'));
+    expect(pickerTitleRect.top, greaterThan(100));
+    final pickerClose = find.descendant(
+      of: find.byType(BottomSheet).last,
+      matching: find.byTooltip('Close'),
+    );
+    expect(tester.getRect(pickerClose).left, greaterThan(pickerTitleRect.right - 4));
+    await tester.tap(pickerClose);
+    await tester.pumpAndSettle();
+
+    // Switch to Hospital from the picker -> draft auto-fills preloaded hospitals
+    await tester.tap(find.byKey(const Key('measuring_category_selector')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Hospital').last);
     await tester.pumpAndSettle();
 
-    // Measuring sheet auto-uses all preloaded landmarks without redundant load/add buttons
+    // Measuring sheet auto-uses preloaded Hospital landmarks without redundant load/add buttons
     expect(find.text('Load Hospitals via API'), findsNothing);
     expect(find.text('Refresh via API'), findsNothing);
     expect(find.textContaining('Use Preloaded'), findsNothing);
@@ -808,18 +916,6 @@ void main() {
     expect(controller.draftMeasuringLandmarks.length, 2);
     expect(find.textContaining('Universitätsspital Zürich'), findsWidgets);
     expect(find.textContaining('Stadtspital Triemli'), findsWidgets);
-
-    // Unpreloaded API category does not offer reopening locked Game Setup
-    await tester.tap(find.text('Hospital'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Museum').last);
-    await tester.pumpAndSettle();
-    expect(find.text('Load Museums via API'), findsNothing);
-    expect(find.text('Preload in Game Setup'), findsNothing);
-    expect(
-      find.textContaining('No museums were preloaded during Game Setup'),
-      findsOneWidget,
-    );
 
     controller.dispose();
   });
@@ -961,8 +1057,24 @@ void main() {
   testWidgets(
       'Lobby hides Hider pin from Seekers and auto-answers Measuring Hospital question',
       (WidgetTester tester) async {
+    final mockHospitalClient = MockClient((request) async {
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode([
+            {
+              'name': 'Universitätsspital Zürich',
+              'lat': '47.3765',
+              'lon': '8.5495',
+            },
+          ]),
+        ),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    });
     final controller = GameController(
       locationService: _FakeLocationService(),
+      landmarkService: LandmarkSearchService(client: mockHospitalClient),
       transferService: _NoFileScanTransferService(),
     );
     await controller.initialize();
@@ -970,6 +1082,7 @@ void main() {
       const GeoPoint(47.3769, 8.5417),
       10000,
     );
+    await controller.preloadLandmarkCategories([MeasuringCategory.hospital]);
     await controller.completeSetup();
 
     await controller.updateLobbyConfig(
@@ -1018,21 +1131,45 @@ void main() {
     expect(find.byTooltip('Lobby Controls'), findsNothing);
     expect(find.text('Manage Lobby'), findsNothing);
 
-    // During active gameplay, opening Lobby from the top app bar shows teams locked and a single GPS button
+    // During active gameplay, opening Lobby from the top app bar hides Teams locked label and shows an orange GPS icon + switch
     await tester.tap(find.byTooltip('Lobby & Group GPS'));
     await tester.pumpAndSettle();
     expect(find.text('Seekers'), findsNothing);
     expect(find.text('Hiders'), findsNothing);
     expect(find.text('Pull Host Setup'), findsNothing);
-    expect(find.text('Teams locked'), findsOneWidget);
+    expect(find.text('Teams locked'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.byIcon(Icons.lock_outline),
+      ),
+      findsNothing,
+    );
+    final gpsCardRow = find
+        .ancestor(of: find.text('GPS Paused'), matching: find.byType(Row))
+        .first;
+    final gpsIcon = tester.widget<Icon>(
+      find.descendant(
+        of: gpsCardRow,
+        matching: find.byIcon(Icons.gps_fixed),
+      ),
+    );
+    expect(gpsIcon.color, const Color(0xFFF57A3C));
     expect(find.text('Your Role'), findsNothing);
     expect(find.text('Select Role'), findsNothing);
     expect(find.text('Join Hiders'), findsNothing);
     expect(find.text('Seeker Group GPS'), findsNothing);
     expect(find.text('Hider Group GPS'), findsNothing);
     expect(find.text('Push My GPS'), findsNothing);
-    expect(find.text('Update GPS'), findsOneWidget);
-    Navigator.of(tester.element(find.text('Update GPS'))).pop();
+    expect(find.text('GPS Paused'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.byType(Switch),
+      ),
+      findsAtLeastNWidgets(1),
+    );
+    Navigator.of(tester.element(find.text('GPS Paused'))).pop();
     await tester.pumpAndSettle();
 
     // Seekers see Seeker group marker while Hider group marker stays hidden
@@ -1050,7 +1187,7 @@ void main() {
     await tester.tap(find.text('Measure'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Rail Station'));
+    await tester.tap(find.byKey(const Key('measuring_category_selector')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Hospital').last);
     await tester.pumpAndSettle();
@@ -1211,7 +1348,7 @@ void main() {
     await tester.tap(find.text('Tap Map').last);
     await tester.pumpAndSettle();
     expect(
-      find.text('Tap map to set Thermometer End (B) · Min 3.50 km from A'),
+      find.text('Tap map to set point B (3.50 km)'),
       findsOneWidget,
     );
     expect(find.byTooltip('Return'), findsOneWidget);
@@ -1233,11 +1370,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(capturedPolylines.length, greaterThanOrEqualTo(3));
 
-    // When picking Start Point (A) while End Point (B) is set, circle centers on B & banner mentions B
+    // When picking Start Point (A) while End Point (B) is set, circle centers on B & shows point A prompt
     controller.setActiveTool(MapPlacementTool.thermometerStart);
     await tester.pumpAndSettle();
     expect(
-      find.text('Tap map to set Thermometer Start (A) · Min 3.50 km from B'),
+      find.text('Tap map to set point A (3.50 km)'),
       findsOneWidget,
     );
     expect(
@@ -1274,6 +1411,19 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.textContaining('Waiting for answer:'), findsOneWidget);
+    final waitCard = tester.widget<Card>(
+      find
+          .descendant(
+            of: find.byType(QuestionWaitBanner),
+            matching: find.byType(Card),
+          )
+          .first,
+    );
+    expect(waitCard.color, isNot(Colors.amber.shade100));
+    final waitText = tester.widget<Text>(
+      find.textContaining('Waiting for answer:'),
+    );
+    expect(waitText.style?.fontSize, greaterThanOrEqualTo(13.5));
     // Seekers must never get an Answer button even with debug hider reveal enabled
     expect(find.text('Answer'), findsNothing);
     await controller.answerQuestionEarly(controller.activeGame.questions.last.id);
@@ -1282,6 +1432,7 @@ void main() {
     await tester.tap(find.text('Radar'));
     await tester.pumpAndSettle();
     expect(find.textContaining('for the current answer'), findsOneWidget);
+    expect(find.textContaining('Debug Menu'), findsNothing);
     Navigator.of(tester.element(find.text('Radar Question'))).pop();
     await tester.pumpAndSettle();
 
@@ -1403,14 +1554,14 @@ void main() {
     expect(controller.showLandmarkPreviewsOnMap, isFalse);
     expect(capturedMarkers, isEmpty);
 
-    // Toggling All Landmark Icons ON shows the draft landmark preview independently
-    await tester.tap(find.text('All Landmark Icons'));
+    // Toggling Landmark Icons ON shows the draft landmark preview independently
+    await tester.tap(find.text('Landmark Icons'));
     await tester.pumpAndSettle();
     expect(controller.showLandmarkPreviewsOnMap, isTrue);
     expect(capturedMarkers.length, 1);
 
-    // Toggling All Landmark Icons back OFF hides landmark icons again
-    await tester.tap(find.text('All Landmark Icons'));
+    // Toggling Landmark Icons back OFF hides landmark icons again
+    await tester.tap(find.text('Landmark Icons'));
     await tester.pumpAndSettle();
     expect(controller.showLandmarkPreviewsOnMap, isFalse);
     expect(capturedMarkers, isEmpty);
@@ -1421,7 +1572,7 @@ void main() {
     expect(find.textContaining('Show Radar radii'), findsNothing);
     expect(find.textContaining('nearest matched landmark lines'), findsNothing);
     expect(find.text('Matched Measuring Landmarks'), findsOneWidget);
-    expect(find.text('All Landmark Icons'), findsOneWidget);
+    expect(find.text('Landmark Icons'), findsOneWidget);
     expect(find.text('Lobby & Sync'), findsNothing);
     expect(find.text('Hide Hider Pin from Seekers'), findsNothing);
 
@@ -1440,7 +1591,7 @@ void main() {
     expect(
       find.descendant(
         of: find.byType(BottomSheet),
-        matching: find.text('All Landmark Icons'),
+        matching: find.text('Landmark Icons'),
       ),
       findsNothing,
     );
@@ -1520,6 +1671,17 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Incoming Question'), findsOneWidget);
+    expect(find.text('Radar (3.00 km)'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Draw 2, Keep 1'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('•  Draw 2, Keep 1'), findsNothing);
+    expect(find.textContaining('Answer: YES (Inside)  •  Sends in '), findsOneWidget);
+    expect(find.textContaining('Send the answer now'), findsNothing);
     // Dismiss popup with Wait (not "Wait 5:00"), then send automatic answer early via Questions tab card
     expect(find.text('Wait 5:00'), findsNothing);
     await tester.tap(find.text('Wait'));
@@ -1531,11 +1693,20 @@ void main() {
     // On Questions tab with a pending question, the redundant wait banner is hidden
     expect(find.textContaining('Waiting for answer ('), findsNothing);
     expect(find.text('Send Answer Now'), findsNothing);
-    expect(
-      find.text('Send Answer (YES (Inside))'),
-      findsOneWidget,
+    expect(find.text('Send Answer'), findsOneWidget);
+    expect(find.textContaining('Send Answer ('), findsNothing);
+    // Cost renders on its own line without leading bullet dot
+    expect(find.text('Draw 2, Keep 1'), findsOneWidget);
+    // Answer text renders in bold JetLag orange
+    final answerRichText = tester.widget<Text>(
+      find.textContaining('YES (Inside)'),
     );
-    await tester.tap(find.text('Send Answer (YES (Inside))'));
+    final firstSpan =
+        (answerRichText.textSpan! as TextSpan).children!.first as TextSpan;
+    expect(firstSpan.text, 'YES (Inside)');
+    expect(firstSpan.style?.color, const Color(0xFFF57A3C));
+    expect(firstSpan.style?.fontWeight, FontWeight.w700);
+    await tester.tap(find.text('Send Answer'));
     await tester.pumpAndSettle();
 
     final firstQ = controller.activeGame.questions.single as RadarQuestion;
@@ -1554,8 +1725,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Incoming Question'), findsNothing);
     expect(find.textContaining('Waiting for answer ('), findsNothing);
-    expect(find.text('Send Answer (YES (Inside))'), findsOneWidget);
-    await tester.tap(find.text('Send Answer (YES (Inside))'));
+    expect(find.text('Send Answer'), findsOneWidget);
+    await tester.tap(find.text('Send Answer'));
     await tester.pumpAndSettle();
 
     // 3. Switch back to Map tab -> incoming pending question DOES show the modal popup
@@ -2020,7 +2191,8 @@ void main() {
     await tester.pumpAndSettle();
 
     // 1. Starts directly on Host or Join a Lobby (Solo, Import/Export, Saved Games, and Debug Menu hidden)
-    expect(find.text('Host or Join a Lobby?'), findsOneWidget);
+    expect(find.text('Jet Lag: Hide & Seek'), findsOneWidget);
+    expect(find.text('Host or Join a Lobby?'), findsNothing);
     expect(find.text('Import Saved Setup (.json)'), findsNothing);
     expect(find.byTooltip('Import Game (.json)'), findsNothing);
     expect(find.byTooltip('Saved Games'), findsNothing);
@@ -2038,7 +2210,8 @@ void main() {
 
     await tester.tap(find.byTooltip('Back'));
     await tester.pumpAndSettle();
-    expect(find.text('Host or Join a Lobby?'), findsOneWidget);
+    expect(find.text('Jet Lag: Hide & Seek'), findsOneWidget);
+    expect(find.text('Host or Join a Lobby?'), findsNothing);
 
     // 3. Tapping Host opens Game Setup directly (before Lobby Waiting Room)
     await tester.tap(find.text('Host Lobby'));
@@ -2091,11 +2264,16 @@ void main() {
       isTrue,
     );
     expect(find.text('Lobby'), findsOneWidget);
-    expect(find.text('Locked Game Setup'), findsOneWidget);
+    expect(find.text('Locked Game Setup'), findsNothing);
+    expect(find.byIcon(Icons.lock_outline), findsNothing);
+    expect(find.text(controller.activeGame.name), findsOneWidget);
+    expect(find.textContaining('districts'), findsNothing);
+    expect(find.byIcon(Icons.qr_code_2), findsOneWidget);
     expect(find.text('Multiplayer Lobby & 2-Group GPS'), findsNothing);
     expect(find.text('Host & Publish'), findsNothing);
     expect(find.text('Hider Team (0)'), findsOneWidget);
     expect(find.text('Seeker Team (1)'), findsOneWidget);
+    expect(find.byTooltip('Generate New Room Code'), findsOneWidget);
     expect(find.text('Start Game'), findsOneWidget);
 
     // Pick Hider so at least 1 Hider is in the roster, then Start Game
@@ -2145,24 +2323,29 @@ void main() {
     await tester.tap(find.text('Matching'));
     await tester.pumpAndSettle();
     expect(find.text('Matching Question'), findsOneWidget);
+    // Transit & Landmarks (Train Station) have loaded station data; District (no districts) is omitted
     expect(find.text('Transit'), findsOneWidget);
-    expect(find.text('District'), findsOneWidget);
+    expect(find.text('District'), findsNothing);
     expect(find.text('Landmarks'), findsOneWidget);
-    await tester.tap(find.text('District'));
-    await tester.pumpAndSettle();
-    expect(find.byIcon(Icons.check_circle), findsNothing);
-    expect(find.text('Matching: District'), findsOneWidget);
-    await tester.tap(find.byTooltip('Back to Categories'));
-    await tester.pumpAndSettle();
-
     await tester.tap(find.text('Landmarks'));
     await tester.pumpAndSettle();
     expect(find.text('Matching: Landmarks'), findsOneWidget);
+    // Only Train Station has loaded data; unloaded Hospital is hidden
+    expect(find.text('Hospital'), findsNothing);
     expect(find.text('YES (Same)'), findsNothing);
     expect(find.text('NO (Different)'), findsNothing);
     await tester.tap(find.byTooltip('Back to Categories'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Close'));
+    await tester.tap(find.text('Transit'));
+    await tester.pumpAndSettle();
+    expect(find.text('Matching: Transit'), findsOneWidget);
+    // Commercial Airport is omitted when no airports were loaded; Station Name Length is selected
+    expect(find.text('Commercial Airport'), findsNothing);
+    expect(find.text('Station Name Length'), findsOneWidget);
+    await tester.tap(find.byTooltip('Back to Categories'));
+    await tester.pumpAndSettle();
+    expect(find.text('Close'), findsNothing);
+    await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
 
     // 6. Use Settings -> Return to Home Screen while keeping game locked & resumable
@@ -2183,7 +2366,8 @@ void main() {
     await tester.tap(find.text('Return'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Host or Join a Lobby?'), findsOneWidget);
+    expect(find.text('Jet Lag: Hide & Seek'), findsOneWidget);
+    expect(find.text('Host or Join a Lobby?'), findsNothing);
     expect(find.textContaining('Resume:'), findsOneWidget);
     expect(controller.isSetupLocked, isTrue);
     expect(controller.lobby.enabled, isTrue);
@@ -2349,7 +2533,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Curse of the Ransom Note'), findsOneWidget);
     expect(find.text('Clear'), findsNothing);
-    expect(find.text('Only Seekers can clear active curses.'), findsOneWidget);
+    expect(find.text('Only Seekers can clear active curses.'), findsNothing);
 
     // Seeker sees Clear button and can clear the curse
     await controller.setRole(PlayerRole.seeker, forceDebug: true);
@@ -2469,12 +2653,42 @@ void main() {
     await tester.tap(find.text('Station Name Length').last);
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('Your nearest station: Zurich HB'), findsOneWidget);
+    expect(find.textContaining('Nearest Station: Zurich HB'), findsOneWidget);
+    expect(find.text('Name length: 9'), findsOneWidget);
+    expect(find.text('2/3 stations with 9 letters'), findsOneWidget);
+
+    // Map preview button sits below the text as a bordered pill button
+    final nearestStationRect = tester.getRect(
+      find.textContaining('Nearest Station: Zurich HB'),
+    );
     expect(
-      find.textContaining('Name length: 9 letters (spaces & hyphens count)'),
+      find.descendant(
+        of: find.byType(QuestionMapPreviewButton),
+        matching: find.byType(OutlinedButton),
+      ),
       findsOneWidget,
     );
-    expect(find.textContaining('2 of 3 stations have 9 letters'), findsOneWidget);
+    final previewBtnRect = tester.getRect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Map'),
+      ),
+    );
+    expect(previewBtnRect.top, greaterThanOrEqualTo(nearestStationRect.bottom));
+
+    // Going back to categories does not leave Transit marked as selected
+    await tester.tap(find.byTooltip('Back to Categories'));
+    await tester.pumpAndSettle();
+    final transitCard = tester.widget<Card>(
+      find.ancestor(of: find.text('Transit'), matching: find.byType(Card)).first,
+    );
+    final transitShape = transitCard.shape! as RoundedRectangleBorder;
+    expect(
+      transitShape.side.color,
+      isNot(Theme.of(tester.element(find.text('Transit'))).colorScheme.primary),
+    );
+    await tester.tap(find.text('Transit'));
+    await tester.pumpAndSettle();
 
     // Must confirm at station & off transit before sending (no distance block)
     expect(
@@ -2720,6 +2934,27 @@ void main() {
     expect(find.text('Tentacles Question'), findsOneWidget);
     expect(find.text('Museums (1.60 km)'), findsOneWidget);
     expect(find.textContaining('2 museums within 1.60 km'), findsOneWidget);
+    final tentacleChips = tester
+        .widgetList<QuestionDistanceChip>(find.byType(QuestionDistanceChip))
+        .toList();
+    expect(tentacleChips.length, 2);
+    expect(
+      tentacleChips[0].distanceMeters!,
+      lessThanOrEqualTo(tentacleChips[1].distanceMeters!),
+    );
+    final tentaclesSummaryRect = tester.getRect(
+      find.textContaining('2 museums within 1.60 km'),
+    );
+    final tentaclesMapRect = tester.getRect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Map'),
+      ),
+    );
+    expect(
+      tentaclesMapRect.top,
+      greaterThanOrEqualTo(tentaclesSummaryRect.bottom),
+    );
 
     // Send -> answers Kunsthaus
     await tester.tap(find.text('Send Question'));
@@ -2796,7 +3031,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Answer Arrived'), findsOneWidget);
-    expect(find.textContaining('Radar 2.00 km'), findsOneWidget);
+    expect(find.textContaining('Radar (2.00 km)'), findsOneWidget);
     expect(find.text('Answer: YES (Inside)'), findsOneWidget);
     // Answer popup only has an OK button (no Questions shortcut button)
     expect(
@@ -2970,7 +3205,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Host or Join a Lobby?'), findsOneWidget);
+    expect(find.text('Jet Lag: Hide & Seek'), findsOneWidget);
+    expect(find.text('Host or Join a Lobby?'), findsNothing);
     expect(find.text('Resume: Saved Active Game'), findsOneWidget);
 
     await tester.tap(find.text('Resume: Saved Active Game'));
@@ -2989,7 +3225,11 @@ void main() {
     );
     await tester.pumpWidget(JetLagApp(controller: controller));
     expect(find.text('Loading game...'), findsOneWidget);
-    expect(find.byIcon(Icons.train), findsOneWidget);
+    final loadingImg = tester.widget<Image>(find.byType(Image).first);
+    expect(
+      (loadingImg.image as AssetImage).assetName,
+      'assets/images/jetlag_emblem.png',
+    );
 
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
@@ -3226,7 +3466,9 @@ void main() {
     expect(guest.lobby.roomCode, roomCode);
     expect(guest.phase, GamePhase.lobby);
     expect(guest.activeGame.activeStations.length, 1);
-    expect(find.text('Locked Game Setup'), findsOneWidget);
+    expect(find.text('Locked Game Setup'), findsNothing);
+    expect(find.text(guest.activeGame.name), findsOneWidget);
+    expect(find.textContaining('districts'), findsNothing);
 
     await linkStream.close();
     host.dispose();
@@ -3400,8 +3642,18 @@ void main() {
     await tester.tap(find.byTooltip('Use current GPS').first);
     await tester.pumpAndSettle();
     expect(controller.draftThermoStart, isNotNull);
-    expect(find.textContaining('Thermo Preview ('), findsOneWidget);
+    expect(find.textContaining('Thermometer Preview ('), findsOneWidget);
     expect(capturedCircles.isNotEmpty, isTrue);
+
+    await tester.tap(find.descendant(
+      of: find.byType(BottomSheet),
+      matching: find.text('Map'),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Previewing Thermometer ('), findsOneWidget);
+    expect(find.textContaining('Previewing Thermo ('), findsNothing);
+    await tester.tap(find.byTooltip('Return'));
+    await tester.pumpAndSettle();
 
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
@@ -3414,7 +3666,7 @@ void main() {
     expect(controller.showLandmarkPreviewsOnMap, isFalse);
     await tester.tap(find.text('Measure'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Rail Station'));
+    await tester.tap(find.byKey(const Key('measuring_category_selector')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Hospital').last);
     await tester.pumpAndSettle();
@@ -3430,7 +3682,12 @@ void main() {
       ),
       findsWidgets,
     );
-    await tester.tap(find.text('Preview on Map'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Map'),
+      ),
+    );
     await tester.pumpAndSettle();
 
     expect(find.byTooltip('Return'), findsOneWidget);
@@ -3480,7 +3737,12 @@ void main() {
     await tester.tap(find.text('District'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Seeker district: Kreis 1'), findsOneWidget);
-    await tester.tap(find.text('Preview on Map'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Map'),
+      ),
+    );
     await tester.pumpAndSettle();
 
     expect(find.text('Previewing Matching: Kreis 1'), findsOneWidget);
@@ -3502,7 +3764,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Landmarks'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Preview on Map'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Map'),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(
       capturedCircles.any(
@@ -3528,7 +3795,12 @@ void main() {
     // 5. Tentacles: has Preview on Map even when category has no preloaded pins
     await tester.tap(find.text('Tentacles'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Preview on Map'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Map'),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(find.textContaining('Previewing Tentacles'), findsOneWidget);
     expect(find.byTooltip('Return'), findsOneWidget);
@@ -3559,6 +3831,391 @@ void main() {
 
     expect(find.byTooltip('Terrain layers'), findsOneWidget);
     expect(find.text('Radar'), findsOneWidget);
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Measuring loaded landmarks and water features sort closest-first by distance',
+      (tester) async {
+    final mockClient = MockClient((request) async {
+      final q = request.url.queryParameters['q'] ?? '';
+      if (q == '[amenity=hospital]') {
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode([
+              {
+                'name': 'Far Hospital',
+                'lat': '47.4100',
+                'lon': '8.5417',
+              },
+              {
+                'name': 'Close Hospital',
+                'lat': '47.3775',
+                'lon': '8.5417',
+              },
+              {
+                'name': 'Mid Hospital',
+                'lat': '47.3900',
+                'lon': '8.5417',
+              },
+            ]),
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode({
+            'elements': [
+              {
+                'type': 'way',
+                'id': 1,
+                'tags': {'waterway': 'river', 'name': 'Far River'},
+                'geometry': [
+                  {'lat': 47.4200, 'lon': 8.5400},
+                  {'lat': 47.4200, 'lon': 8.5500},
+                ],
+              },
+              {
+                'type': 'way',
+                'id': 2,
+                'tags': {'waterway': 'stream', 'name': 'Close Creek'},
+                'geometry': [
+                  {'lat': 47.3772, 'lon': 8.5400},
+                  {'lat': 47.3772, 'lon': 8.5500},
+                ],
+              },
+            ],
+          }),
+        ),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    });
+    final controller = GameController(
+      locationService: _FakeLocationService(),
+      landmarkService: LandmarkSearchService(client: mockClient),
+    );
+    await controller.initialize();
+    await controller.setRole(PlayerRole.seeker);
+    await controller.fetchCurrentLocation();
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      15000,
+    );
+    await controller.preloadLandmarkCategories(const [
+      MeasuringCategory.hospital,
+    ]);
+    await controller.preloadLandmarkCategories(const [
+      MeasuringCategory.coastlineOrWater,
+    ]);
+    await controller.completeSetup();
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) =>
+            const SizedBox(key: Key('mock_osm_map')),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Measure'));
+    await tester.pumpAndSettle();
+
+    // Pick Hospital category -> chips appear closest-first: Close, Mid, Far
+    await tester.tap(find.byKey(const Key('measuring_category_selector')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Hospital').last);
+    await tester.pumpAndSettle();
+
+    final hospitalChips = tester
+        .widgetList<QuestionDistanceChip>(find.byType(QuestionDistanceChip))
+        .toList();
+    expect(
+      hospitalChips.map((c) => c.name).toList(),
+      const ['Close Hospital', 'Mid Hospital', 'Far Hospital'],
+    );
+    expect(hospitalChips.every((c) => c.distanceMeters != null), isTrue);
+    final hospitalChipFinder = find.byType(QuestionDistanceChip);
+    final chipRect0 = tester.getRect(hospitalChipFinder.at(0));
+    final chipRect1 = tester.getRect(hospitalChipFinder.at(1));
+    final chipRect2 = tester.getRect(hospitalChipFinder.at(2));
+    expect(chipRect1.top, greaterThanOrEqualTo(chipRect0.bottom));
+    expect(chipRect2.top, greaterThanOrEqualTo(chipRect1.bottom));
+
+    // Move Seeker north -> Measuring list dynamically re-sorts Far Hospital first
+    controller.setDraftMeasuringSeeker(const GeoPoint(47.4105, 8.5417));
+    await tester.pumpAndSettle();
+    final northHospitalChips = tester
+        .widgetList<QuestionDistanceChip>(find.byType(QuestionDistanceChip))
+        .toList();
+    expect(
+      northHospitalChips.map((c) => c.name).toList(),
+      const ['Far Hospital', 'Mid Hospital', 'Close Hospital'],
+    );
+
+    // Switch to Coastline / Water -> closest to north Seeker first: Far River, Close Creek
+    await tester.tap(find.byKey(const Key('measuring_category_selector')));
+    await tester.pumpAndSettle();
+    final waterMenuItem =
+        find.text(MeasuringCategory.coastlineOrWater.label).last;
+    await tester.ensureVisible(waterMenuItem);
+    await tester.pumpAndSettle();
+    await tester.tap(waterMenuItem);
+    await tester.pumpAndSettle();
+
+    final waterChips = tester
+        .widgetList<QuestionDistanceChip>(find.byType(QuestionDistanceChip))
+        .toList();
+    expect(
+      waterChips.map((c) => c.name).toList(),
+      const ['Far River', 'Close Creek'],
+    );
+    expect(waterChips.every((c) => c.distanceMeters != null), isTrue);
+
+    // Move Seeker back south -> Close Creek sorts first
+    controller.setDraftMeasuringSeeker(const GeoPoint(47.3769, 8.5417));
+    await tester.pumpAndSettle();
+    final southWaterChips = tester
+        .widgetList<QuestionDistanceChip>(find.byType(QuestionDistanceChip))
+        .toList();
+    expect(
+      southWaterChips.map((c) => c.name).toList(),
+      const ['Close Creek', 'Far River'],
+    );
+
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Settings Landmark Icons lists multi-select category tags with All toggle',
+      (tester) async {
+    final mockClient = MockClient((request) async {
+      final q = request.url.queryParameters['q'] ?? '';
+      if (q == '[amenity=hospital]') {
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode([
+              {'name': 'H1', 'lat': '47.381', 'lon': '8.550'},
+              {'name': 'H2', 'lat': '47.382', 'lon': '8.551'},
+            ]),
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode([
+            {'name': 'M1', 'lat': '47.383', 'lon': '8.552'},
+          ]),
+        ),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    });
+    var capturedMarkers = const <Object>[];
+    final controller = GameController(
+      locationService: _FakeLocationService(),
+      landmarkService: LandmarkSearchService(client: mockClient),
+    );
+    await controller.initialize();
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      15000,
+    );
+    await controller.preloadLandmarkCategories(const [
+      MeasuringCategory.hospital,
+    ]);
+    await controller.preloadLandmarkCategories(const [
+      MeasuringCategory.museum,
+    ]);
+    await controller.completeSetup();
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) {
+          capturedMarkers = markers;
+          return const SizedBox(key: Key('mock_osm_map'));
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Landmark Icons'), findsOneWidget);
+    await tester.tap(find.text('Landmark Icons'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('All'), findsOneWidget);
+    expect(find.text('Hospital (2)'), findsOneWidget);
+    expect(find.text('Museum (1)'), findsOneWidget);
+    expect(controller.isAllLandmarkIconsSelected, isTrue);
+    expect(capturedMarkers.length, 3);
+
+    // Untoggle Museum -> only Hospital (2) stays visible, All unselects
+    await tester.tap(find.text('Museum (1)'));
+    await tester.pumpAndSettle();
+    expect(controller.isAllLandmarkIconsSelected, isFalse);
+    expect(
+      controller.isLandmarkIconCategorySelected(MeasuringCategory.hospital),
+      isTrue,
+    );
+    expect(
+      controller.isLandmarkIconCategorySelected(MeasuringCategory.museum),
+      isFalse,
+    );
+    expect(capturedMarkers.length, 2);
+
+    // Tap All -> reactivates all categories
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
+    expect(controller.isAllLandmarkIconsSelected, isTrue);
+    expect(capturedMarkers.length, 3);
+
+    // Tap All when all active -> deactivates all categories
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
+    expect(controller.isAllLandmarkIconsSelected, isFalse);
+    expect(
+      controller.isLandmarkIconCategorySelected(MeasuringCategory.hospital),
+      isFalse,
+    );
+    expect(
+      controller.isLandmarkIconCategorySelected(MeasuringCategory.museum),
+      isFalse,
+    );
+    expect(capturedMarkers, isEmpty);
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Removing all questions keeps undo/redo enabled and restores them',
+      (WidgetTester tester) async {
+    final offlineElevation = ElevationService(
+      client: MockClient((_) async => http.Response('', 404)),
+    );
+    final controller = GameController(
+      locationService: _FakeLocationService(),
+      elevationService: offlineElevation,
+    );
+    await controller.initialize();
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      15000,
+    );
+    await controller.completeSetup();
+    await controller.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 1600,
+      isHit: true,
+    );
+    await controller.addRadarQuestion(
+      center: const GeoPoint(47.3800, 8.5450),
+      radiusMeters: 3200,
+      isHit: false,
+    );
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) {
+          return const SizedBox(key: Key('mock_osm_map'));
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Questions'));
+    await tester.pumpAndSettle();
+    expect(controller.activeGame.questions.length, 2);
+
+    // Delete every question using the per-card trash icon until empty
+    await tester.tap(find.byIcon(Icons.delete_outline).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.delete_outline).first);
+    await tester.pumpAndSettle();
+    expect(controller.activeGame.questions, isEmpty);
+
+    // Undo remains enabled when all questions were removed so user can restore them
+    final undoAfterDeleteAll = tester.widget<IconButton>(
+      find.ancestor(
+        of: find.byIcon(Icons.undo),
+        matching: find.byType(IconButton),
+      ),
+    );
+    expect(undoAfterDeleteAll.onPressed, isNotNull);
+
+    // Tap Undo twice -> restores both deleted questions
+    await tester.tap(find.byIcon(Icons.undo));
+    await tester.pumpAndSettle();
+    expect(controller.activeGame.questions.length, 1);
+
+    // Redo is also enabled now to re-apply the deletion
+    final redoAfterUndo = tester.widget<IconButton>(
+      find.ancestor(
+        of: find.byIcon(Icons.redo),
+        matching: find.byType(IconButton),
+      ),
+    );
+    expect(redoAfterUndo.onPressed, isNotNull);
+
+    await tester.tap(find.byIcon(Icons.undo));
+    await tester.pumpAndSettle();
+    expect(controller.activeGame.questions.length, 2);
+
+    // Undo both questions down to empty -> Redo remains enabled and puts them back
+    await tester.tap(find.byIcon(Icons.undo));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.undo));
+    await tester.pumpAndSettle();
+    expect(controller.activeGame.questions, isEmpty);
+
+    await tester.tap(find.byIcon(Icons.redo));
+    await tester.pumpAndSettle();
+    expect(controller.activeGame.questions.length, 1);
+    await tester.tap(find.byIcon(Icons.redo));
+    await tester.pumpAndSettle();
+    expect(controller.activeGame.questions.length, 2);
 
     controller.dispose();
   });

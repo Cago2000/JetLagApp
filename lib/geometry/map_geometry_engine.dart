@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:dts/dts.dart' as dts;
@@ -5,24 +6,62 @@ import 'package:dts/dts.dart' as dts;
 import '../models/geo_models.dart';
 import '../models/question_models.dart';
 
+class _BaseRegionGeometry {
+  const _BaseRegionGeometry({
+    required this.rings,
+    required this.origin,
+    required this.gameGeom,
+    required this.totalAreaSqKm,
+    required this.gamePolygons,
+    required this.outsideMaskPolygons,
+  });
+
+  final List<List<GeoPoint>> rings;
+  final GeoPoint origin;
+  final dts.Geometry gameGeom;
+  final double totalAreaSqKm;
+  final List<GeoPolygon> gamePolygons;
+  final List<GeoPolygon> outsideMaskPolygons;
+}
+
 /// Pure-Dart geometric engine backed by DTS (JTS) to clip and analyze
 /// the remaining valid hiding region vs. eliminated regions inside a Game Area.
 class MapGeometryEngine {
   static final dts.GeometryFactory _gf = dts.GeometryFactory();
+  static final LinkedHashMap<int, _BaseRegionGeometry> _baseRegionCache =
+      LinkedHashMap<int, _BaseRegionGeometry>();
+  static const int _maxBaseCacheEntries = 4;
+  static double? _lastCosOriginLat;
+  static double _lastCosLat0 = 1.0;
 
-  /// Computes the remaining valid polygons, eliminated polygons, and areas
-  /// inside [gameAreaOuter] (or multiple [gameAreaPolygons]) after applying all active [questions].
-  static RegionAnalysis analyze({
-    required List<GeoPoint> gameAreaOuter,
-    List<List<GeoPoint>> gameAreaPolygons = const [],
-    required List<TrackedQuestion> questions,
-    ElevationGrid? elevationGrid,
-  }) {
-    final rawRings = gameAreaPolygons.isNotEmpty
-        ? gameAreaPolygons.where((r) => r.length >= 3).toList()
-        : (gameAreaOuter.length >= 3 ? [gameAreaOuter] : const <List<GeoPoint>>[]);
-    if (rawRings.isEmpty) {
-      return const RegionAnalysis.empty();
+  static int _ringsHash(List<List<GeoPoint>> rings) => Object.hashAll(
+        rings.map((ring) => Object.hashAll(ring)),
+      );
+
+  static bool _ringsEqual(
+    List<List<GeoPoint>> a,
+    List<List<GeoPoint>> b,
+  ) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final ra = a[i];
+      final rb = b[i];
+      if (ra.length != rb.length) return false;
+      for (var j = 0; j < ra.length; j++) {
+        if (ra[j] != rb[j]) return false;
+      }
+    }
+    return true;
+  }
+
+  static _BaseRegionGeometry? _getOrBuildBaseRegion(
+    List<List<GeoPoint>> rawRings,
+  ) {
+    final key = _ringsHash(rawRings);
+    final cached = _baseRegionCache.remove(key);
+    if (cached != null && _ringsEqual(cached.rings, rawRings)) {
+      _baseRegionCache[key] = cached;
+      return cached;
     }
 
     final allPts = [for (final ring in rawRings) ...ring];
@@ -34,30 +73,84 @@ class MapGeometryEngine {
         dtsPolys.add(_ensureValid(raw));
       }
     }
-    if (dtsPolys.isEmpty) {
-      return const RegionAnalysis.empty();
-    }
+    if (dtsPolys.isEmpty) return null;
 
     final unionGeom = _unionAll(dtsPolys);
-    if (unionGeom == null) {
-      return const RegionAnalysis.empty();
-    }
+    if (unionGeom == null) return null;
     final gameGeom = _ensureValid(unionGeom);
     final totalAreaSqKm = gameGeom.getArea() / 1e6;
-    if (totalAreaSqKm <= 0) {
+    if (totalAreaSqKm <= 0) return null;
+
+    final gamePolygons =
+        List<GeoPolygon>.unmodifiable(_extractPolygons(gameGeom, origin));
+    final outsideMaskPolygons = List<GeoPolygon>.unmodifiable(
+      _buildOutsideMask(gameGeom, origin),
+    );
+    final built = _BaseRegionGeometry(
+      rings: [
+        for (final r in rawRings) List<GeoPoint>.unmodifiable(r),
+      ],
+      origin: origin,
+      gameGeom: gameGeom,
+      totalAreaSqKm: totalAreaSqKm,
+      gamePolygons: gamePolygons,
+      outsideMaskPolygons: outsideMaskPolygons,
+    );
+    if (_baseRegionCache.length >= _maxBaseCacheEntries) {
+      _baseRegionCache.remove(_baseRegionCache.keys.first);
+    }
+    _baseRegionCache[key] = built;
+    return built;
+  }
+
+  /// Computes the remaining valid polygons, eliminated polygons, and areas
+  /// inside [gameAreaOuter] (or multiple [gameAreaPolygons]) after applying all active [questions].
+  static RegionAnalysis analyze({
+    required List<GeoPoint> gameAreaOuter,
+    List<List<GeoPoint>> gameAreaPolygons = const [],
+    required List<TrackedQuestion> questions,
+    ElevationGrid? elevationGrid,
+    double hidingZoneRadiusMeters = 500.0,
+  }) {
+    final rawRings = gameAreaPolygons.isNotEmpty
+        ? gameAreaPolygons.where((r) => r.length >= 3).toList()
+        : (gameAreaOuter.length >= 3 ? [gameAreaOuter] : const <List<GeoPoint>>[]);
+    if (rawRings.isEmpty) {
       return const RegionAnalysis.empty();
     }
 
+    final base = _getOrBuildBaseRegion(rawRings);
+    if (base == null) {
+      return const RegionAnalysis.empty();
+    }
+
+    final activeQuestions = [
+      for (final q in questions)
+        if (q.isActive && q.isAnswerRevealed) q,
+    ];
+    if (activeQuestions.isEmpty) {
+      return RegionAnalysis(
+        validPolygons: base.gamePolygons,
+        eliminatedPolygons: const [],
+        outsideMaskPolygons: base.outsideMaskPolygons,
+        totalAreaSqKm: base.totalAreaSqKm,
+        remainingAreaSqKm: base.totalAreaSqKm,
+        eliminatedAreaSqKm: 0,
+      );
+    }
+
+    final origin = base.origin;
+    final gameGeom = base.gameGeom;
     dts.Geometry validGeom = gameGeom;
 
-    for (final q in questions) {
-      if (!q.isActive || !q.isAnswerRevealed) continue;
+    for (final q in activeQuestions) {
       final next = _applyQuestion(
         validGeom,
         gameGeom,
         q,
         origin,
         elevationGrid: elevationGrid,
+        hidingZoneRadiusMeters: hidingZoneRadiusMeters,
       );
       if (next != null) {
         validGeom = _ensureValid(next);
@@ -76,18 +169,16 @@ class MapGeometryEngine {
         ? const <GeoPolygon>[]
         : _extractPolygons(_ensureValid(eliminatedGeom), origin);
 
-    final outsideMaskPolygons = _buildOutsideMask(gameGeom, origin);
-
     final remainingAreaSqKm =
         validGeom.isEmpty() ? 0.0 : (validGeom.getArea() / 1e6);
     final eliminatedAreaSqKm =
-        math.max(0.0, totalAreaSqKm - remainingAreaSqKm);
+        math.max(0.0, base.totalAreaSqKm - remainingAreaSqKm);
 
     return RegionAnalysis(
       validPolygons: validPolygons,
       eliminatedPolygons: eliminatedPolygons,
-      outsideMaskPolygons: outsideMaskPolygons,
-      totalAreaSqKm: totalAreaSqKm,
+      outsideMaskPolygons: base.outsideMaskPolygons,
+      totalAreaSqKm: base.totalAreaSqKm,
       remainingAreaSqKm: remainingAreaSqKm,
       eliminatedAreaSqKm: eliminatedAreaSqKm,
     );
@@ -377,6 +468,7 @@ class MapGeometryEngine {
     TrackedQuestion question,
     GeoPoint origin, {
     ElevationGrid? elevationGrid,
+    double hidingZoneRadiusMeters = 500.0,
   }) {
     if (currentValid.isEmpty()) return currentValid;
 
@@ -389,7 +481,13 @@ class MapGeometryEngine {
           origin,
           fallbackElevationGrid: elevationGrid,
         ),
-      MatchingQuestion q => _applyMatching(currentValid, gameGeom, q, origin),
+      MatchingQuestion q => _applyMatching(
+          currentValid,
+          gameGeom,
+          q,
+          origin,
+          hidingZoneRadiusMeters: hidingZoneRadiusMeters,
+        ),
       TentacleQuestion q => _applyTentacles(currentValid, gameGeom, q, origin),
       PhotoQuestion _ => currentValid,
     };
@@ -521,8 +619,9 @@ class MapGeometryEngine {
     dts.Geometry currentValid,
     dts.Geometry gameGeom,
     MatchingQuestion q,
-    GeoPoint origin,
-  ) {
+    GeoPoint origin, {
+    double hidingZoneRadiusMeters = 500.0,
+  }) {
     if (q.isDistrictMatch) {
       if (q.districtPolygon.length < 3) return currentValid;
       final poly = _ringToDtsPolygon(q.districtPolygon, origin);
@@ -534,7 +633,9 @@ class MapGeometryEngine {
     }
 
     if (q.isStationNameLength) {
-      if (q.landmarks.isEmpty || q.landmarks.length != q.landmarkNames.length) {
+      if (q.landmarks.isEmpty ||
+          q.landmarks.length != q.landmarkNames.length ||
+          hidingZoneRadiusMeters <= 0) {
         return currentValid;
       }
       final targetLen = q.targetStationNameLength;
@@ -550,23 +651,24 @@ class MapGeometryEngine {
       if (matchingIndices.isEmpty) {
         return q.isSame ? _gf.createPolygon() : currentValid;
       }
-      if (matchingIndices.length == q.landmarks.length) {
-        return q.isSame ? currentValid : _gf.createPolygon();
-      }
 
-      final cells = <dts.Geometry>[];
+      // Use circumradius with tiny margin so the 72-gon inscribed chords stay
+      // outside hidingZoneRadiusMeters when subtracted (or cover the circle cleanly).
+      final circleRadius =
+          hidingZoneRadiusMeters / math.cos(math.pi / 72) + 1.0;
+      final zones = <dts.Geometry>[];
       for (final idx in matchingIndices) {
-        final cell = _voronoiCellForIndex(
-          targetIndex: idx,
-          points: q.landmarks,
-          gameGeom: gameGeom,
-          origin: origin,
+        final ring = GeoMath.circleRing(
+          q.landmarks[idx],
+          circleRadius,
+          segments: 72,
         );
-        if (cell != null && !cell.isEmpty()) {
-          cells.add(_ensureValid(cell));
+        final circle = _ringToDtsPolygon(ring, origin);
+        if (circle != null) {
+          zones.add(_ensureValid(circle));
         }
       }
-      final matchingUnion = _unionAll(cells);
+      final matchingUnion = _unionAll(zones);
       if (matchingUnion == null || matchingUnion.isEmpty()) {
         return q.isSame ? _gf.createPolygon() : currentValid;
       }
@@ -1299,8 +1401,15 @@ class MapGeometryEngine {
     return maxDist;
   }
 
+  static double _cosForOrigin(GeoPoint origin) {
+    if (_lastCosOriginLat == origin.latitude) return _lastCosLat0;
+    _lastCosOriginLat = origin.latitude;
+    _lastCosLat0 = math.cos(GeoMath.toRadians(origin.latitude));
+    return _lastCosLat0;
+  }
+
   static dts.Coordinate _toLocal(GeoPoint p, GeoPoint origin) {
-    final cosLat0 = math.cos(GeoMath.toRadians(origin.latitude));
+    final cosLat0 = _cosForOrigin(origin);
     final x = GeoMath.earthRadiusMeters *
         GeoMath.toRadians(p.longitude - origin.longitude) *
         cosLat0;
@@ -1310,7 +1419,7 @@ class MapGeometryEngine {
   }
 
   static GeoPoint _toGeo(double x, double y, GeoPoint origin) {
-    final cosLat0 = math.cos(GeoMath.toRadians(origin.latitude));
+    final cosLat0 = _cosForOrigin(origin);
     final lat = origin.latitude + GeoMath.toDegrees(y / GeoMath.earthRadiusMeters);
     final lng = origin.longitude +
         GeoMath.toDegrees(x / (GeoMath.earthRadiusMeters * cosLat0));
