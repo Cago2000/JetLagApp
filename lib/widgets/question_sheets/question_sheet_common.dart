@@ -513,6 +513,9 @@ class QuestionOptionPickerField<T> extends StatelessWidget {
     required this.displayLabel,
     required this.itemLabelBuilder,
     required this.onSelected,
+    this.isEmpty = false,
+    this.filled = false,
+    this.fillColor,
   });
 
   final String labelText;
@@ -523,6 +526,9 @@ class QuestionOptionPickerField<T> extends StatelessWidget {
   final String displayLabel;
   final String Function(T item) itemLabelBuilder;
   final ValueChanged<T> onSelected;
+  final bool isEmpty;
+  final bool filled;
+  final Color? fillColor;
 
   Future<void> _openPicker(BuildContext context) async {
     final picked = await showQuestionBottomSheet<T>(
@@ -608,17 +614,22 @@ class QuestionOptionPickerField<T> extends StatelessWidget {
       borderRadius: BorderRadius.circular(4),
       onTap: () => _openPicker(context),
       child: InputDecorator(
+        isEmpty: isEmpty,
         decoration: InputDecoration(
           labelText: labelText,
+          filled: filled,
+          fillColor: fillColor,
           border: const OutlineInputBorder(),
           isDense: true,
           suffixIcon: const Icon(Icons.arrow_drop_down),
         ),
-        child: Text(
-          displayLabel,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
+        child: isEmpty
+            ? const SizedBox.shrink()
+            : Text(
+                displayLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
       ),
     );
   }

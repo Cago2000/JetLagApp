@@ -1467,8 +1467,9 @@ void main() {
       expect(guestHider.isDebugModeEnabled, isTrue);
       expect(guestSeeker.isDebugModeEnabled, isTrue);
 
-      // Host starts game -> all devices enter hiding timer phase and teams lock;
+      // Host starts game -> all devices enter hiding timer phase and teams + names lock;
       // round timer remains paused at 00:00 until hiding countdown finishes.
+      expect(host.isPlayerNameLocked, isFalse);
       final startRes = await host.startGameFromLobby();
       expect(startRes.isSuccess, isTrue);
       expect(host.phase, GamePhase.hiding);
@@ -1476,6 +1477,13 @@ void main() {
       expect(host.isRoundTimerRunning, isFalse);
       expect(host.effectiveRunElapsedSeconds, 0);
       expect(host.isTeamsLocked, isTrue);
+      expect(host.isPlayerNameLocked, isTrue);
+      expect(host.isRoomCodeLocked, isTrue);
+      await host.updateLobbyConfig(playerName: 'ChangedAlice');
+      expect(host.lobby.playerName, 'Alice');
+      final lockedCodeRes = await host.changeHostRoomCode('9999');
+      expect(lockedCodeRes.isSuccess, isFalse);
+      expect(host.lobby.roomCode, 'ROST');
 
       await guestHider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
       await guestSeeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
@@ -1485,6 +1493,7 @@ void main() {
       expect(guestSeeker.phase, GamePhase.hiding);
       expect(guestSeeker.activeGame.hidingTimer.isRunning, isTrue);
       expect(guestSeeker.isRoundTimerRunning, isFalse);
+      expect(guestSeeker.isPlayerNameLocked, isTrue);
       expect(guestSeeker.leadHider?.name, 'Alice');
 
       // Teams cannot be changed after game starts
@@ -1549,6 +1558,13 @@ void main() {
       expect(host.roundNumber, 2);
       expect(host.isSetupLocked, isTrue);
       expect(host.isTeamsLocked, isFalse);
+      expect(host.isPlayerNameLocked, isTrue);
+      expect(host.isRoomCodeLocked, isTrue);
+      await host.updateLobbyConfig(playerName: 'NewNameIgnored');
+      expect(host.lobby.playerName, 'Alice');
+      final r2CodeRes = await host.changeHostRoomCode('8888');
+      expect(r2CodeRes.isSuccess, isFalse);
+      expect(host.lobby.roomCode, 'ROST');
       expect(host.isRoundTimerRunning, isFalse);
       expect(host.effectiveRunElapsedSeconds, 0);
       expect(host.roundHistory.length, 1);
@@ -1571,6 +1587,7 @@ void main() {
       expect(guestSeeker.activeGame.role, PlayerRole.hider);
       expect(guestSeeker.isLeadHider, isTrue);
       expect(guestSeeker.isRoundTimerRunning, isFalse);
+      expect(guestSeeker.isPlayerNameLocked, isTrue);
       expect(guestSeeker.roundHistory.length, 1);
       expect(guestSeeker.roundHistory.single.hiderTeamNames, ['Alice', 'Bob']);
       expect(guestSeeker.activeGame.questions, isEmpty);
@@ -1586,6 +1603,18 @@ void main() {
       expect(JetLagGame.formatRoundDuration(0), '00:00');
       expect(JetLagGame.formatRoundDuration(65), '01:05');
       expect(JetLagGame.formatRoundDuration(3661), '1:01:01');
+      expect(
+        JetLagGame.formatRoundDuration(0, alwaysIncludeHours: true),
+        '00:00:00',
+      );
+      expect(
+        JetLagGame.formatRoundDuration(65, alwaysIncludeHours: true),
+        '00:01:05',
+      );
+      expect(
+        JetLagGame.formatRoundDuration(3661, alwaysIncludeHours: true),
+        '01:01:01',
+      );
 
       host.dispose();
       guestHider.dispose();

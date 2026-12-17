@@ -1,0 +1,291 @@
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../models/game_models.dart';
+import '../state/game_controller.dart';
+import 'map_hud_widgets.dart';
+
+/// Opens the full-screen Time Bonus entry page when ending a round.
+Future<void> openRoundTimeBonusPage(
+  BuildContext context,
+  GameController controller, {
+  required int baseElapsedSeconds,
+}) {
+  return Navigator.of(context).push<void>(
+    MaterialPageRoute<void>(
+      builder: (_) => RoundTimeBonusScreen(
+        controller: controller,
+        baseElapsedSeconds: baseElapsedSeconds,
+      ),
+    ),
+  );
+}
+
+/// Full-screen Time Bonus page shown after Confirm Round Over, matching
+/// the minimal style of `HidingTimerScreen`. Lets Hiders add bonus minutes
+/// from Time Bonus cards, previews the live-adjusted total round time and
+/// leaderboard placement, and finalizes the round.
+class RoundTimeBonusScreen extends StatefulWidget {
+  const RoundTimeBonusScreen({
+    super.key,
+    required this.controller,
+    required this.baseElapsedSeconds,
+  });
+
+  final GameController controller;
+  final int baseElapsedSeconds;
+
+  @override
+  State<RoundTimeBonusScreen> createState() => _RoundTimeBonusScreenState();
+}
+
+class _RoundTimeBonusScreenState extends State<RoundTimeBonusScreen> {
+  late final TextEditingController _bonusCtrl;
+  bool _isSubmitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final trackedBonus = widget.controller.activeGame.totalBonusMinutes;
+    _bonusCtrl = TextEditingController(
+      text: trackedBonus > 0 ? '$trackedBonus' : '',
+    );
+  }
+
+  @override
+  void dispose() {
+    _bonusCtrl.dispose();
+    super.dispose();
+  }
+
+  int get _bonusMinutes {
+    final parsed = int.tryParse(_bonusCtrl.text.trim()) ?? 0;
+    return parsed < 0 ? 0 : parsed;
+  }
+
+  int get _adjustedSeconds => widget.baseElapsedSeconds + _bonusMinutes * 60;
+
+  int _projectedPlace(int adjustedSeconds) {
+    final durations = <int>[
+      for (final r in widget.controller.roundHistory) r.durationSeconds,
+      adjustedSeconds,
+    ]..sort((a, b) => b.compareTo(a));
+    return durations.indexOf(adjustedSeconds) + 1;
+  }
+
+  Future<void> _confirmAndEndRound() async {
+    if (_isSubmitting) return;
+    setState(() => _isSubmitting = true);
+    final res = await widget.controller.endRoundAndPrepareNextRound(
+      bonusMinutes: _bonusMinutes,
+      baseElapsedSeconds: widget.baseElapsedSeconds,
+    );
+    if (!mounted) return;
+    setState(() => _isSubmitting = false);
+    if (!res.isSuccess && widget.controller.phase != GamePhase.lobby) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(res.errorMessage ?? 'Could not finish round.'),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+      return;
+    }
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isJetLag =
+        widget.controller.themeMode == AppThemeMode.jetLag ||
+        isJetLagHudTheme(theme);
+    final fgColor = isJetLag ? Colors.white : theme.colorScheme.onSurface;
+    final mutedColor =
+        isJetLag ? Colors.white70 : theme.colorScheme.onSurfaceVariant;
+    final totalSeconds = _adjustedSeconds;
+    final place = _projectedPlace(totalSeconds);
+
+    final (IconData rankIcon, Color rankColor) = switch (place) {
+      1 => (
+          Icons.emoji_events,
+          isJetLag ? Colors.amber.shade300 : Colors.amber.shade800,
+        ),
+      2 => (
+          Icons.military_tech,
+          isJetLag ? const Color(0xFFD0D7E2) : Colors.blueGrey.shade600,
+        ),
+      3 => (
+          Icons.military_tech,
+          isJetLag ? const Color(0xFFE09F67) : Colors.brown.shade600,
+        ),
+      _ => (Icons.flag_outlined, mutedColor),
+    };
+
+    return Scaffold(
+      backgroundColor: isJetLag ? jetLagLightBlueTagColor : null,
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        foregroundColor: fgColor,
+        elevation: 0,
+      ),
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 360),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      'Add time bonus',
+                      maxLines: 1,
+                      style: theme.textTheme.headlineLarge?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        color: fgColor,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: 200,
+                    child: TextField(
+                      controller: _bonusCtrl,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        color: fgColor,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                      decoration: InputDecoration(
+                        hintText: '0',
+                        hintStyle: TextStyle(
+                          color: fgColor.withValues(alpha: 0.45),
+                        ),
+                        suffixText: 'min',
+                        suffixStyle: TextStyle(
+                          color: mutedColor,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        filled: true,
+                        fillColor: isJetLag
+                            ? jetLagNavyColor
+                            : theme.colorScheme.surfaceContainerHighest
+                                .withValues(alpha: 0.5),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(
+                            color: isJetLag
+                                ? const Color(0xFF4E6D92)
+                                : theme.colorScheme.outlineVariant,
+                          ),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(
+                            color: isJetLag
+                                ? const Color(0xFFF57A3C)
+                                : theme.colorScheme.primary,
+                            width: 2,
+                          ),
+                        ),
+                      ),
+                      onChanged: (_) => setState(() {}),
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 24,
+                      vertical: 16,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isJetLag
+                          ? const Color(0xFF3E5A7A)
+                          : Colors.lightBlue.shade100,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: isJetLag
+                            ? const Color(0xFF6080A4)
+                            : Colors.lightBlue.shade300,
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            JetLagGame.formatRoundDuration(
+                              totalSeconds,
+                              alwaysIncludeHours: true,
+                            ),
+                            maxLines: 1,
+                            style: theme.textTheme.displayLarge?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              color: isJetLag
+                                  ? Colors.white
+                                  : Colors.lightBlue.shade900,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(rankIcon, size: 20, color: rankColor),
+                            const SizedBox(width: 6),
+                            Text(
+                              '#$place',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 16,
+                                color: rankColor,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 32),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.red.shade700,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 24,
+                        vertical: 14,
+                      ),
+                    ),
+                    onPressed: _isSubmitting ? null : _confirmAndEndRound,
+                    icon: _isSubmitting
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.flag),
+                    label: Text(_isSubmitting ? 'Saving...' : 'Finish Round'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

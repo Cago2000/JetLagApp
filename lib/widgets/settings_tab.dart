@@ -4,6 +4,7 @@ import '../models/game_models.dart';
 import '../models/question_models.dart';
 import '../state/game_controller.dart';
 import 'map_hud_widgets.dart';
+import 'round_time_bonus_screen.dart';
 
 /// User-facing visual settings tab.
 class SettingsTab extends StatelessWidget {
@@ -126,8 +127,14 @@ class SettingsTab extends StatelessWidget {
                                 ],
                               ),
                             );
-                            if (confirmed == true) {
-                              await controller.endRoundAndPrepareNextRound();
+                            if (confirmed == true && panelCtx.mounted) {
+                              final baseElapsed =
+                                  controller.effectiveRunElapsedSeconds;
+                              await openRoundTimeBonusPage(
+                                panelCtx,
+                                controller,
+                                baseElapsedSeconds: baseElapsed,
+                              );
                             }
                           },
                           icon: const Icon(Icons.flag),

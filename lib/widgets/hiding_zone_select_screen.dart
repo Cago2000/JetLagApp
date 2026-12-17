@@ -11,6 +11,7 @@ import 'lobby_sheet.dart';
 import 'map_hud_widgets.dart';
 import 'map_overlays_builder.dart';
 import 'map_tracker_tab.dart';
+import 'question_sheets/question_sheet_common.dart';
 
 /// Post-start step where the first player in the Hider Team list selects the
 /// round's Hiding Station / Zone before active gameplay begins.
@@ -443,44 +444,21 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
             ),
             const SizedBox(height: 10),
             if (stations.isNotEmpty) ...[
-              DropdownButtonFormField<String>(
+              QuestionOptionPickerField<TrainStation?>(
                 key: ValueKey(
                   'zone_station_${stations.length}_${selectedStation?.id}',
                 ),
-                isExpanded: true,
-                initialValue: selectedStation?.id,
-                dropdownColor:
-                    isJetLagTheme ? const Color(0xFF283A4E) : null,
-                iconEnabledColor: isJetLagTheme ? Colors.white : null,
-                style: isJetLagTheme
-                    ? Theme.of(context)
-                        .textTheme
-                        .bodyLarge
-                        ?.copyWith(color: Colors.white)
-                    : null,
-                decoration: InputDecoration(
-                  labelText: 'Pick a train station',
-                  filled: isJetLagTheme,
-                  fillColor:
-                      isJetLagTheme ? const Color(0xFF283A4E) : null,
-                  border: const OutlineInputBorder(),
-                  isDense: true,
-                ),
-                items: [
-                  for (final s in stations)
-                    DropdownMenuItem(
-                      value: s.id,
-                      child: Text(
-                        s.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                ],
-                onChanged: (id) {
-                  if (id == null) return;
-                  final chosen =
-                      stations.where((s) => s.id == id).firstOrNull;
+                labelText: 'Pick a train station',
+                sheetTitle: 'Pick a train station',
+                sheetIcon: Icons.train,
+                value: selectedStation,
+                isEmpty: selectedStation == null,
+                items: stations,
+                displayLabel: selectedStation?.name ?? '',
+                itemLabelBuilder: (s) => s?.name ?? '',
+                filled: isJetLagTheme,
+                fillColor: isJetLagTheme ? const Color(0xFF283A4E) : null,
+                onSelected: (chosen) {
                   if (chosen != null) _selectStation(chosen);
                 },
               ),

@@ -731,6 +731,16 @@ abstract class _GameControllerBase extends ChangeNotifier {
       (_activeGame.phase == GamePhase.hiding ||
           _activeGame.phase == GamePhase.selectingZone ||
           _activeGame.phase == GamePhase.playing);
+  bool get hasFirstRoundStarted =>
+      _activeGame.roundNumber > 1 ||
+      _activeGame.roundHistory.isNotEmpty ||
+      _activeGame.phase == GamePhase.hiding ||
+      _activeGame.phase == GamePhase.selectingZone ||
+      _activeGame.phase == GamePhase.playing;
+  bool get isPlayerNameLocked =>
+      _activeGame.lobby.enabled && hasFirstRoundStarted;
+  bool get isRoomCodeLocked =>
+      _activeGame.lobby.enabled && hasFirstRoundStarted;
   bool get canHostStartGame =>
       _activeGame.lobby.isHost &&
       _activeGame.phase == GamePhase.lobby &&

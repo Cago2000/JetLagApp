@@ -2445,14 +2445,24 @@ void main() {
     expect(controller.phase, GamePhase.playing);
     expect(controller.roundNumber, 1);
 
-    // Tapping Round Over -> Confirm Round Over moves to Round 2 Lobby & unlocks teams
+    // Tapping Round Over -> Confirm Round Over opens Add Time Bonus screen,
+    // then tapping Finish Round saves the bonus-adjusted round and moves to Round 2 Lobby
     await tester.tap(find.text('Round Over'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Confirm Round Over'));
     await tester.pumpAndSettle();
 
+    expect(find.text('Add time bonus'), findsOneWidget);
+    expect(find.text('#1'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '5');
+    await tester.pump();
+    expect(find.textContaining('05:'), findsAtLeastNWidgets(1));
+    await tester.tap(find.text('Finish Round'));
+    await tester.pumpAndSettle();
+
     expect(controller.phase, GamePhase.lobby);
     expect(controller.roundNumber, 2);
+    expect(controller.roundHistory.single.durationSeconds, greaterThanOrEqualTo(300));
     expect(controller.isSetupLocked, isTrue);
     expect(controller.isTeamsLocked, isFalse);
     expect(controller.activeGame.hidingStation, isNull);
