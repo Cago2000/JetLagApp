@@ -188,7 +188,8 @@ class _LobbyPanelState extends State<LobbyPanel> {
         ? lobby.seekerGroupGps
         : lobby.hiderGroupGps;
     final isHostMode = lobby.isHost;
-    final canEditRoomCode = !controller.isTeamsLocked;
+    final canEditRoomCode = !controller.isRoomCodeLocked;
+    final canEditPlayerName = !controller.isPlayerNameLocked;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final fieldStyle = isDark ? const TextStyle(color: Colors.white) : null;
     final fieldFill = isDark ? const Color(0xFF283A4E) : null;
@@ -203,6 +204,7 @@ class _LobbyPanelState extends State<LobbyPanel> {
                     Expanded(
                       child: TextField(
                         controller: _roomController,
+                        enabled: canEditRoomCode,
                         readOnly: !canEditRoomCode,
                         keyboardType: TextInputType.visiblePassword,
                         textCapitalization: TextCapitalization.characters,
@@ -212,6 +214,9 @@ class _LobbyPanelState extends State<LobbyPanel> {
                         style: fieldStyle,
                         decoration: InputDecoration(
                           labelText: 'Room Code',
+                          labelStyle: isDark
+                              ? const TextStyle(color: Color(0xFFD1D5DB))
+                              : null,
                           hintText: 'e.g. K7M2QX9TPA',
                           counterText: '',
                           filled: isDark,
@@ -279,16 +284,20 @@ class _LobbyPanelState extends State<LobbyPanel> {
                   ],
                 ),
               ] else ...[
-                Text(
-                  'Connected room code. Enter another code to switch rooms.',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 8),
+                if (canEditRoomCode) ...[
+                  Text(
+                    'Connected room code. Enter another code to switch rooms.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 8),
+                ],
                 Row(
                   children: [
                     Expanded(
                       child: TextField(
                         controller: _roomController,
+                        enabled: canEditRoomCode,
+                        readOnly: !canEditRoomCode,
                         keyboardType: TextInputType.visiblePassword,
                         textCapitalization: TextCapitalization.characters,
                         autocorrect: false,
@@ -297,6 +306,9 @@ class _LobbyPanelState extends State<LobbyPanel> {
                         style: fieldStyle,
                         decoration: InputDecoration(
                           labelText: 'Room Code',
+                          labelStyle: isDark
+                              ? const TextStyle(color: Color(0xFFD1D5DB))
+                              : null,
                           hintText: 'e.g. K7M2QX9TPA',
                           counterText: '',
                           filled: isDark,
@@ -304,23 +316,25 @@ class _LobbyPanelState extends State<LobbyPanel> {
                           border: const OutlineInputBorder(),
                           isDense: true,
                         ),
-                        onSubmitted: _joinFromInput,
+                        onSubmitted: canEditRoomCode ? _joinFromInput : null,
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    FilledButton.tonalIcon(
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
+                    if (canEditRoomCode) ...[
+                      const SizedBox(width: 6),
+                      FilledButton.tonalIcon(
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
                         ),
+                        onPressed: controller.isSyncingLobby
+                            ? null
+                            : () => _joinFromInput(_roomController.text),
+                        icon: const Icon(Icons.login, size: 16),
+                        label: const Text('Join', maxLines: 1, softWrap: false),
                       ),
-                      onPressed: controller.isSyncingLobby
-                          ? null
-                          : () => _joinFromInput(_roomController.text),
-                      icon: const Icon(Icons.login, size: 16),
-                      label: const Text('Join', maxLines: 1, softWrap: false),
-                    ),
+                    ],
                     const SizedBox(width: 4),
                     IconButton(
                       tooltip: 'Show Invite QR Code',
@@ -342,21 +356,28 @@ class _LobbyPanelState extends State<LobbyPanel> {
             ],
             TextField(
                 controller: _nameController,
+                enabled: canEditPlayerName,
                 style: fieldStyle,
                 decoration: InputDecoration(
                   labelText: 'Your Player Name',
+                  labelStyle: isDark ? const TextStyle(color: Color(0xFFD1D5DB)) : null,
                   hintText: 'e.g. Alex',
                   filled: isDark,
                   fillColor: fieldFill,
                   border: const OutlineInputBorder(),
                   isDense: true,
                 ),
-                onChanged: (val) =>
-                    controller.updateLobbyConfig(playerName: val),
-                onSubmitted: (val) async {
-                  await controller.updateLobbyConfig(playerName: val.trim());
-                  await controller.publishLobbyPresence();
-                },
+                onChanged: canEditPlayerName
+                    ? (val) => controller.updateLobbyConfig(playerName: val)
+                    : null,
+                onSubmitted: canEditPlayerName
+                    ? (val) async {
+                        await controller.updateLobbyConfig(
+                          playerName: val.trim(),
+                        );
+                        await controller.publishLobbyPresence();
+                      }
+                    : null,
               ),
               const SizedBox(height: 12),
               LobbyTeamRosterSection(
@@ -535,19 +556,40 @@ class LobbyRoundHistorySection extends StatelessWidget {
     final isDark = theme.brightness == Brightness.dark ||
         isJetLagHudTheme(theme);
     final colorScheme = theme.colorScheme;
-    final sortedHistory = [...controller.roundHistory]
-      ..sort((a, b) {
-        final byDuration = b.durationSeconds.compareTo(a.durationSeconds);
-        return byDuration != 0
-            ? byDuration
-            : a.roundNumber.compareTo(b.roundNumber);
-      });
     final game = controller.activeGame;
     final isLiveRound =
         (game.phase == GamePhase.selectingZone ||
             game.phase == GamePhase.playing) &&
         controller.isRoundTimerRunning;
-    final totalRoundsCount = sortedHistory.length + (isLiveRound ? 1 : 0);
+    final rankedEntries = <({
+      int roundNumber,
+      List<String> hiderTeamNames,
+      int durationSeconds,
+      bool isLive,
+    })>[
+      for (final r in controller.roundHistory)
+        (
+          roundNumber: r.roundNumber,
+          hiderTeamNames: r.hiderTeamNames,
+          durationSeconds: r.durationSeconds,
+          isLive: false,
+        ),
+      if (isLiveRound)
+        (
+          roundNumber: game.roundNumber,
+          hiderTeamNames: controller.lobby.hiderPlayers
+              .map((p) => p.displayName)
+              .toList(),
+          durationSeconds: controller.effectiveRunElapsedSeconds,
+          isLive: true,
+        ),
+    ]..sort((a, b) {
+        final byDuration = b.durationSeconds.compareTo(a.durationSeconds);
+        return byDuration != 0
+            ? byDuration
+            : a.roundNumber.compareTo(b.roundNumber);
+      });
+    final totalRoundsCount = rankedEntries.length;
     final accentColor = isDark ? const Color(0xFFF57A3C) : colorScheme.primary;
     final borderColor = isDark
         ? Colors.white.withValues(alpha: 0.20)
@@ -595,7 +637,7 @@ class LobbyRoundHistorySection extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 8),
-          if (sortedHistory.isEmpty && !isLiveRound)
+          if (rankedEntries.isEmpty)
             Text(
               'No completed rounds yet.',
               style: TextStyle(
@@ -603,40 +645,38 @@ class LobbyRoundHistorySection extends StatelessWidget {
                 color: isDark ? Colors.white70 : colorScheme.onSurfaceVariant,
               ),
             )
-          else ...[
-            for (var i = 0; i < sortedHistory.length; i++) ...[
-              _RoundHistoryRow(
-                rank: i == 0 ||
-                        sortedHistory[i].durationSeconds !=
-                            sortedHistory[i - 1].durationSeconds
-                    ? (currentRank = i + 1)
-                    : currentRank,
-                roundNumber: sortedHistory[i].roundNumber,
-                hiderNames: sortedHistory[i].hiderTeamNames,
-                durationText: JetLagGame.formatRoundDuration(
-                  sortedHistory[i].durationSeconds,
+          else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 260),
+              child: SingleChildScrollView(
+                primary: false,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (var i = 0; i < rankedEntries.length; i++) ...[
+                      _RoundHistoryRow(
+                        rank: i == 0 ||
+                                rankedEntries[i].durationSeconds !=
+                                    rankedEntries[i - 1].durationSeconds
+                            ? (currentRank = i + 1)
+                            : currentRank,
+                        roundNumber: rankedEntries[i].roundNumber,
+                        hiderNames: rankedEntries[i].hiderTeamNames,
+                        durationText: JetLagGame.formatRoundDuration(
+                          rankedEntries[i].durationSeconds,
+                        ),
+                        isDark: isDark,
+                        accentColor: accentColor,
+                        isLive: rankedEntries[i].isLive,
+                      ),
+                      if (i < rankedEntries.length - 1)
+                        const SizedBox(height: 4),
+                    ],
+                  ],
                 ),
-                isDark: isDark,
-                accentColor: accentColor,
               ),
-              if (i < sortedHistory.length - 1 || isLiveRound)
-                const SizedBox(height: 4),
-            ],
-            if (isLiveRound)
-              _RoundHistoryRow(
-                rank: null,
-                roundNumber: game.roundNumber,
-                hiderNames: controller.lobby.hiderPlayers
-                    .map((p) => p.displayName)
-                    .toList(),
-                durationText: JetLagGame.formatRoundDuration(
-                  controller.effectiveRunElapsedSeconds,
-                ),
-                isDark: isDark,
-                accentColor: accentColor,
-                isLive: true,
-              ),
-          ],
+            ),
         ],
       ),
     );
@@ -654,7 +694,7 @@ class _RoundHistoryRow extends StatelessWidget {
     this.isLive = false,
   });
 
-  final int? rank;
+  final int rank;
   final int roundNumber;
   final List<String> hiderNames;
   final String durationText;
@@ -670,32 +710,30 @@ class _RoundHistoryRow extends StatelessWidget {
     final secondaryColor =
         isDark ? Colors.white70 : colorScheme.onSurfaceVariant;
     final primaryColor = isDark ? Colors.white : colorScheme.onSurface;
-    final isFirst = rank == 1 && !isLive;
+    final isFirst = rank == 1;
 
-    final (IconData icon, Color rankColor, String badgeLabel) = isLive
-        ? (Icons.play_circle_outline, accentColor, 'LIVE')
-        : switch (rank) {
-            1 => (
-                Icons.emoji_events,
-                isDark ? Colors.amber.shade300 : Colors.amber.shade800,
-                '#1',
-              ),
-            2 => (
-                Icons.military_tech,
-                isDark ? const Color(0xFFD0D7E2) : Colors.blueGrey.shade600,
-                '#2',
-              ),
-            3 => (
-                Icons.military_tech,
-                isDark ? const Color(0xFFE09F67) : Colors.brown.shade600,
-                '#3',
-              ),
-            _ => (
-                Icons.flag_outlined,
-                secondaryColor,
-                '#${rank ?? roundNumber}',
-              ),
-          };
+    final (IconData icon, Color rankColor, String badgeLabel) = switch (rank) {
+      1 => (
+          Icons.emoji_events,
+          isDark ? Colors.amber.shade300 : Colors.amber.shade800,
+          '#1',
+        ),
+      2 => (
+          Icons.military_tech,
+          isDark ? const Color(0xFFD0D7E2) : Colors.blueGrey.shade600,
+          '#2',
+        ),
+      3 => (
+          Icons.military_tech,
+          isDark ? const Color(0xFFE09F67) : Colors.brown.shade600,
+          '#3',
+        ),
+      _ => (
+          Icons.flag_outlined,
+          secondaryColor,
+          '#$rank',
+        ),
+    };
     final timeColor = isLive
         ? accentColor
         : (isFirst ? rankColor : primaryColor);
@@ -747,15 +785,45 @@ class _RoundHistoryRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  'Round $roundNumber',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 12,
-                    color: isLive ? accentColor : primaryColor,
-                  ),
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        'Round $roundNumber',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12,
+                          color: isLive ? accentColor : primaryColor,
+                        ),
+                      ),
+                    ),
+                    if (isLive) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: accentColor.withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(
+                            color: accentColor.withValues(alpha: 0.55),
+                          ),
+                        ),
+                        child: Text(
+                          'LIVE',
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
+                            color: accentColor,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
                 const SizedBox(height: 1),
                 Text(

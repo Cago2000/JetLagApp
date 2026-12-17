@@ -443,14 +443,21 @@ class JetLagGame {
     return delta > 0 ? base + delta : base;
   }
 
-  static String formatRoundDuration(int totalSeconds) {
+  static String formatRoundDuration(
+    int totalSeconds, {
+    bool alwaysIncludeHours = false,
+  }) {
     final clamped = totalSeconds < 0 ? 0 : totalSeconds;
     final hours = clamped ~/ 3600;
     final mins = (clamped % 3600) ~/ 60;
     final secs = clamped % 60;
+    final hStr = hours.toString().padLeft(2, '0');
     final mStr = mins.toString().padLeft(2, '0');
     final sStr = secs.toString().padLeft(2, '0');
-    return hours > 0 ? '$hours:$mStr:$sStr' : '$mStr:$sStr';
+    if (alwaysIncludeHours || hours > 0) {
+      return '${alwaysIncludeHours ? hStr : '$hours'}:$mStr:$sStr';
+    }
+    return '$mStr:$sStr';
   }
 
   int get totalBonusMinutes => cards

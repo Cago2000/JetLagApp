@@ -454,7 +454,10 @@ mixin _GameControllerSession on _GameControllerBase {
   /// Ends the active round (Hider-only), resets per-round progress while
   /// keeping Game Setup locked, rotates teams round-robin preserving Hider team
   /// size, and returns everyone to the Lobby for the next round.
-  Future<LobbyPublishResult> endRoundAndPrepareNextRound() async {
+  Future<LobbyPublishResult> endRoundAndPrepareNextRound({
+    int bonusMinutes = 0,
+    int? baseElapsedSeconds,
+  }) async {
     if (_activeGame.phase != GamePhase.playing) {
       return const LobbyPublishResult.failure(
         'Cannot end round outside of active gameplay.',
@@ -468,7 +471,9 @@ mixin _GameControllerSession on _GameControllerBase {
 
     final nowMs = _nextMonotonicControlTs();
     final currentLobby = _withLocalPlayerUpserted(_activeGame.lobby);
-    final finishedElapsed = _activeGame.effectiveRunElapsedSeconds();
+    final safeBonus = bonusMinutes < 0 ? 0 : bonusMinutes;
+    final elapsed = baseElapsedSeconds ?? _activeGame.effectiveRunElapsedSeconds();
+    final finishedElapsed = elapsed + safeBonus * 60;
     final roundHiders = currentLobby.hiderPlayers
         .map((p) => p.displayName)
         .toList();

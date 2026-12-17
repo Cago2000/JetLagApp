@@ -220,6 +220,11 @@ mixin _GameControllerLobby on _GameControllerBase {
         'Only the Host can change the room code.',
       );
     }
+    if (isRoomCodeLocked) {
+      return const LobbyPublishResult.failure(
+        'Room code cannot be changed after Round 1 has started.',
+      );
+    }
     final oldCode = LobbySyncService.normalizeRoomCode(_activeGame.lobby.roomCode);
     final trimmed = LobbySyncService.normalizeRoomCode(newRoomCode ?? '');
     final nextCode =
@@ -387,7 +392,7 @@ mixin _GameControllerLobby on _GameControllerBase {
       roomCode: roomCode == null
           ? null
           : LobbySyncService.normalizeRoomCode(roomCode),
-      playerName: playerName,
+      playerName: isPlayerNameLocked ? null : playerName,
       relayBaseUrl: relayBaseUrl,
       liveSyncEnabled: liveSyncEnabled,
       autoAnswerEnabled: autoAnswerEnabled,

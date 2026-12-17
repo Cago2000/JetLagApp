@@ -26,6 +26,7 @@ import 'package:jetlag_app/widgets/game_setup_screen.dart';
 import 'package:jetlag_app/widgets/hider_question_dialog.dart';
 import 'package:jetlag_app/widgets/hiding_zone_select_screen.dart';
 import 'package:jetlag_app/widgets/lobby_sheet.dart';
+import 'package:jetlag_app/widgets/round_time_bonus_screen.dart';
 import 'package:jetlag_app/widgets/settings_tab.dart';
 import 'package:jetlag_app/widgets/station_sheet.dart';
 import 'package:latlong2/latlong.dart';
@@ -101,7 +102,7 @@ void main() {
       (WidgetTester tester) async {
     await setPhoneViewport(tester);
 
-    final controller = GameController(locationService: _FakeLocationService());
+    var controller = GameController(locationService: _FakeLocationService());
     await controller.initialize();
     await controller.setPresetCircleGameArea(
       const GeoPoint(47.3769, 8.5417),
@@ -201,7 +202,7 @@ void main() {
         headers: {'content-type': 'application/json; charset=utf-8'},
       );
     });
-    final controller = GameController(
+    var controller = GameController(
       locationService: _FakeLocationService(),
       landmarkService: LandmarkSearchService(client: mockLandmarks),
     );
@@ -458,7 +459,7 @@ void main() {
       (WidgetTester tester) async {
     await setPhoneViewport(tester, width: 360, height: 840, textScale: 1.0);
 
-    final controller = GameController(locationService: _FakeLocationService());
+    var controller = GameController(locationService: _FakeLocationService());
     await controller.initialize();
     await controller.setPresetCircleGameArea(
       const GeoPoint(47.3769, 8.5417),
@@ -1080,7 +1081,7 @@ void main() {
       'JetLag theme colors team GPS pins orange/grey-black and distinguishes multiple cities by border and station colors',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
-    final controller = GameController(
+    var controller = GameController(
       locationService: _FakeLocationService(),
       elevationService: _StubElevationService(),
     );
@@ -1504,7 +1505,7 @@ void main() {
       'Game Setup styling, city search icon, and Hiding Zone Picker multi-city colors',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
-    final controller = GameController(
+    var controller = GameController(
       locationService: _FakeLocationService(),
       regionSearchService: _StubRegionSearchService(),
       landmarkService: _EmptyLandmarkSearchService(),
@@ -1685,6 +1686,24 @@ void main() {
     }
     expect(zoneStationColors.length, 2);
 
+    // Tapping station picker opens capped bottom sheet with top space and X in top right
+    await tester.tap(find.text('Pick a train station'));
+    await tester.pumpAndSettle();
+    final sheetFinder = find.byType(BottomSheet);
+    expect(sheetFinder, findsOneWidget);
+    final sheetRect = tester.getRect(sheetFinder);
+    expect(sheetRect.top, greaterThan(100));
+    final closeFinder = find.descendant(
+      of: sheetFinder,
+      matching: find.byIcon(Icons.close),
+    );
+    expect(closeFinder, findsOneWidget);
+    expect(tester.getCenter(closeFinder).dx, greaterThan(sheetRect.center.dx));
+    await tester.tap(closeFinder);
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(controller.activeGame.hidingStation, isNull);
+
     controller.dispose();
   });
 
@@ -1692,7 +1711,7 @@ void main() {
       'Game Setup keeps subway & light rail checkbox text white in JetLag dark-blue theme',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
-    final controller = GameController(
+    var controller = GameController(
       locationService: _FakeLocationService(),
       regionSearchService: _StubRegionSearchService(),
       landmarkService: _EmptyLandmarkSearchService(),
@@ -1852,7 +1871,7 @@ void main() {
     );
     await store.saveAll([starter], starter.id);
 
-    final controller = GameController(
+    var controller = GameController(
       storage: store,
       locationService: _FakeLocationService(),
       landmarkService: _EmptyLandmarkSearchService(),
@@ -1976,16 +1995,187 @@ void main() {
       ),
     );
 
+    // Player name and room code inputs are locked (and regen hidden) once Round 1 has started
+    final nameField = tester.widget<TextField>(
+      find.widgetWithText(TextField, 'Your Player Name'),
+    );
+    expect(nameField.enabled, isFalse);
+    final roomField = tester.widget<TextField>(
+      find.widgetWithText(TextField, 'Room Code'),
+    );
+    expect(roomField.enabled, isFalse);
+    expect(find.byTooltip('Generate New Room Code'), findsNothing);
+
     // When a 3rd round is live, the hint includes the live round ('3 rounds')
+    // and the live round participates in ranking (#3 at 00:00, then overtakes #2 at 03:20).
     await controller.startGameFromLobby();
     await controller.completeHidingTimerNow();
     await tester.pump();
     expect(find.text('3 rounds'), findsOneWidget);
     expect(find.text('LIVE'), findsOneWidget);
+    expect(find.text('#3'), findsOneWidget);
+    expect(find.text('Round 3'), findsOneWidget);
+    expect(
+      tester.getCenter(find.text('Round 1')).dy,
+      lessThan(tester.getCenter(find.text('Round 3')).dy),
+    );
     expect(find.text('GPS'), findsOneWidget);
     expect(find.text('GPS Off'), findsNothing);
     expect(find.text('GPS On'), findsNothing);
     expect(find.text('GPS Paused'), findsNothing);
+
+    // Seed live timer at 03:20 (200s) so Round 3 overtakes Round 1 (125s -> 02:05)
+    final overtakenGame = controller.activeGame.copyWith(
+      phase: GamePhase.playing,
+      runElapsedSeconds: 200,
+      runTimerRunning: true,
+      runLastStartedAtEpochMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    await store.saveAll([overtakenGame], overtakenGame.id);
+    controller.dispose();
+    controller = GameController(
+      storage: store,
+      locationService: _FakeLocationService(),
+      landmarkService: _EmptyLandmarkSearchService(),
+      regionSearchService: _StubRegionSearchService(),
+      elevationService: _StubElevationService(),
+    );
+    await controller.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: JetLagDarkBlueScope(
+          child: Scaffold(
+            body: SingleChildScrollView(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: LobbyPanel(
+                  controller: controller,
+                  embedInCard: false,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(
+      tester.getCenter(find.text('Round 2')).dy,
+      lessThan(tester.getCenter(find.text('Round 3')).dy),
+    );
+    expect(
+      tester.getCenter(find.text('Round 3')).dy,
+      lessThan(tester.getCenter(find.text('Round 1')).dy),
+    );
+
+    // Verify RoundTimeBonusScreen live-updates round time & placement as bonus minutes change
+    await tester.pumpWidget(
+      MaterialApp(
+        home: JetLagDarkBlueScope(
+          child: RoundTimeBonusScreen(
+            controller: controller,
+            baseElapsedSeconds: 60,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Add time bonus'), findsOneWidget);
+    expect(find.text('00:01:00'), findsOneWidget);
+    expect(find.text('#3'), findsOneWidget);
+    final timePanelFinder = find
+        .ancestor(of: find.text('00:01:00'), matching: find.byType(Container))
+        .first;
+    final timePanelContainer = tester.widget<Container>(timePanelFinder);
+    final initialPanelWidth = tester.getSize(timePanelFinder).width;
+    expect(
+      (timePanelContainer.decoration! as BoxDecoration).color,
+      const Color(0xFF3E5A7A),
+    );
+    final rankPanelContainer = tester.widget<Container>(
+      find.ancestor(of: find.text('#3'), matching: find.byType(Container)).first,
+    );
+    expect(identical(timePanelContainer, rankPanelContainer), isTrue);
+
+    await tester.enterText(find.byType(TextField), '5');
+    await tester.pump();
+    expect(find.text('00:06:00'), findsOneWidget);
+    expect(find.text('#2'), findsOneWidget);
+    expect(find.textContaining('+ 5 min'), findsNothing);
+
+    await tester.enterText(find.byType(TextField), '65');
+    await tester.pump();
+    expect(find.text('01:06:00'), findsOneWidget);
+    expect(find.text('#1'), findsOneWidget);
+    expect(
+      tester.getSize(
+        find
+            .ancestor(
+              of: find.text('01:06:00'),
+              matching: find.byType(Container),
+            )
+            .first,
+      ).width,
+      moreOrLessEquals(initialPanelWidth, epsilon: 1.0),
+    );
+
+    await controller.endRoundAndPrepareNextRound(
+      bonusMinutes: 65,
+      baseElapsedSeconds: 60,
+    );
+    expect(controller.roundHistory.last.durationSeconds, 3960);
+
+    // Leaderboard caps height to fit ~5 rounds and scrolls for additional rounds
+    final sevenRoundGame = controller.activeGame.copyWith(
+      roundHistory: [
+        for (var i = 1; i <= 7; i++)
+          RoundRecord(
+            roundNumber: i,
+            hiderTeamNames: ['Player $i'],
+            durationSeconds: i * 100,
+          ),
+      ],
+    );
+    await store.saveAll([sevenRoundGame], sevenRoundGame.id);
+    controller.dispose();
+    controller = GameController(
+      storage: store,
+      locationService: _FakeLocationService(),
+      landmarkService: _EmptyLandmarkSearchService(),
+      regionSearchService: _StubRegionSearchService(),
+      elevationService: _StubElevationService(),
+    );
+    await controller.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: JetLagDarkBlueScope(
+          child: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(12),
+              child: LobbyRoundHistorySection(controller: controller),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final leaderboardScrollView = find.descendant(
+      of: find.byType(LobbyRoundHistorySection),
+      matching: find.byType(SingleChildScrollView),
+    );
+    expect(leaderboardScrollView, findsOneWidget);
+    expect(tester.getSize(leaderboardScrollView).height, lessThanOrEqualTo(260));
+    final seventhRoundFinder = find.text('Round 1');
+    await tester.scrollUntilVisible(
+      seventhRoundFinder,
+      100,
+      scrollable: find.descendant(
+        of: leaderboardScrollView,
+        matching: find.byType(Scrollable),
+      ),
+    );
+    expect(seventhRoundFinder, findsOneWidget);
 
     // Main menu design-only Settings never shows Debug Mode even while hosting;
     // full in-game Settings shows Debug Mode at the very bottom for the Host only.
