@@ -53,18 +53,20 @@ class QuestionHistoryTab extends StatelessWidget {
 
           Widget buildCardAt(int index, {required double bottomMargin}) {
             final q = questions[index];
-            final costMultiplier =
+            final repeatMultiplier =
                 controller.questionCostMultiplierAt(index);
+            final effectiveCostMultiplier =
+                controller.effectiveQuestionCostMultiplierAt(index);
             final costLabel = controller.formatQuestionCost(
               q.type,
-              costMultiplier,
+              effectiveCostMultiplier,
             );
             final isPreviewOn = q.isWaitingForAnswer &&
                 q is! PhotoQuestion &&
                 controller.isPendingQuestionPreviewEnabled(q.id);
             return _QuestionCard(
               number: index + 1,
-              repeatNumber: costMultiplier,
+              repeatNumber: repeatMultiplier,
               question: q,
               costLabel: costLabel,
               isHider: isHider,

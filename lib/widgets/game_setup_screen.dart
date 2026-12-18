@@ -5,7 +5,6 @@ import 'package:material_ui/material_ui.dart';
 import '../models/game_models.dart';
 import '../models/geo_models.dart';
 import '../models/question_models.dart';
-import '../models/station_models.dart';
 import '../services/landmark_search_service.dart';
 import '../state/game_controller.dart';
 import 'custom_questions_screen.dart';
@@ -14,7 +13,6 @@ import 'map_hud_widgets.dart';
 import 'map_overlays_builder.dart';
 import 'map_tracker_tab.dart';
 import 'region_picker_widgets.dart';
-import 'station_sheet.dart';
 
 /// Shared numbered section card used across Game Setup steps.
 class SetupSectionCard extends StatelessWidget {
@@ -118,8 +116,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
   @override
   void initState() {
     super.initState();
-    _loadTrainStations =
-        widget.controller.activeGame.stationSourceMode != StationSourceMode.custom;
+    _loadTrainStations = true;
     _nameController = TextEditingController(
       text: widget.controller.activeGame.name,
     );
@@ -152,8 +149,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
       _customHidingMinController.text = '${game.customHidingPeriodMinutes}';
       _customZoneRadiusMetersController.text =
           game.customHidingZoneRadiusMeters.toStringAsFixed(0);
-      _loadTrainStations =
-          game.stationSourceMode != StationSourceMode.custom;
+      _loadTrainStations = true;
     }
     _fitPreviewIfReady();
   }
@@ -271,7 +267,6 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
           final analysis = widget.controller.analysis;
           final hasArea = game.hasGameArea;
           final stations = game.activeStations;
-          final mode = game.stationSourceMode;
           final radiusLabel =
               GeoMath.formatMeters(game.effectiveHidingZoneRadiusMeters);
           final hasMultipleCities = game.selectedRegions.length > 1;
@@ -326,22 +321,11 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                     icon: const Icon(Icons.arrow_back),
                   )
                 : null,
-            title: const Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Game Setup',
-                  style: TextStyle(fontSize: 18),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                Text(
-                  'Configure region & stations before opening lobby',
-                  style: TextStyle(fontSize: 12),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
+            title: const Text(
+              'Game Setup',
+              style: TextStyle(fontSize: 18),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
             actions: [
               if (widget.controller.isDebugModeEnabled)
@@ -518,6 +502,69 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                         color: isDark ? Colors.white : null,
                       ),
                     ),
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? jetLagLightBlueTagColor.withValues(alpha: 0.45)
+                            : cs.surfaceContainerHighest.withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: isDark
+                              ? const Color(0xFF4E6D92)
+                              : cs.outlineVariant,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.bolt_rounded,
+                            size: 20,
+                            color: game.expertModeEnabled
+                                ? const Color(0xFFF57A3C)
+                                : (isDark
+                                    ? Colors.white70
+                                    : cs.onSurfaceVariant),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Expert Mode',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 13,
+                                    color: isDark
+                                        ? Colors.white
+                                        : cs.onSurface,
+                                  ),
+                                ),
+                                Text(
+                                  'Radar/Thermometer/Matching\nNo Answer doubles costs',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: isDark
+                                        ? const Color(0xFFD1D5DB)
+                                        : cs.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Switch(
+                            key: const Key('expert_mode_switch'),
+                            value: game.expertModeEnabled,
+                            onChanged: widget.controller.setExpertModeEnabled,
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -684,18 +731,14 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                         const SizedBox(width: 8),
                         Builder(
                           builder: (context) {
-                            final allSelected =
-                                (mode == StationSourceMode.custom ||
-                                        _loadTrainStations) &&
-                                    _loadDistricts &&
-                                    _selectedLandmarkCategories.length ==
-                                        LandmarkSearchService
-                                            .preloadableCategories.length;
-                            final noneSelected =
-                                (mode == StationSourceMode.custom ||
-                                        !_loadTrainStations) &&
-                                    !_loadDistricts &&
-                                    _selectedLandmarkCategories.isEmpty;
+                            final allSelected = _loadTrainStations &&
+                                _loadDistricts &&
+                                _selectedLandmarkCategories.length ==
+                                    LandmarkSearchService
+                                        .preloadableCategories.length;
+                            final noneSelected = !_loadTrainStations &&
+                                !_loadDistricts &&
+                                _selectedLandmarkCategories.isEmpty;
                             final selectedSet = allSelected
                                 ? const <bool>{true}
                                 : (noneSelected
@@ -739,10 +782,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                           if (!pickAll && !pickNone) return;
                                           setState(() {
                                             if (pickAll) {
-                                              if (mode !=
-                                                  StationSourceMode.custom) {
-                                                _loadTrainStations = true;
-                                              }
+                                              _loadTrainStations = true;
                                               _loadDistricts = true;
                                               _selectedLandmarkCategories
                                                 ..clear()
@@ -768,22 +808,21 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                       spacing: 6,
                       runSpacing: 6,
                       children: [
-                        if (mode != StationSourceMode.custom)
-                          _buildDataFilterChip(
-                            cs: cs,
-                            isDark: isDark,
-                            label: game.apiStations.isEmpty
-                                ? 'Train Stations'
-                                : 'Train Stations (${game.apiStations.length})',
-                            selected: _loadTrainStations,
-                            isActiveNow:
-                                widget.controller.regionDataCurrentAspect ==
-                                    'Train Stations',
-                            onSelected: widget.controller.isLoadingRegionData
-                                ? null
-                                : (val) =>
-                                    setState(() => _loadTrainStations = val),
-                          ),
+                        _buildDataFilterChip(
+                          cs: cs,
+                          isDark: isDark,
+                          label: game.apiStations.isEmpty
+                              ? 'Train Stations'
+                              : 'Train Stations (${game.apiStations.length})',
+                          selected: _loadTrainStations,
+                          isActiveNow:
+                              widget.controller.regionDataCurrentAspect ==
+                                  'Train Stations',
+                          onSelected: widget.controller.isLoadingRegionData
+                              ? null
+                              : (val) =>
+                                  setState(() => _loadTrainStations = val),
+                        ),
                         _buildDataFilterChip(
                           cs: cs,
                           isDark: isDark,
@@ -800,8 +839,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                         ),
                       ],
                     ),
-                    if (mode != StationSourceMode.custom &&
-                        _loadTrainStations) ...[
+                    if (_loadTrainStations) ...[
                       const SizedBox(height: 4),
                       CheckboxListTile(
                         contentPadding: EdgeInsets.zero,
@@ -884,9 +922,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                     const SizedBox(height: 12),
                     Builder(
                       builder: (context) {
-                        final includeStations =
-                            mode != StationSourceMode.custom &&
-                                _loadTrainStations;
+                        final includeStations = _loadTrainStations;
                         final selectedCount = (includeStations ? 1 : 0) +
                             (_loadDistricts ? 1 : 0) +
                             _selectedLandmarkCategories.length;
@@ -1033,107 +1069,6 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                           ],
                         ),
                       ),
-                    const Divider(height: 22),
-                    Text(
-                      'Station Source',
-                      style: theme.textTheme.labelMedium,
-                    ),
-                    const SizedBox(height: 6),
-                    SegmentedButton<StationSourceMode>(
-                      showSelectedIcon: false,
-                      style: _segmentedButtonStyle(cs, isDark: isDark),
-                      segments: [
-                        for (final m in StationSourceMode.values)
-                          ButtonSegment(
-                            value: m,
-                            label: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(
-                                m.label,
-                                maxLines: 1,
-                                softWrap: false,
-                              ),
-                            ),
-                          ),
-                      ],
-                      selected: {mode},
-                      onSelectionChanged: (sel) {
-                        final next = sel.first;
-                        widget.controller.setStationSourceMode(next);
-                        setState(() {
-                          _loadTrainStations =
-                              next != StationSourceMode.custom;
-                        });
-                      },
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      mode.description,
-                      style: theme.textTheme.bodySmall,
-                    ),
-                    if (mode != StationSourceMode.api) ...[
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          FilledButton.icon(
-                            onPressed: () => showBulkImportStationsDialog(
-                              pageCtx,
-                              widget.controller,
-                            ),
-                            icon: const Icon(Icons.playlist_add, size: 18),
-                            label: const Text('Paste / Import GPS List'),
-                          ),
-                          OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: isDark ? Colors.white : cs.primary,
-                              backgroundColor:
-                                  isDark ? jetLagLightBlueTagColor : null,
-                              side: BorderSide(
-                                color: isDark
-                                    ? const Color(0xFF4E6D92)
-                                    : cs.primary,
-                              ),
-                            ),
-                            onPressed: () => showAddSingleStationDialog(
-                              pageCtx,
-                              widget.controller,
-                              fallbackCenter: _fallbackCenter,
-                            ),
-                            icon: const Icon(Icons.add_location_alt, size: 18),
-                            label: const Text('Add Single'),
-                          ),
-                        ],
-                      ),
-                      if (game.customStations.isNotEmpty) ...[
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: [
-                            for (final s in game.customStations)
-                              InputChip(
-                                label: Text(s.name),
-                                onDeleted: () => widget.controller
-                                    .removeCustomStation(s.id),
-                              ),
-                          ],
-                        ),
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: TextButton(
-                            onPressed: widget.controller.clearCustomStations,
-                            child: Text(
-                              'Clear Custom List',
-                              style: TextStyle(
-                                color: isDark ? Colors.red.shade300 : Colors.red,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
                   ],
                 ),
               ),

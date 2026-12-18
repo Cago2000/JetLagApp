@@ -72,6 +72,10 @@ class _PhotoSheetState extends State<_PhotoSheet> {
                   'Send me a photo of ${_category.label.toLowerCase()}. ($timeLimitMinutes min)',
               costType: QuestionType.photo,
               costMultiplier: mult,
+              baseDrawCount:
+                  widget.controller.effectiveBaseDrawCount(QuestionType.photo),
+              baseKeepCount:
+                  widget.controller.effectiveBaseKeepCount(QuestionType.photo),
             ),
             const SizedBox(height: 12),
             if (enabledCategories.isNotEmpty)

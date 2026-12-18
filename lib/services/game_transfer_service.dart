@@ -533,6 +533,10 @@ class GameTransferService {
       customHidingPeriodMinutes: game.customHidingPeriodMinutes,
       customHidingZoneRadiusMeters: game.customHidingZoneRadiusMeters,
       disabledQuestionKeys: Set<String>.from(game.disabledQuestionKeys),
+      customQuestionCosts: Map<String, QuestionCostOverride>.from(
+        game.customQuestionCosts,
+      ),
+      expertModeEnabled: game.expertModeEnabled,
       role: game.role,
       gameAreaPoints: game.gameAreaPoints,
       selectedRegions: game.selectedRegions,

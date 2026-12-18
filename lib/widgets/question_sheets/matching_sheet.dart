@@ -186,6 +186,12 @@ class _MatchingSheetState extends State<_MatchingSheet> {
             subtitle: subtitle,
             costType: costType,
             costMultiplier: costMultiplier,
+            baseDrawCount: costType != null
+                ? widget.controller.effectiveBaseDrawCount(costType)
+                : null,
+            baseKeepCount: costType != null
+                ? widget.controller.effectiveBaseKeepCount(costType)
+                : null,
           ),
         ),
       ],
@@ -213,11 +219,15 @@ class _MatchingSheetState extends State<_MatchingSheet> {
     ];
     return QuestionSheetShell(
       children: [
-        const QuestionSheetHeader(
+        QuestionSheetHeader(
           icon: Icons.compare_arrows,
           title: 'Matching Question',
           subtitle: 'Is your nearest feature the same as mine?',
           costType: QuestionType.matching,
+          baseDrawCount:
+              widget.controller.effectiveBaseDrawCount(QuestionType.matching),
+          baseKeepCount:
+              widget.controller.effectiveBaseKeepCount(QuestionType.matching),
         ),
         const SizedBox(height: 12),
         if (enabledGroups.isEmpty)

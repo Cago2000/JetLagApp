@@ -115,6 +115,10 @@ class _TentaclesSheetState extends State<_TentaclesSheet> {
                   'Of all ${_category.label.toLowerCase()} within ${GeoMath.formatMeters(_category.radiusMeters)}, which are you closest to?',
               costType: QuestionType.tentacles,
               costMultiplier: mult,
+              baseDrawCount: widget.controller
+                  .effectiveBaseDrawCount(QuestionType.tentacles),
+              baseKeepCount: widget.controller
+                  .effectiveBaseKeepCount(QuestionType.tentacles),
             ),
             const SizedBox(height: 12),
             if (enabledCategories.isNotEmpty)

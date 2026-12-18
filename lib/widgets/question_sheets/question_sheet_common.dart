@@ -320,6 +320,8 @@ class QuestionSheetHeader extends StatelessWidget {
     required this.subtitle,
     this.costType,
     this.costMultiplier = 1,
+    this.baseDrawCount,
+    this.baseKeepCount,
   });
 
   final IconData icon;
@@ -327,6 +329,8 @@ class QuestionSheetHeader extends StatelessWidget {
   final String subtitle;
   final QuestionType? costType;
   final int costMultiplier;
+  final int? baseDrawCount;
+  final int? baseKeepCount;
 
   @override
   Widget build(BuildContext context) {
@@ -360,6 +364,8 @@ class QuestionSheetHeader extends StatelessWidget {
                 _QuestionCostText(
                   type: costType!,
                   multiplier: costMultiplier,
+                  baseDrawCount: baseDrawCount,
+                  baseKeepCount: baseKeepCount,
                 ),
               ],
             ],
@@ -382,16 +388,20 @@ class _QuestionCostText extends StatelessWidget {
   const _QuestionCostText({
     required this.type,
     required this.multiplier,
+    this.baseDrawCount,
+    this.baseKeepCount,
   });
 
   final QuestionType type;
   final int multiplier;
+  final int? baseDrawCount;
+  final int? baseKeepCount;
 
   @override
   Widget build(BuildContext context) {
     final m = multiplier < 1 ? 1 : multiplier;
-    final draw = type.baseDrawCount * m;
-    final keep = type.baseKeepCount * m;
+    final draw = (baseDrawCount ?? type.baseDrawCount) * m;
+    final keep = (baseKeepCount ?? type.baseKeepCount) * m;
     final baseStyle = Theme.of(context).textTheme.bodySmall;
     if (m <= 1) {
       return Text('Draw $draw, Keep $keep', style: baseStyle);

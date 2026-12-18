@@ -96,6 +96,57 @@ mixin _GameControllerSession on _GameControllerBase {
     notifyListeners();
   }
 
+  /// Updates the Custom game's Draw/Keep card cost for [type]. Removing an
+  /// override restores the type's default cost.
+  Future<void> setCustomQuestionCost(
+    QuestionType type, {
+    int? drawCount,
+    int? keepCount,
+  }) async {
+    if (isSetupLocked) return;
+    final currentDraw = _activeGame.effectiveBaseDrawCount(type);
+    final currentKeep = _activeGame.effectiveBaseKeepCount(type);
+    final nextDraw = (drawCount ?? currentDraw).clamp(1, 50);
+    final nextKeep = (keepCount ?? currentKeep).clamp(0, nextDraw);
+    final nextCosts =
+        Map<String, QuestionCostOverride>.from(_activeGame.customQuestionCosts);
+    if (nextDraw == type.baseDrawCount && nextKeep == type.baseKeepCount) {
+      nextCosts.remove(type.name);
+    } else {
+      nextCosts[type.name] = QuestionCostOverride(
+        drawCount: nextDraw,
+        keepCount: nextKeep,
+      );
+    }
+    await _updateActiveGame(
+      _activeGame.copyWith(customQuestionCosts: nextCosts),
+    );
+    notifyListeners();
+  }
+
+  /// Resets the Custom game's Draw/Keep card cost for [type] back to default.
+  Future<void> resetCustomQuestionCost(QuestionType type) async {
+    if (isSetupLocked) return;
+    if (!_activeGame.customQuestionCosts.containsKey(type.name)) return;
+    final nextCosts =
+        Map<String, QuestionCostOverride>.from(_activeGame.customQuestionCosts)
+          ..remove(type.name);
+    await _updateActiveGame(
+      _activeGame.copyWith(customQuestionCosts: nextCosts),
+    );
+    notifyListeners();
+  }
+
+  /// Toggles Expert Mode (doubles Radar, Thermometer, and Matching costs
+  /// when their answer is negative: Outside / Colder / No).
+  Future<void> setExpertModeEnabled(bool enabled) async {
+    if (isSetupLocked) return;
+    await _updateActiveGame(
+      _activeGame.copyWith(expertModeEnabled: enabled),
+    );
+    notifyListeners();
+  }
+
   Future<void> setRole(PlayerRole role, {bool forceDebug = false}) async {
     if (isTeamsLocked && !forceDebug) return;
     final nextLobby = _withLocalPlayerUpserted(

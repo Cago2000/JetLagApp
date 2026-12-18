@@ -126,11 +126,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
 
-    // AppBar title & subtitle stay single-line
+    // AppBar title stays single-line without subtitle
     expectSingleLineText(tester, find.text('Game Setup'));
-    expectSingleLineText(
-      tester,
+    expect(
       find.text('Configure region & stations before opening lobby'),
+      findsNothing,
     );
 
     // All 4 GameSize segments stay single-line
@@ -167,16 +167,16 @@ void main() {
     expect(find.text('Polygon'), findsNothing);
     expectSingleLineText(tester, find.text('Find'));
 
-    // Scroll to Step 3 and check StationSourceMode SegmentedButton
+    // Scroll to Step 3 and verify Station Source selector is removed (API-only in Setup)
     await tester.scrollUntilVisible(
-      find.text('Station Source'),
+      find.text('Load Region Data'),
       200,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
-    for (final m in StationSourceMode.values) {
-      expectSingleLineText(tester, find.text(m.label));
-    }
+    expect(find.text('Station Source'), findsNothing);
+    expect(find.text('Custom List'), findsNothing);
+    expectSingleLineText(tester, find.text('Train Stations'));
     expect(tester.takeException(), isNull);
 
     controller.dispose();
@@ -670,15 +670,7 @@ void main() {
       tester.widget<Text>(find.text('Landmarks & Terrain')).style?.color,
       Colors.white,
     );
-    await tester.scrollUntilVisible(
-      find.text('Station Source'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    expect(
-      tester.widget<Text>(find.text('Station Source')).style?.color,
-      Colors.white,
-    );
+    expect(find.text('Station Source'), findsNothing);
 
     // Configure Questions scrolls cleanly without bottom bar collision
     final setupScrollable =
