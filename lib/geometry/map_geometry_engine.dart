@@ -184,8 +184,10 @@ class MapGeometryEngine {
     );
   }
 
-  /// Computes the perpendicular bisector segment for a thermometer question
+  /// Computes the spherical perpendicular bisector polyline for a thermometer question
   /// clipped loosely to an expanded bounding box around [gameAreaOuter].
+  /// Sampled across multiple geodesic points so WebMercator rendering never bows
+  /// closer to either endpoint, and every point is equidistant from [start] and [end].
   static List<GeoPoint> thermometerBisectorLine({
     required GeoPoint start,
     required GeoPoint end,
@@ -193,22 +195,91 @@ class MapGeometryEngine {
   }) {
     if (gameAreaOuter.length < 3) return const [];
     final origin = _computeCentroid(gameAreaOuter);
-    final a = _toLocal(start, origin);
-    final b = _toLocal(end, origin);
-    final dx = b.x - a.x;
-    final dy = b.y - a.y;
-    final len = math.sqrt(dx * dx + dy * dy);
-    if (len < 1.0) return const [];
-
-    final nx = -dy / len;
-    final ny = dx / len;
-    final mx = (a.x + b.x) / 2.0;
-    final my = (a.y + b.y) / 2.0;
-
     final span = _maxLocalExtent(gameAreaOuter, origin) * 1.5 + 10000.0;
-    final p1 = _toGeo(mx - nx * span, my - ny * span, origin);
-    final p2 = _toGeo(mx + nx * span, my + ny * span, origin);
-    return [p1, p2];
+    return _sphericalBisectorPoints(
+      start: start,
+      end: end,
+      spanMeters: span,
+    );
+  }
+
+  /// Generates geodesic great-circle perpendicular bisector points between
+  /// [start] and [end] spanning `[-spanMeters, +spanMeters]` around their midpoint.
+  static List<GeoPoint> _sphericalBisectorPoints({
+    required GeoPoint start,
+    required GeoPoint end,
+    required double spanMeters,
+    int halfSteps = 32,
+  }) {
+    if (GeoMath.haversineMeters(start, end) < 1.0) return const [];
+    final va = _geoToUnitVec(start);
+    final vb = _geoToUnitVec(end);
+
+    final sx = va.x + vb.x;
+    final sy = va.y + vb.y;
+    final sz = va.z + vb.z;
+    final sLen = math.sqrt(sx * sx + sy * sy + sz * sz);
+    if (sLen < 1e-12) return const [];
+    final mx = sx / sLen;
+    final my = sy / sLen;
+    final mz = sz / sLen;
+
+    final dx = vb.x - va.x;
+    final dy = vb.y - va.y;
+    final dz = vb.z - va.z;
+    final dLen = math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (dLen < 1e-12) return const [];
+    final ux = dx / dLen;
+    final uy = dy / dLen;
+    final uz = dz / dLen;
+
+    // Cross product m x u gives the tangent along the equidistant great circle.
+    final cx = my * uz - mz * uy;
+    final cy = mz * ux - mx * uz;
+    final cz = mx * uy - my * ux;
+    final cLen = math.sqrt(cx * cx + cy * cy + cz * cz);
+    if (cLen < 1e-12) return const [];
+    final tx = cx / cLen;
+    final ty = cy / cLen;
+    final tz = cz / cLen;
+
+    final maxSpanRad = math.min(
+      spanMeters / GeoMath.earthRadiusMeters,
+      math.pi * 0.42,
+    );
+    final pts = <GeoPoint>[];
+    for (var i = -halfSteps; i <= halfSteps; i++) {
+      final alpha = (i / halfSteps) * maxSpanRad;
+      final cosA = math.cos(alpha);
+      final sinA = math.sin(alpha);
+      pts.add(
+        _unitVecToGeo(
+          mx * cosA + tx * sinA,
+          my * cosA + ty * sinA,
+          mz * cosA + tz * sinA,
+        ),
+      );
+    }
+    return pts;
+  }
+
+  static ({double x, double y, double z}) _geoToUnitVec(GeoPoint p) {
+    final latR = GeoMath.toRadians(p.latitude);
+    final lngR = GeoMath.toRadians(p.longitude);
+    final cosLat = math.cos(latR);
+    return (
+      x: cosLat * math.cos(lngR),
+      y: cosLat * math.sin(lngR),
+      z: math.sin(latR),
+    );
+  }
+
+  static GeoPoint _unitVecToGeo(double x, double y, double z) {
+    final hyp = math.sqrt(x * x + y * y);
+    return GeoPoint(
+      GeoMath.toDegrees(math.atan2(z, hyp)),
+      GeoMath.toDegrees(math.atan2(y, x)),
+    );
   }
 
   /// Computes the geographic bounding box of [points], or `null` if empty.
@@ -523,26 +594,37 @@ class MapGeometryEngine {
 
     final ux = dx / len;
     final uy = dy / len;
-    final nx = -uy;
-    final ny = ux;
-    final mx = (a.x + b.x) / 2.0;
-    final my = (a.y + b.y) / 2.0;
-
     final dirSign = keepCloserToB ? 1.0 : -1.0;
     final env = gameGeom.getEnvelopeInternal();
-    final span = math.max(env.width, env.height) * 4.0 + 100000.0;
+    final span = math.min(
+      math.max(env.width, env.height) * 4.0 + 100000.0,
+      2000000.0,
+    );
 
-    final p1 = dts.Coordinate(mx - nx * span, my - ny * span);
-    final p2 = dts.Coordinate(mx + nx * span, my + ny * span);
-    final p3 = dts.Coordinate(
-      p2.x + dirSign * ux * span,
-      p2.y + dirSign * uy * span,
+    final bisectorGeo = _sphericalBisectorPoints(
+      start: pointA,
+      end: pointB,
+      spanMeters: span,
+      halfSteps: 24,
     );
-    final p4 = dts.Coordinate(
-      p1.x + dirSign * ux * span,
-      p1.y + dirSign * uy * span,
+    if (bisectorGeo.length < 2) return null;
+
+    final front = [for (final gp in bisectorGeo) _toLocal(gp, origin)];
+    final backEnd = dts.Coordinate(
+      front.last.x + dirSign * ux * span,
+      front.last.y + dirSign * uy * span,
     );
-    return _ensureValid(_gf.createPolygon4([p1, p2, p3, p4, p1]));
+    final backStart = dts.Coordinate(
+      front.first.x + dirSign * ux * span,
+      front.first.y + dirSign * uy * span,
+    );
+    final coords = <dts.Coordinate>[
+      ...front,
+      backEnd,
+      backStart,
+      front.first,
+    ];
+    return _ensureValid(_gf.createPolygon4(coords));
   }
 
   static dts.Geometry? _applyThermometer(
@@ -622,7 +704,7 @@ class MapGeometryEngine {
     GeoPoint origin, {
     double hidingZoneRadiusMeters = 500.0,
   }) {
-    if (q.isDistrictMatch) {
+    if (q.isAdministrativeBoundaryMatch) {
       if (q.districtPolygon.length < 3) return currentValid;
       final poly = _ringToDtsPolygon(q.districtPolygon, origin);
       if (poly == null) return currentValid;

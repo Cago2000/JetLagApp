@@ -70,27 +70,49 @@ class SelectedRegion {
     required this.id,
     required this.name,
     required this.points,
+    this.placeType = '',
   });
+
+  static const Set<String> cityPlaceTypes = {
+    'city',
+    'town',
+    'village',
+    'municipality',
+    'borough',
+    'suburb',
+    'circle',
+  };
 
   final String id;
   final String name;
   final List<GeoPoint> points;
+  final String placeType;
+
+  /// Whether this selected boundary represents a single city/town/circle
+  /// rather than a multi-city region (e.g. Ruhrgebiet, state, or county).
+  bool get isCityPlace {
+    final t = placeType.trim().toLowerCase();
+    return t.isEmpty || cityPlaceTypes.contains(t);
+  }
 
   SelectedRegion copyWith({
     String? id,
     String? name,
     List<GeoPoint>? points,
+    String? placeType,
   }) =>
       SelectedRegion(
         id: id ?? this.id,
         name: name ?? this.name,
         points: points ?? this.points,
+        placeType: placeType ?? this.placeType,
       );
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
         'points': points.map((p) => p.toJson()).toList(),
+        if (placeType.trim().isNotEmpty) 'placeType': placeType,
       };
 
   factory SelectedRegion.fromJson(Map<String, dynamic> json) => SelectedRegion(
@@ -99,6 +121,7 @@ class SelectedRegion {
         points: (json['points'] as List<dynamic>? ?? const [])
             .map((e) => GeoPoint.fromJson(e as Map<String, dynamic>))
             .toList(),
+        placeType: json['placeType'] as String? ?? '',
       );
 }
 

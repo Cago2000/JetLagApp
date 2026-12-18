@@ -1,9 +1,58 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
+import '../models/game_models.dart';
 import '../state/game_controller.dart';
+import 'background_lobby_service.dart';
 import 'local_notification_service.dart';
 import 'notification_action_bridge.dart';
+
+/// Top-level background entrypoint launched by [LobbySyncForegroundService]
+/// when the app is swiped/closed while still in an active lobby. Keeps Firebase
+/// SSE/polling and game timers running so players stay connected and receive
+/// push notifications for incoming questions, curses, answers, and phase changes.
+@pragma('vm:entry-point')
+Future<void> jetLagBackgroundSyncMain() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final notifService = LocalNotificationService();
+  final controller = GameController(notificationService: notifService);
+  registerMainNotificationActionHandler(
+    (payload, actionId) => controller.handleNotificationAction(
+      payload: payload,
+      actionId: actionId,
+    ),
+  );
+  await controller.initialize(restorePendingNotifications: true);
+
+  bool shouldStayAlive() {
+    final l = controller.lobby;
+    return l.enabled &&
+        l.liveSyncEnabled &&
+        l.roomCode.trim().isNotEmpty &&
+        controller.phase != GamePhase.setup &&
+        controller.phase != GamePhase.gameOver;
+  }
+
+  if (!shouldStayAlive()) {
+    unregisterMainNotificationActionHandler();
+    controller.dispose();
+    await BackgroundLobbyService.stop();
+    return;
+  }
+
+  void onStateChanged() {
+    if (!shouldStayAlive()) {
+      controller.removeListener(onStateChanged);
+      unregisterMainNotificationActionHandler();
+      controller.dispose();
+      unawaited(BackgroundLobbyService.stop());
+    }
+  }
+
+  controller.addListener(onStateChanged);
+}
 
 /// Top-level background entry point invoked by Android/iOS when the user taps
 /// an action button (e.g. "Send Answer") on a notification without opening the app.
@@ -25,7 +74,7 @@ Future<void> jetLagNotificationTapBackground(
               LocalNotificationService.confirmRandomizeQuestionActionId ||
           actionId == LocalNotificationService.cancelPowerupActionId);
   final isVetoDismissAction = payload != null &&
-      payload.startsWith('vetoed:') &&
+      (payload.startsWith('vetoed:') || payload.startsWith('cleared:')) &&
       actionId == LocalNotificationService.dismissVetoActionId;
   if ((!isPendingAction && !isVetoDismissAction) || actionId == null) {
     return;
@@ -61,10 +110,17 @@ Future<void> jetLagNotificationTapBackground(
             actionId ==
                 LocalNotificationService.confirmRandomizeQuestionActionId;
     if (ok && isVetoDismissAction) {
-      final qId = payload.substring('vetoed:'.length);
-      await notifService.cancel(
-        GameController.answeredQuestionNotificationId(qId),
-      );
+      if (payload.startsWith('cleared:')) {
+        final cId = payload.substring('cleared:'.length);
+        await notifService.cancel(
+          GameController.curseReceivedNotificationId('cleared:$cId'),
+        );
+      } else {
+        final qId = payload.substring('vetoed:'.length);
+        await notifService.cancel(
+          GameController.answeredQuestionNotificationId(qId),
+        );
+      }
     } else if (ok && isOneTapResolve) {
       final qId = payload.substring('pending:'.length);
       await notifService.cancel(

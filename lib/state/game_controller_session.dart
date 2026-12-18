@@ -599,12 +599,16 @@ mixin _GameControllerSession on _GameControllerBase {
     if (nowMs > _lastSyncedQuestionsUpdatedAtMs) {
       _lastSyncedQuestionsUpdatedAtMs = nowMs;
     }
+    if (nowMs > _lastSyncedCardsUpdatedAtMs) {
+      _lastSyncedCardsUpdatedAtMs = nowMs;
+    }
     _hasPendingQuestionsPublish = false;
+    _hasPendingCardsPublish = false;
+    _cardsRetryTimer?.cancel();
     _lastPublishedPresenceSignature = null;
     _hiderPreviewPendingQuestionIds.clear();
     _pendingClearedCurseAlerts.clear();
     _pendingSeekerCurseAlerts.clear();
-    _notifiedSeekerCurseIds.clear();
     _pendingSeekerAnswerAlerts.clear();
     _pendingHiderAnswerAlerts.clear();
     _pendingSeekerVetoAlerts.clear();
@@ -630,7 +634,9 @@ mixin _GameControllerSession on _GameControllerBase {
     _draftMatchingMode = null;
     _draftMatchingLandmarkCategory = null;
     _draftPreviewDistrict = null;
+    _draftPreviewCity = null;
     _draftPreviewTentacleCategory = null;
+    _draftQuestionNotes.clear();
     _activeQuestionPreview = null;
     _pendingSeekerReturnSheet = null;
     _activeTool = MapPlacementTool.none;
@@ -712,6 +718,8 @@ mixin _GameControllerSession on _GameControllerBase {
     _hasPendingSetupPublish = false;
     _hasPendingPresencePublish = false;
     _hasPendingQuestionsPublish = false;
+    _hasPendingCardsPublish = false;
+    _cardsRetryTimer?.cancel();
     _pendingControlEvent = null;
     for (final id in _activePendingNotificationIds.keys.toList()) {
       _cancelPendingQuestionNotification(id);
@@ -1089,9 +1097,9 @@ mixin _GameControllerSession on _GameControllerBase {
     await _updateActiveGame(
       _activeGame.copyWith(cards: [..._activeGame.cards, instance]),
     );
-    _hasPendingQuestionsPublish = true;
-    await _publishQuestionsToLobby();
+    _hasPendingCardsPublish = true;
     notifyListeners();
+    await _publishCardsToLobby();
   }
 
   Future<void> addCustomCard({
@@ -1114,9 +1122,9 @@ mixin _GameControllerSession on _GameControllerBase {
     await _updateActiveGame(
       _activeGame.copyWith(cards: [..._activeGame.cards, card]),
     );
-    _hasPendingQuestionsPublish = true;
-    await _publishQuestionsToLobby();
+    _hasPendingCardsPublish = true;
     notifyListeners();
+    await _publishCardsToLobby();
   }
 
   /// Marks a curse cleared so it disappears from active curses and notifies Hiders.
@@ -1135,20 +1143,23 @@ mixin _GameControllerSession on _GameControllerBase {
             : c)
         .toList();
     await _updateActiveGame(_activeGame.copyWith(cards: updated));
-    _hasPendingQuestionsPublish = true;
-    await _publishQuestionsToLobby();
+    _hasPendingCardsPublish = true;
     notifyListeners();
+    await _publishCardsToLobby();
   }
 
+  @override
   void dismissClearedCurseAlert(String curseId) {
     _acknowledgedClearedCurseIds.add(curseId);
     _pendingClearedCurseAlerts.removeWhere((c) => c.id == curseId);
+    _persistSeenCurseIds();
     notifyListeners();
   }
 
   void dismissSeekerCurseAlert(String curseId) {
     _notifiedSeekerCurseIds.add(curseId);
     _pendingSeekerCurseAlerts.removeWhere((c) => c.id == curseId);
+    _persistSeenCurseIds();
   }
 
 }

@@ -17,6 +17,11 @@ enum MatchingCategoryGroup {
     Icons.account_balance,
     'Is your district the same as mine?',
   ),
+  city(
+    'City',
+    Icons.location_city,
+    'Is your city the same as mine?',
+  ),
   landmarks(
     'Landmarks',
     Icons.place,
@@ -66,14 +71,25 @@ class _MatchingSheetState extends State<_MatchingSheet> {
   bool _inTransitBuilder = false;
   bool _inLandmarksBuilder = false;
   bool _inDistrictBuilder = false;
+  bool _inCityBuilder = false;
   TransitMatchingOption _transitOption = TransitMatchingOption.commercialAirport;
   bool _confirmedOffTransitAtStation = false;
   MeasuringCategory _landmarkCategory = MeasuringCategory.hospital;
-  final TextEditingController _notesController = TextEditingController();
+  late final TextEditingController _notesController;
+
+  void _syncNotesDraft() {
+    widget.controller.setDraftQuestionNotes(
+      QuestionType.matching,
+      _notesController.text,
+    );
+  }
 
   @override
   void initState() {
     super.initState();
+    _notesController = TextEditingController(
+      text: widget.controller.draftQuestionNotes(QuestionType.matching),
+    )..addListener(_syncNotesDraft);
     final mode = widget.controller.draftMatchingMode;
     if (mode != null) {
       switch (mode) {
@@ -85,6 +101,8 @@ class _MatchingSheetState extends State<_MatchingSheet> {
           _transitOption = TransitMatchingOption.stationNameLength;
         case MatchingPreviewMode.district:
           _inDistrictBuilder = true;
+        case MatchingPreviewMode.city:
+          _inCityBuilder = true;
         case MatchingPreviewMode.landmarks:
           _inLandmarksBuilder = true;
           final cat = widget.controller.draftMatchingLandmarkCategory;
@@ -97,17 +115,26 @@ class _MatchingSheetState extends State<_MatchingSheet> {
   }
 
   void _syncMatchingPreviewContext() {
-    if (_inDistrictBuilder) {
+    if (_inDistrictBuilder || _inCityBuilder) {
       final seeker = widget.controller.draftMeasuringSeeker ??
           widget.controller.effectiveSeekerGroupLocation ??
           widget.controller.currentLocation;
-      final district = seeker == null
-          ? null
-          : widget.controller.findDistrictForPoint(seeker);
-      widget.controller.setDraftMatchingContext(
-        mode: MatchingPreviewMode.district,
-        district: district,
-      );
+      if (_inCityBuilder) {
+        final city =
+            seeker == null ? null : widget.controller.findCityForPoint(seeker);
+        widget.controller.setDraftMatchingContext(
+          mode: MatchingPreviewMode.city,
+          city: city,
+        );
+      } else {
+        final district = seeker == null
+            ? null
+            : widget.controller.findDistrictForPoint(seeker);
+        widget.controller.setDraftMatchingContext(
+          mode: MatchingPreviewMode.district,
+          district: district,
+        );
+      }
     } else if (_inTransitBuilder) {
       final isAirport =
           _transitOption == TransitMatchingOption.commercialAirport;
@@ -156,6 +183,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
 
   @override
   void dispose() {
+    _notesController.removeListener(_syncNotesDraft);
     _notesController.dispose();
     super.dispose();
   }
@@ -202,7 +230,12 @@ class _MatchingSheetState extends State<_MatchingSheet> {
   Widget build(BuildContext context) {
     if (_inTransitBuilder) return _buildTransitBuilder(context);
     if (_inLandmarksBuilder) return _buildLandmarksBuilder(context);
-    if (_inDistrictBuilder) return _buildDistrictBuilder(context);
+    if (_inDistrictBuilder) {
+      return _buildAdministrativeBoundaryBuilder(context, isCity: false);
+    }
+    if (_inCityBuilder) {
+      return _buildAdministrativeBoundaryBuilder(context, isCity: true);
+    }
     return _buildCategorySelector(context);
   }
 
@@ -214,6 +247,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
           game.hasStationNameLengthMatchingData)
         MatchingCategoryGroup.transit,
       if (game.hasDistrictMatchingData) MatchingCategoryGroup.district,
+      if (game.hasCityMatchingData) MatchingCategoryGroup.city,
       if (game.availableMatchingLandmarkCategories.isNotEmpty)
         MatchingCategoryGroup.landmarks,
     ];
@@ -278,6 +312,8 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                     _inLandmarksBuilder = true;
                   } else if (group == MatchingCategoryGroup.district) {
                     _inDistrictBuilder = true;
+                  } else if (group == MatchingCategoryGroup.city) {
+                    _inCityBuilder = true;
                   }
                 });
                 _syncMatchingPreviewContext();
@@ -815,44 +851,61 @@ class _MatchingSheetState extends State<_MatchingSheet> {
     );
   }
 
-  Widget _buildDistrictBuilder(BuildContext context) {
+  Widget _buildAdministrativeBoundaryBuilder(
+    BuildContext context, {
+    required bool isCity,
+  }) {
+    final nounLower = isCity ? 'city' : 'district';
+    final nounTitle = isCity ? 'City' : 'District';
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
         final seeker = widget.controller.draftMeasuringSeeker ??
             widget.controller.effectiveSeekerGroupLocation ??
             widget.controller.currentLocation;
-        final districts = widget.controller.activeGame.districts;
-        final selectedDistrict = seeker == null
+        final boundaries = isCity
+            ? widget.controller.activeGame.effectiveCitiesForMatching
+            : widget.controller.activeGame.districts;
+        final selectedBoundary = seeker == null
             ? null
-            : widget.controller.findDistrictForPoint(seeker);
+            : (isCity
+                ? widget.controller.findCityForPoint(seeker)
+                : widget.controller.findDistrictForPoint(seeker));
         final visibleHider = widget.controller.shouldShowHiderGroupPinOnMap
             ? widget.controller.effectiveHiderGroupLocation
             : null;
         final eval = (seeker != null &&
-                selectedDistrict != null &&
+                selectedBoundary != null &&
                 visibleHider != null)
             ? AutoAnswerEngine.evaluateMatchingDistrict(
                 seekerPosition: seeker,
                 hiderPosition: visibleHider,
-                districts: districts,
-                overrideSeekerDistrict: selectedDistrict,
+                districts: boundaries,
+                overrideSeekerDistrict: selectedBoundary,
               )
             : null;
-        final canSubmit = seeker != null && selectedDistrict != null;
+        final canSubmit = seeker != null && selectedBoundary != null;
 
         return QuestionSheetShell(
           children: [
             _buildSubBuilderHeader(
-              icon: Icons.account_balance,
-              title: 'Matching: District',
-              subtitle: 'Is your district the same as mine?',
+              icon: isCity ? Icons.location_city : Icons.account_balance,
+              title: 'Matching: $nounTitle',
+              subtitle: 'Is your $nounLower the same as mine?',
               costType: QuestionType.matching,
               costMultiplier: widget.controller.nextQuestionCostMultiplier(
-                TrackedQuestion.districtMatchingCostKey(),
+                isCity
+                    ? TrackedQuestion.cityMatchingCostKey()
+                    : TrackedQuestion.districtMatchingCostKey(),
               ),
               onBack: () {
-                setState(() => _inDistrictBuilder = false);
+                setState(() {
+                  if (isCity) {
+                    _inCityBuilder = false;
+                  } else {
+                    _inDistrictBuilder = false;
+                  }
+                });
                 _syncMatchingPreviewContext();
               },
             ),
@@ -880,29 +933,29 @@ class _MatchingSheetState extends State<_MatchingSheet> {
               },
             ),
             const SizedBox(height: 12),
-            if (districts.isEmpty) ...[
+            if (boundaries.isEmpty) ...[
               Text(
                 widget.controller.isFetchingDistricts
-                    ? 'Loading districts from Game Setup...'
-                    : 'No districts were loaded during Game Setup.',
+                    ? 'Loading ${nounLower}s from Game Setup...'
+                    : 'No ${nounLower}s were loaded during Game Setup.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
-            ] else if (selectedDistrict == null && seeker != null) ...[
+            ] else if (selectedBoundary == null && seeker != null) ...[
               Text(
-                'Seeker position is not inside any loaded district.',
+                'Seeker position is not inside any loaded $nounLower.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ],
-            if (selectedDistrict != null) ...[
+            if (selectedBoundary != null) ...[
               const SizedBox(height: 10),
               _buildPreviewSummaryCard([
                 Text(
-                  'Seeker district: ${selectedDistrict.name}',
+                  'Seeker $nounLower: ${selectedBoundary.name}',
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),
                 if (eval != null)
                   Text(
-                    'Hider district: ${eval.hiderDistrict?.name ?? 'Outside'} → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
+                    'Hider $nounLower: ${eval.hiderDistrict?.name ?? 'Outside'} → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
               ]),
@@ -924,18 +977,23 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                     widget.controller.effectiveHiderGroupLocation != null,
                 canRun: canSubmit && !widget.controller.isQuestionSendingLocked,
                 onSendQuestion: () async {
-                  final res =
-                      await widget.controller.autoAnswerDistrictMatching(
-                    seekerPosition: seeker!,
-                    district: selectedDistrict,
-                    notes: _notesController.text,
-                  );
+                  final res = isCity
+                      ? await widget.controller.autoAnswerCityMatching(
+                          seekerPosition: seeker!,
+                          city: selectedBoundary,
+                          notes: _notesController.text,
+                        )
+                      : await widget.controller.autoAnswerDistrictMatching(
+                          seekerPosition: seeker!,
+                          district: selectedBoundary,
+                          notes: _notesController.text,
+                        );
                   if (!context.mounted) return;
                   final msg = res != null
                       ? (widget.controller.debugDisableQuestionWait
-                          ? 'District: ${res.isSame ? 'YES (Same)' : 'NO (Different)'}'
-                          : 'District matching question sent.')
-                      : 'District matching question sent (waiting for Hider GPS).';
+                          ? '$nounTitle: ${res.isSame ? 'YES (Same)' : 'NO (Different)'}'
+                          : '$nounTitle matching question sent.')
+                      : '$nounTitle matching question sent (waiting for Hider GPS).';
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(content: Text(msg)),
                   );
@@ -944,7 +1002,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
               )
             else
               Text(
-                'Enable a Lobby to send & auto-evaluate District Matching questions.',
+                'Enable a Lobby to send & auto-evaluate $nounTitle Matching questions.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
           ],

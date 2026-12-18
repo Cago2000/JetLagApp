@@ -246,6 +246,19 @@ class LocalNotificationService {
     }
   }
 
+  Future<NotificationResponse?> getLaunchNotificationResponse() async {
+    try {
+      final details =
+          await _resolvedPlugin.getNotificationAppLaunchDetails();
+      if (details != null && details.didNotificationLaunchApp) {
+        return details.notificationResponse;
+      }
+    } catch (_) {
+      // Unsupported in headless/test environments.
+    }
+    return null;
+  }
+
   Future<void> cancel(int id) async {
     if (!_initialized) {
       await initialize();

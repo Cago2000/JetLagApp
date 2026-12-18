@@ -273,7 +273,7 @@ class GameTransferService {
       );
     }
     if (!options.includeDistricts) {
-      target = target.copyWith(districts: const []);
+      target = target.copyWith(districts: const [], cities: const []);
     }
     if (!options.includeLandmarks) {
       target = target.copyWith(
@@ -562,6 +562,7 @@ class GameTransferService {
       showStationHidingZones: game.showStationHidingZones,
       stationsFetchedAt: game.stationsFetchedAt,
       districts: game.districts,
+      cities: game.cities,
       waterFeatures: game.waterFeatures,
       elevationGrid: game.elevationGrid?.downsample(32),
       cachedLandmarks: game.cachedLandmarks,

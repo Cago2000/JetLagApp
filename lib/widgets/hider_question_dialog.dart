@@ -832,64 +832,99 @@ Future<void> showQuestionRandomizedPopup(
 Future<void> showCurseReceivedPopup(
   BuildContext context,
   HiderCard curse,
-) {
+) =>
+    _showCursePopup(
+      context,
+      icon: Icons.auto_fix_high,
+      title: 'Curse Played',
+      curseName: curse.name,
+      detailText: curse.description.trim(),
+      blocksQuestions: curse.effectiveBlocksQuestions,
+    );
+
+/// Shows an in-app popup to Hiders when Seekers clear an active curse.
+Future<void> showCurseClearedPopup(
+  BuildContext context,
+  HiderCard curse,
+) =>
+    _showCursePopup(
+      context,
+      icon: Icons.check_circle,
+      title: 'Curse Cleared',
+      curseName: curse.name,
+      detailText: 'Seekers cleared "${curse.name}".',
+    );
+
+Future<void> _showCursePopup(
+  BuildContext context, {
+  required IconData icon,
+  required String title,
+  required String curseName,
+  required String detailText,
+  bool blocksQuestions = false,
+}) {
   return showAppDialog<void>(
     context: context,
     builder: (ctx) => AlertDialog(
       title: Row(
         children: [
           Icon(
-            Icons.auto_fix_high,
+            icon,
             color: Theme.of(ctx).brightness == Brightness.dark
                 ? Colors.deepPurple.shade200
                 : Colors.deepPurple.shade400,
           ),
           const SizedBox(width: 8),
-          const Expanded(
+          Expanded(
             child: Text(
-              'Curse Played',
+              title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
             ),
           ),
+          if (blocksQuestions) ...[
+            const SizedBox(width: 8),
+            const NoQuestionsBlockedIcon(),
+          ],
         ],
       ),
       content: SingleChildScrollView(
         child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            curse.name,
-            style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-          ),
-          if (curse.description.trim().isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: Colors.deepPurple.withValues(
-                  alpha: Theme.of(ctx).brightness == Brightness.dark ? 0.28 : 0.10,
-                ),
-                borderRadius: BorderRadius.circular(8),
-                border: Theme.of(ctx).brightness == Brightness.dark
-                    ? Border.all(
-                        color: Colors.deepPurple.shade300.withValues(alpha: 0.45),
-                      )
-                    : null,
-              ),
-              child: Text(
-                curse.description.trim(),
-                style: Theme.of(ctx).textTheme.bodyMedium,
-              ),
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              curseName,
+              style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
             ),
+            if (detailText.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.deepPurple.withValues(
+                    alpha:
+                        Theme.of(ctx).brightness == Brightness.dark ? 0.28 : 0.10,
+                  ),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Theme.of(ctx).brightness == Brightness.dark
+                      ? Border.all(
+                          color: Colors.deepPurple.shade300.withValues(alpha: 0.45),
+                        )
+                      : null,
+                ),
+                child: Text(
+                  detailText,
+                  style: Theme.of(ctx).textTheme.bodyMedium,
+                ),
+              ),
+            ],
           ],
-        ],
-      ),
+        ),
       ),
       actions: [
         FilledButton(

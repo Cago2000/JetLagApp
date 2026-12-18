@@ -213,6 +213,7 @@ class JetLagGame {
     this.phase = GamePhase.setup,
     this.roundNumber = 1,
     this.selectedRegions = const [],
+    this.cities = const [],
     this.districts = const [],
     this.waterFeatures = const [],
     this.elevationGrid,
@@ -264,6 +265,7 @@ class JetLagGame {
   final GamePhase phase;
   final int roundNumber;
   final List<SelectedRegion> selectedRegions;
+  final List<DistrictBoundary> cities;
   final List<DistrictBoundary> districts;
   final List<WaterFeature> waterFeatures;
   final ElevationGrid? elevationGrid;
@@ -361,6 +363,29 @@ class JetLagGame {
 
   bool get hasDistrictMatchingData =>
       isDistrictMatchingEnabled && districts.isNotEmpty;
+
+  /// Constituent city boundaries for City matching and `[City]-[District]` pin labels.
+  /// Prefers Overpass-loaded cities inside regions; falls back to multiple city
+  /// boundaries when the user added 2+ city regions directly in Step 2.
+  List<DistrictBoundary> get effectiveCitiesForMatching {
+    if (cities.length >= 2) return cities;
+    final cityRegions = [
+      for (final r in selectedRegions)
+        if (r.isCityPlace && r.points.length >= 3)
+          DistrictBoundary(id: r.id, name: r.name, points: r.points),
+    ];
+    if (cityRegions.length >= 2) return cityRegions;
+    if (cities.isNotEmpty && selectedRegions.any((r) => !r.isCityPlace)) {
+      return cities;
+    }
+    return const [];
+  }
+
+  bool get isCityMatchingEnabled =>
+      isQuestionKeyEnabled(TrackedQuestion.cityMatchingCostKey());
+
+  bool get hasCityMatchingData =>
+      isCityMatchingEnabled && effectiveCitiesForMatching.length >= 2;
 
   bool get isCommercialAirportMatchingEnabled => isQuestionKeyEnabled(
         TrackedQuestion.landmarkMatchingCostKey(
@@ -565,6 +590,7 @@ class JetLagGame {
     GamePhase? phase,
     int? roundNumber,
     List<SelectedRegion>? selectedRegions,
+    List<DistrictBoundary>? cities,
     List<DistrictBoundary>? districts,
     List<WaterFeature>? waterFeatures,
     ElevationGrid? elevationGrid,
@@ -616,6 +642,7 @@ class JetLagGame {
         phase: phase ?? this.phase,
         roundNumber: roundNumber ?? this.roundNumber,
         selectedRegions: selectedRegions ?? this.selectedRegions,
+        cities: cities ?? this.cities,
         districts: districts ?? this.districts,
         waterFeatures: waterFeatures ?? this.waterFeatures,
         elevationGrid: clearElevationGrid
@@ -671,6 +698,8 @@ class JetLagGame {
         'phase': phase.name,
         'roundNumber': roundNumber,
         'selectedRegions': selectedRegions.map((r) => r.toJson()).toList(),
+        if (cities.isNotEmpty)
+          'cities': cities.map((c) => c.toJson()).toList(),
         'districts': districts.map((d) => d.toJson()).toList(),
         if (waterFeatures.isNotEmpty)
           'waterFeatures': waterFeatures.map((w) => w.toJson()).toList(),
@@ -793,6 +822,9 @@ class JetLagGame {
       phase: parsedPhase,
       roundNumber: rawRound < 1 ? 1 : rawRound,
       selectedRegions: regions,
+      cities: (json['cities'] as List<dynamic>? ?? const [])
+          .map((e) => DistrictBoundary.fromJson(e as Map<String, dynamic>))
+          .toList(),
       districts: (json['districts'] as List<dynamic>? ?? const [])
           .map((e) => DistrictBoundary.fromJson(e as Map<String, dynamic>))
           .toList(),

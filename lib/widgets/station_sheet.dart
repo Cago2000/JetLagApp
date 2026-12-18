@@ -125,9 +125,12 @@ Future<void> showStationDetailSheet(
           LocationInfoRows(
             controller: controller,
             position: station.location,
-            // Stations come from the loaded game area, so region/district
-            // data is already local — no online lookup needed.
-            reverseGeocode: false,
+            // Stations skip online lookup by default, except inside an
+            // overarching region (e.g. Ruhrgebiet) when constituent cities
+            // aren't preloaded yet so [City]-[District] never shows region.
+            reverseGeocode: controller.activeGame.selectedRegions
+                    .any((r) => !r.isCityPlace) &&
+                controller.localLocationInfo(station.location).city == null,
           ),
           const SizedBox(height: 14),
           if (controller.activeGame.role == PlayerRole.hider) ...[

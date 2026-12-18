@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/cached_region_models.dart';
 import '../models/game_models.dart';
 
 /// Persists saved Jet Lag games and the active game ID locally.
@@ -12,6 +13,38 @@ class GameStorageService {
   static const String _themeModeKey = 'jetlag_theme_mode_v1';
   static const String _recentRegionSearchesKey =
       'jetlag_recent_region_searches_v1';
+  static const String _seenSeekerCurseIdsKey =
+      'jetlag_seen_seeker_curse_ids_v1';
+  static const String _seenClearedCurseIdsKey =
+      'jetlag_seen_cleared_curse_ids_v1';
+  static const String _cachedRegionsKey = 'jetlag_cached_regions_v1';
+
+  Future<Set<String>> _loadIdSet(String key) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getStringList(key);
+    if (raw == null || raw.isEmpty) return <String>{};
+    return raw.map((e) => e.trim()).where((e) => e.isNotEmpty).toSet();
+  }
+
+  Future<void> _saveIdSet(String key, Set<String> ids) async {
+    final prefs = await SharedPreferences.getInstance();
+    final list = ids.where((e) => e.trim().isNotEmpty).toList();
+    final trimmed =
+        list.length > 200 ? list.sublist(list.length - 200) : list;
+    await prefs.setStringList(key, trimmed);
+  }
+
+  Future<Set<String>> loadSeenSeekerCurseIds() =>
+      _loadIdSet(_seenSeekerCurseIdsKey);
+
+  Future<void> saveSeenSeekerCurseIds(Set<String> ids) =>
+      _saveIdSet(_seenSeekerCurseIdsKey, ids);
+
+  Future<Set<String>> loadSeenClearedCurseIds() =>
+      _loadIdSet(_seenClearedCurseIdsKey);
+
+  Future<void> saveSeenClearedCurseIds(Set<String> ids) =>
+      _saveIdSet(_seenClearedCurseIdsKey, ids);
 
   Future<List<String>> loadRecentRegionSearches() async {
     final prefs = await SharedPreferences.getInstance();
@@ -32,6 +65,29 @@ class GameStorageService {
         .take(7)
         .toList();
     await prefs.setStringList(_recentRegionSearchesKey, clean);
+  }
+
+  Future<List<CachedRegionData>> loadCachedRegions() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_cachedRegionsKey);
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw) as List<dynamic>;
+      return decoded
+          .whereType<Map<String, dynamic>>()
+          .map(CachedRegionData.fromJson)
+          .where((r) => r.id.isNotEmpty)
+          .toList()
+        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> saveCachedRegions(List<CachedRegionData> regions) async {
+    final prefs = await SharedPreferences.getInstance();
+    final encoded = jsonEncode(regions.map((r) => r.toJson()).toList());
+    await prefs.setString(_cachedRegionsKey, encoded);
   }
 
   Future<AppThemeMode> loadThemeMode() async {

@@ -331,7 +331,7 @@ void _addActiveQuestionOverlays({
           end: t.end,
           gameAreaOuter: game.allRegionBoundaryPoints,
         );
-        if (bisector.length == 2) {
+        if (bisector.length >= 2) {
           polylines.add(
             Polyline(
               points: bisector.map(_toLatLng).toList(),
@@ -404,7 +404,7 @@ void _addActiveQuestionOverlays({
           );
         }
       case MatchingQuestion m:
-        if (m.isDistrictMatch) {
+        if (m.isAdministrativeBoundaryMatch) {
           if (!showGuides) break;
           final color = m.isSame ? Colors.teal : Colors.deepPurple;
           markers.add(
@@ -730,7 +730,7 @@ void _addDraftAndPreviewOverlays({
       end: draftEnd,
       gameAreaOuter: bisectorBounds,
     );
-    if (bisector.length == 2) {
+    if (bisector.length >= 2) {
       polylines.add(
         Polyline(
           points: bisector.map(_toLatLng).toList(),
@@ -969,23 +969,31 @@ void _addDraftAndPreviewOverlays({
     }
   }
 
-  final previewDistrict = controller.draftPreviewDistrict ??
+  final isCityPreview = controller.draftPreviewCity != null ||
+      (controller.draftMatchingMode == MatchingPreviewMode.city &&
+          activePreview == QuestionMapPreviewType.matching &&
+          effectiveSeeker != null);
+  final previewBoundary = controller.draftPreviewCity ??
+      controller.draftPreviewDistrict ??
       ((activePreview == QuestionMapPreviewType.matching &&
-              controller.draftMatchingMode == MatchingPreviewMode.district &&
               effectiveSeeker != null)
-          ? controller.findDistrictForPoint(effectiveSeeker)
+          ? (controller.draftMatchingMode == MatchingPreviewMode.city
+              ? controller.findCityForPoint(effectiveSeeker)
+              : controller.draftMatchingMode == MatchingPreviewMode.district
+                  ? controller.findDistrictForPoint(effectiveSeeker)
+                  : null)
           : null);
-  if (previewDistrict != null && previewDistrict.points.length >= 3) {
+  if (previewBoundary != null && previewBoundary.points.length >= 3) {
     polygons.add(
       Polygon(
-        points: previewDistrict.points.map(_toLatLng).toList(),
+        points: previewBoundary.points.map(_toLatLng).toList(),
         color: Colors.indigo.withValues(alpha: 0.14),
         borderColor: Colors.indigo.shade700,
         borderStrokeWidth: 2.5,
       ),
     );
-    final ring = previewDistrict.points.map(_toLatLng).toList()
-      ..add(_toLatLng(previewDistrict.points.first));
+    final ring = previewBoundary.points.map(_toLatLng).toList()
+      ..add(_toLatLng(previewBoundary.points.first));
     polylines.add(
       Polyline(
         points: ring,
@@ -996,15 +1004,15 @@ void _addDraftAndPreviewOverlays({
     );
     final labelLoc = effectiveSeeker ??
         GeoPoint(
-          previewDistrict.points.map((p) => p.latitude).reduce((a, b) => a + b) /
-              previewDistrict.points.length,
-          previewDistrict.points.map((p) => p.longitude).reduce((a, b) => a + b) /
-              previewDistrict.points.length,
+          previewBoundary.points.map((p) => p.latitude).reduce((a, b) => a + b) /
+              previewBoundary.points.length,
+          previewBoundary.points.map((p) => p.longitude).reduce((a, b) => a + b) /
+              previewBoundary.points.length,
         );
     markers.add(
       _pillLabelMarker(
         point: _toLatLng(labelLoc),
-        label: 'District: ${previewDistrict.name}',
+        label: '${isCityPreview ? 'City' : 'District'}: ${previewBoundary.name}',
         color: Colors.indigo.shade700,
         yOffset: 26,
       ),

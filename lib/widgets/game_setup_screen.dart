@@ -181,11 +181,17 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
           : (isDark ? const TextStyle(color: Colors.white) : null),
       avatar: isActiveNow
           ? SizedBox(
-              width: 14,
-              height: 14,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: selected ? cs.onPrimary : cs.primary,
+              width: 18,
+              height: 18,
+              child: Center(
+                child: SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: selected ? cs.onPrimary : cs.primary,
+                  ),
+                ),
               ),
             )
           : null,
@@ -804,9 +810,8 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                       ],
                     ),
                     const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         _buildDataFilterChip(
                           cs: cs,
@@ -823,6 +828,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                               : (val) =>
                                   setState(() => _loadTrainStations = val),
                         ),
+                        const SizedBox(height: 6),
                         _buildDataFilterChip(
                           cs: cs,
                           isDark: isDark,
@@ -864,14 +870,19 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                       style: theme.textTheme.labelMedium,
                     ),
                     const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        for (final cat
-                            in LandmarkSearchService.preloadableCategories)
+                        for (var i = 0;
+                            i <
+                                LandmarkSearchService
+                                    .preloadableCategories.length;
+                            i++) ...[
+                          if (i > 0) const SizedBox(height: 6),
                           Builder(
                             builder: (context) {
+                              final cat = LandmarkSearchService
+                                  .preloadableCategories[i];
                               final isSeaLevel =
                                   cat == MeasuringCategory.seaLevel;
                               final count =
@@ -917,6 +928,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                               );
                             },
                           ),
+                        ],
                       ],
                     ),
                     const SizedBox(height: 12),

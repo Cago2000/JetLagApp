@@ -67,6 +67,21 @@ class _FileApiCacheStore implements ApiCacheStore {
   }
 
   @override
+  Future<void> clearAll() async {
+    try {
+      final dir = await _dir();
+      if (dir == null) return;
+      await for (final e in dir.list()) {
+        if (e is File) {
+          try {
+            await e.delete();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  }
+
+  @override
   Future<void> prune({required int maxBytes}) async {
     try {
       final dir = await _dir();

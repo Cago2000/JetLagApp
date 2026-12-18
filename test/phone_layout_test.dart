@@ -13,6 +13,7 @@ import 'package:jetlag_app/models/map_layer_models.dart';
 import 'package:jetlag_app/services/elevation_service.dart';
 import 'package:jetlag_app/services/game_storage_service.dart';
 import 'package:jetlag_app/services/landmark_search_service.dart';
+import 'package:jetlag_app/services/lobby_sync_service.dart';
 import 'package:jetlag_app/widgets/map_hud_widgets.dart';
 import 'package:jetlag_app/widgets/sea_level_overlay.dart';
 import 'package:jetlag_app/models/question_models.dart';
@@ -1988,15 +1989,31 @@ void main() {
     );
 
     // Player name and room code inputs are locked (and regen hidden) once Round 1 has started
+    // and visually greyed out compared to unlocked fields.
     final nameField = tester.widget<TextField>(
       find.widgetWithText(TextField, 'Your Player Name'),
     );
     expect(nameField.enabled, isFalse);
+    expect(nameField.decoration?.fillColor, const Color(0xFF1A2634));
+    expect(nameField.style?.color?.a, lessThan(0.6));
     final roomField = tester.widget<TextField>(
       find.widgetWithText(TextField, 'Room Code'),
     );
     expect(roomField.enabled, isFalse);
+    expect(roomField.decoration?.fillColor, const Color(0xFF1A2634));
+    expect(roomField.style?.color?.a, lessThan(0.6));
     expect(find.byTooltip('Generate New Room Code'), findsNothing);
+
+    // Non-host in Lobby Room still sees the Room Code (greyed out) & Invite QR button.
+    await controller.updateLobbyConfig(isHost: false);
+    await tester.pump();
+    final guestRoomField = tester.widget<TextField>(
+      find.widgetWithText(TextField, 'Room Code'),
+    );
+    expect(guestRoomField.enabled, isFalse);
+    expect(find.byTooltip('Show Invite QR Code'), findsOneWidget);
+    await controller.updateLobbyConfig(isHost: true);
+    await tester.pump();
 
     // When a 3rd round is live, the hint includes the live round ('3 rounds')
     // and the live round participates in ranking (#3 at 00:00, then overtakes #2 at 03:20).
@@ -2216,6 +2233,92 @@ void main() {
     await controller.updateLobbyConfig(isHost: false);
     await tester.pumpAndSettle();
     expect(find.text('Debug Mode'), findsNothing);
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Game Setup places each API load tag on its own row and Hiding Zone Picker shows live GPS pin',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = GameController(
+      locationService: _FakeLocationService(),
+      regionSearchService: _StubRegionSearchService(),
+      landmarkService: _EmptyLandmarkSearchService(),
+      elevationService: _StubElevationService(),
+      lobbySyncService: LobbySyncService(
+        client: MockClient((_) async => http.Response('null', 200)),
+      ),
+    );
+    await controller.initialize();
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      5000,
+    );
+    await controller.setStationSourceMode(StationSourceMode.custom);
+    await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+
+    // 1. Game Setup Step 3: each API load tag sits on its own dedicated line
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GameSetupScreen(controller: controller),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Train Stations'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    final trainCenter = tester.getCenter(find.text('Train Stations'));
+    final districtsCenter = tester.getCenter(find.text('Districts'));
+    expect(districtsCenter.dy, greaterThan(trainCenter.dy + 16));
+
+    await tester.scrollUntilVisible(
+      find.text(MeasuringCategory.museum.label),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    final hospitalCenter =
+        tester.getCenter(find.text(MeasuringCategory.hospital.label));
+    final museumCenter =
+        tester.getCenter(find.text(MeasuringCategory.museum.label));
+    expect(museumCenter.dy, greaterThan(hospitalCenter.dy + 16));
+
+    // 2. Hiding Zone Picker: shows live GPS pin alongside station pins
+    await controller.fetchCurrentLocation();
+    await controller.setRole(PlayerRole.hider);
+    await controller.finishHostSetupAndOpenLobby(
+      roomCode: 'ZGPS1',
+      publishSetup: false,
+    );
+    await controller.startGameFromLobby(hidingDurationSecondsOverride: 0);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HidingZoneSelectScreen(
+          controller: controller,
+          mapBuilder: (
+            context, {
+            required mapController,
+            required initialCenter,
+            required polygons,
+            required polylines,
+            required circles,
+            required markers,
+            required onCameraCenterChanged,
+            required onTap,
+          }) =>
+              Wrap(
+                children: markers.map((m) => m.child).toList(),
+              ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const Key('hiding_zone_live_gps_pin')), findsOneWidget);
 
     controller.dispose();
   });

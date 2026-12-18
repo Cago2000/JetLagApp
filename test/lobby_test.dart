@@ -1468,6 +1468,21 @@ void main() {
       expect(host.isLeadHider, isTrue);
       expect(guestHider.isLeadHider, isFalse);
 
+      // Non-host player updates their name via updateLobbyConfig (without
+      // pressing Submit) -> next sync automatically publishes updated name to Host & peers
+      await guestHider.updateLobbyConfig(playerName: 'Bobby');
+      await guestHider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await guestSeeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(host.hiderPlayers.map((p) => p.name).toList(), ['Alice', 'Bobby']);
+      expect(
+        guestSeeker.hiderPlayers.map((p) => p.name).toList(),
+        ['Alice', 'Bobby'],
+      );
+      await guestHider.updateLobbyConfig(playerName: 'Bob');
+      await guestHider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+
       // Debug Mode is host-only and syncs to all players when enabled
       expect(host.isDebugModeEnabled, isFalse);
       expect(guestHider.isDebugModeEnabled, isFalse);
@@ -3456,7 +3471,7 @@ void main() {
       reopenedGuest.dispose();
 
       // Host starts Round 2 -> even a fresh late-joiner seeing both round_over + Round 2 start_game
-      // receives a running HidingTimer (not clobbered by round_over reset)
+      // receives a running HidingTimer (not clobbered by round_over reset) and keeps name/team
       await host.startGameFromLobby();
       expect(host.phase, GamePhase.hiding);
       final lateRound2Storage = _MemoryStorageService();
@@ -3466,10 +3481,16 @@ void main() {
         lobbySyncService: LobbySyncService(client: client),
       );
       await lateRound2.initialize();
-      final r2Res = await lateRound2.joinLobbyFromCode('RSYNC');
+      final r2Res = await lateRound2.joinLobbyFromCode(
+        'RSYNC',
+        playerName: 'LateDave',
+        role: PlayerRole.seeker,
+      );
       expect(r2Res.isSuccess, isTrue);
       expect(lateRound2.phase, GamePhase.hiding);
       expect(lateRound2.roundNumber, 2);
+      expect(lateRound2.lobby.playerName, 'LateDave');
+      expect(lateRound2.activeGame.role, PlayerRole.seeker);
       expect(lateRound2.activeGame.hidingTimer.isRunning, isTrue);
       expect(lateRound2.activeGame.hidingTimer.effectiveRemainingSeconds(),
           greaterThan(25 * 60));
@@ -3702,6 +3723,187 @@ void main() {
       host.dispose();
       guest.dispose();
     });
+
+    test('Firebase curses sync independently of pending questions and push notifications fire for phase transitions and cleared curses',
+        () async {
+      const fbUrl =
+          'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
+      final db = <String, dynamic>{};
+      var pushCounter = 0;
+
+      void setAt(List<String> segs, dynamic val) {
+        var cur = db;
+        for (var i = 0; i < segs.length - 1; i++) {
+          cur = (cur.putIfAbsent(segs[i], () => <String, dynamic>{}))
+              as Map<String, dynamic>;
+        }
+        cur[segs.last] = val;
+      }
+
+      dynamic getAt(List<String> segs) {
+        dynamic cur = db;
+        for (final s in segs) {
+          if (cur is Map<String, dynamic> && cur.containsKey(s)) {
+            cur = cur[s];
+          } else {
+            return null;
+          }
+        }
+        return cur;
+      }
+
+      final client = MockClient((req) async {
+        var path = req.url.path;
+        if (path.endsWith('.json')) {
+          path = path.substring(0, path.length - 5);
+        }
+        final segs = path.split('/').where((s) => s.isNotEmpty).toList();
+        if (req.method == 'PUT') {
+          setAt(segs, jsonDecode(req.body));
+          return http.Response(req.body, 200);
+        }
+        if (req.method == 'POST') {
+          pushCounter++;
+          final key = 'push_$pushCounter';
+          setAt([...segs, key], jsonDecode(req.body));
+          return http.Response(jsonEncode({'name': key}), 200);
+        }
+        if (req.method == 'DELETE') {
+          return http.Response('null', 200);
+        }
+        if (req.method == 'GET') {
+          return http.Response(jsonEncode(getAt(segs)), 200);
+        }
+        return http.Response('Method Not Allowed', 405);
+      });
+
+      final hostNotifs = _FakeNotificationService();
+      final guestNotifs = _FakeNotificationService();
+      final host = GameController(
+        storage: _MemoryStorageService(),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: hostNotifs,
+      );
+      final guestStorage = _MemoryStorageService();
+      final guest = GameController(
+        storage: guestStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: guestNotifs,
+      );
+
+      await host.initialize();
+      await guest.initialize();
+      await host.updateLobbyConfig(relayBaseUrl: fbUrl);
+      await host.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 5000);
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.setRole(PlayerRole.hider);
+      await host.finishHostSetupAndOpenLobby(roomCode: 'CURSE1');
+
+      await guest.joinLobbyFromCode('CURSE1', relayBaseUrl: fbUrl);
+      await guest.setRole(PlayerRole.seeker);
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+
+      // Start game -> phase transitions notify guest in background/closed simulation
+      await host.startGameFromLobby(hidingDurationSecondsOverride: 0);
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guest.phase, GamePhase.selectingZone);
+      expect(
+        guestNotifs.sent.any((n) => n.title == 'Hiding Time Ended'),
+        isTrue,
+      );
+
+      await host.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guest.phase, GamePhase.playing);
+      expect(
+        guestNotifs.sent.any((n) => n.title == 'Seeking Started'),
+        isTrue,
+      );
+
+      // Seeker asks a pending (unanswered) question
+      await guest.addRadarQuestion(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 2000,
+        isHit: false,
+        answerAvailableAtEpochMs:
+            DateTime.now().add(const Duration(minutes: 5)).millisecondsSinceEpoch,
+      );
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(host.activeGame.questions.single.isWaitingForAnswer, isTrue);
+
+      // Hider plays a curse WHILE question is still waiting (never answered yet)
+      await host.addCardFromCatalog(CardCatalog.curses.first);
+      expect(getAt(['rooms', 'jetlag-hs-curse1', 'cards']), isNotNull);
+
+      // Seeker asks a second question concurrently -> must NOT overwrite /cards node!
+      await guest.addRadarQuestion(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 1000,
+        isHit: false,
+        answerAvailableAtEpochMs:
+            DateTime.now().add(const Duration(minutes: 5)).millisecondsSinceEpoch,
+      );
+      expect(getAt(['rooms', 'jetlag-hs-curse1', 'cards']), isNotNull);
+
+      // Seeker syncs -> curse arrives IMMEDIATELY before any question is answered!
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guest.activeGame.activeCurses.length, 1);
+      expect(guest.pendingSeekerCurseAlerts.length, 1);
+      expect(
+        guestNotifs.sent.any((n) => n.title.startsWith('Curse Played:')),
+        isTrue,
+      );
+      expect(
+        guest.activeGame.questions.every((q) => q.isWaitingForAnswer),
+        isTrue,
+      );
+
+      // Seeker clears curse -> Hider gets push notification for Curse Cleared
+      await guest.clearCurse(guest.activeGame.activeCurses.single.id);
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(host.activeGame.activeCurses, isEmpty);
+      expect(
+        hostNotifs.sent.any((n) => n.title == 'Curse Cleared'),
+        isTrue,
+      );
+
+      // Reentering lobby on a fresh restarted controller must NOT replay
+      // already-seen Curse Played or Curse Cleared popups
+      final secondCurseNotifs = _FakeNotificationService();
+      await host.addCardFromCatalog(CardCatalog.curses.first);
+      final guestRestarted = GameController(
+        storage: guestStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: secondCurseNotifs,
+      );
+      await guestRestarted.initialize();
+      await guestRestarted.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guestRestarted.pendingSeekerCurseAlerts.length, 1);
+      guestRestarted.dismissSeekerCurseAlert(
+        guestRestarted.pendingSeekerCurseAlerts.single.id,
+      );
+
+      final guestRejoin = GameController(
+        storage: guestStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: _FakeNotificationService(),
+      );
+      await guestRejoin.initialize();
+      await guestRejoin.joinLobbyFromCode('CURSE1', relayBaseUrl: fbUrl);
+      expect(guestRejoin.pendingSeekerCurseAlerts, isEmpty);
+      guestRestarted.dispose();
+      guestRejoin.dispose();
+
+      host.dispose();
+      guest.dispose();
+    });
   });
 }
 
@@ -3711,6 +3913,26 @@ class _MemoryStorageService extends GameStorageService {
   AppThemeMode _themeMode = AppThemeMode.jetLag;
   String? _defaultRelayUrl = GameLobbyState.legacyNtfyRelayBaseUrl;
   List<String> _recentCities = const [];
+  Set<String> _seenSeekerCurses = <String>{};
+  Set<String> _seenClearedCurses = <String>{};
+
+  @override
+  Future<Set<String>> loadSeenSeekerCurseIds() async =>
+      Set<String>.from(_seenSeekerCurses);
+
+  @override
+  Future<void> saveSeenSeekerCurseIds(Set<String> ids) async {
+    _seenSeekerCurses = Set<String>.from(ids);
+  }
+
+  @override
+  Future<Set<String>> loadSeenClearedCurseIds() async =>
+      Set<String>.from(_seenClearedCurses);
+
+  @override
+  Future<void> saveSeenClearedCurseIds(Set<String> ids) async {
+    _seenClearedCurses = Set<String>.from(ids);
+  }
 
   @override
   Future<({List<JetLagGame> games, String? activeGameId})> loadAll() async => (

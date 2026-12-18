@@ -33,12 +33,22 @@ class _MeasuringSheet extends StatefulWidget {
 
 class _MeasuringSheetState extends State<_MeasuringSheet> {
   MeasuringCategory _category = MeasuringCategory.railStation;
-  final TextEditingController _notesController = TextEditingController();
+  late final TextEditingController _notesController;
   bool _isSubmittingSeaLevel = false;
+
+  void _syncNotesDraft() {
+    widget.controller.setDraftQuestionNotes(
+      QuestionType.measuring,
+      _notesController.text,
+    );
+  }
 
   @override
   void initState() {
     super.initState();
+    _notesController = TextEditingController(
+      text: widget.controller.draftQuestionNotes(QuestionType.measuring),
+    )..addListener(_syncNotesDraft);
     final enabled =
         widget.controller.activeGame.availableMeasuringCategories;
     final savedCat = widget.controller.previewLandmarkCategory;
@@ -58,6 +68,7 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
 
   @override
   void dispose() {
+    _notesController.removeListener(_syncNotesDraft);
     _notesController.dispose();
     super.dispose();
   }
