@@ -473,7 +473,8 @@ Future<void> showAnsweredQuestionPopup(
   TrackedQuestion question, {
   required bool isHider,
 }) {
-  final costMultiplier = controller.questionCostMultiplierById(question.id);
+  final costMultiplier =
+      controller.effectiveQuestionCostMultiplierById(question.id);
   final costLabel = controller.formatQuestionCost(
     question.type,
     costMultiplier,
@@ -723,7 +724,7 @@ Future<void> showQuestionRandomizedPopup(
   final replacement = alert.replacement;
   final costLabel = controller.formatQuestionCost(
     replacement.type,
-    controller.questionCostMultiplierById(replacement.id),
+    controller.effectiveQuestionCostMultiplierById(replacement.id),
   );
   final waitSecs = replacement.answerWaitRemainingSeconds;
   final mins = (waitSecs ~/ 60).toString().padLeft(2, '0');

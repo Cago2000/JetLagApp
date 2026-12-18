@@ -658,6 +658,38 @@ abstract class _GameControllerBase extends ChangeNotifier {
     return questionCostMultiplierAt(idx);
   }
 
+  bool get isExpertModeEnabled => _activeGame.expertModeEnabled;
+
+  int effectiveBaseDrawCount(QuestionType type) =>
+      _activeGame.effectiveBaseDrawCount(type);
+
+  int effectiveBaseKeepCount(QuestionType type) =>
+      _activeGame.effectiveBaseKeepCount(type);
+
+  /// Total cost multiplier for the existing question at [index], stacking
+  /// repeat asks (`2x`, `3x`, ...) with Expert Mode's 2x negative-answer
+  /// penalty on Radar / Thermometer / Matching once the answer is revealed.
+  int effectiveQuestionCostMultiplierAt(int index) {
+    final questions = _activeGame.questions;
+    if (index < 0 || index >= questions.length) return 1;
+    final repeat = questionCostMultiplierAt(index);
+    final q = questions[index];
+    if (_activeGame.expertModeEnabled &&
+        q.isAnswerRevealed &&
+        q.isExpertNegativeAnswer) {
+      return repeat * 2;
+    }
+    return repeat;
+  }
+
+  /// Total cost multiplier (including Expert Mode negative-answer 2x penalty)
+  /// for an existing question with [questionId].
+  int effectiveQuestionCostMultiplierById(String questionId) {
+    final idx = _activeGame.questions.indexWhere((q) => q.id == questionId);
+    if (idx < 0) return 1;
+    return effectiveQuestionCostMultiplierAt(idx);
+  }
+
   /// 1-based repeat cost multiplier if a new question with [costKey] is asked now.
   int nextQuestionCostMultiplier(String costKey) {
     final existingCount = _activeGame.questions
@@ -668,7 +700,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
 
   String formatQuestionCost(QuestionType type, int multiplier) {
     final m = multiplier < 1 ? 1 : multiplier;
-    final rule = type.cardDrawRuleForMultiplier(m);
+    final rule = _activeGame.effectiveCardDrawRule(type, multiplier: m);
     return m > 1 ? '$rule (${m}x)' : rule;
   }
 

@@ -232,6 +232,10 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
               costMultiplier: widget.controller.nextQuestionCostMultiplier(
                 TrackedQuestion.measuringCostKey(_category),
               ),
+              baseDrawCount: widget.controller
+                  .effectiveBaseDrawCount(QuestionType.measuring),
+              baseKeepCount: widget.controller
+                  .effectiveBaseKeepCount(QuestionType.measuring),
             ),
             const SizedBox(height: 12),
             if (enabledCategories.isNotEmpty)

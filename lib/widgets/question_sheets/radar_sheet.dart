@@ -141,6 +141,10 @@ class _RadarSheetState extends State<_RadarSheet> {
                       ),
                     )
                   : 1,
+              baseDrawCount:
+                  widget.controller.effectiveBaseDrawCount(QuestionType.radar),
+              baseKeepCount:
+                  widget.controller.effectiveBaseKeepCount(QuestionType.radar),
             ),
             const SizedBox(height: 12),
             QuestionPointSelectorRow(

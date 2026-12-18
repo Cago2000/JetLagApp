@@ -216,6 +216,45 @@ enum QuestionType {
   }
 }
 
+/// Custom base Draw/Keep counts configured for a [QuestionType] in Custom games.
+class QuestionCostOverride {
+  const QuestionCostOverride({
+    required this.drawCount,
+    required this.keepCount,
+  });
+
+  final int drawCount;
+  final int keepCount;
+
+  QuestionCostOverride copyWith({int? drawCount, int? keepCount}) =>
+      QuestionCostOverride(
+        drawCount: drawCount ?? this.drawCount,
+        keepCount: keepCount ?? this.keepCount,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'drawCount': drawCount,
+        'keepCount': keepCount,
+      };
+
+  factory QuestionCostOverride.fromJson(Map<String, dynamic> json) {
+    final rawDraw = (json['drawCount'] as num?)?.toInt() ?? 1;
+    final draw = rawDraw.clamp(1, 50);
+    final rawKeep = (json['keepCount'] as num?)?.toInt() ?? 1;
+    final keep = rawKeep.clamp(0, draw);
+    return QuestionCostOverride(drawCount: draw, keepCount: keep);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is QuestionCostOverride &&
+      other.drawCount == drawCount &&
+      other.keepCount == keepCount;
+
+  @override
+  int get hashCode => Object.hash(drawCount, keepCount);
+}
+
 /// Photo question categories from the Jet Lag: Hide + Seek Investigation Book (lifack.ch).
 ///
 /// Small games include 6 core photo prompts (10 min limit). Medium adds 8 zone
@@ -757,6 +796,15 @@ sealed class TrackedQuestion {
 
   bool get isAnswerRevealed =>
       !isWaitingForAnswer && !isVetoed && !isRandomizedReplaced;
+
+  /// Returns `true` when this question is a Radar (Outside), Thermometer
+  /// (Colder), or Matching (No) question whose answer is negative, doubling
+  /// its card draw/keep cost in Expert Mode.
+  bool get isExpertNegativeAnswer =>
+      (type == QuestionType.radar ||
+          type == QuestionType.thermometer ||
+          type == QuestionType.matching) &&
+      !currentOutcome;
 
   bool get canBeVetoedOrRandomized =>
       isWaitingForAnswer &&

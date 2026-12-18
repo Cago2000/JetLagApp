@@ -520,4 +520,191 @@ void main() {
     controller.dispose();
     reloaded.dispose();
   });
+
+  test(
+      'Custom question cost overrides persist, clamp keep <= draw, and stack with Expert Mode negative-answer 2x penalty and repeat 2x',
+      () async {
+    final controller = GameController(locationService: _FakeLocationService());
+    await controller.initialize();
+    await controller.setGameSize(GameSize.custom);
+
+    // Edit Radar & Thermometer base costs in Custom game
+    await controller.setCustomQuestionCost(
+      QuestionType.radar,
+      drawCount: 5,
+      keepCount: 2,
+    );
+    // Reducing drawCount below keepCount clamps keepCount safely
+    await controller.setCustomQuestionCost(
+      QuestionType.thermometer,
+      drawCount: 2,
+      keepCount: 4,
+    );
+    expect(controller.effectiveBaseDrawCount(QuestionType.radar), 5);
+    expect(controller.effectiveBaseKeepCount(QuestionType.radar), 2);
+    expect(controller.effectiveBaseDrawCount(QuestionType.thermometer), 2);
+    expect(controller.effectiveBaseKeepCount(QuestionType.thermometer), 2);
+
+    // Toggle Expert Mode on & verify reload/template persistence
+    await controller.setExpertModeEnabled(true);
+    expect(controller.isExpertModeEnabled, isTrue);
+
+    final reloaded = GameController(locationService: _FakeLocationService());
+    await reloaded.initialize();
+    expect(reloaded.isExpertModeEnabled, isTrue);
+    expect(reloaded.effectiveBaseDrawCount(QuestionType.radar), 5);
+    expect(reloaded.effectiveBaseKeepCount(QuestionType.radar), 2);
+
+    final templateJson =
+        reloaded.exportGameJson(settingsAndStationsOnly: true);
+    final imported = await reloaded.importGamesFromJson(templateJson);
+    expect(imported.isSuccess, isTrue);
+    expect(reloaded.isExpertModeEnabled, isTrue);
+    expect(reloaded.effectiveBaseDrawCount(QuestionType.radar), 5);
+    expect(reloaded.effectiveBaseKeepCount(QuestionType.radar), 2);
+
+    // Resetting Thermometer cost restores default Draw 2, Keep 1
+    await reloaded.resetCustomQuestionCost(QuestionType.thermometer);
+    expect(reloaded.effectiveBaseDrawCount(QuestionType.thermometer), 2);
+    expect(reloaded.effectiveBaseKeepCount(QuestionType.thermometer), 1);
+
+    await reloaded.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+    await reloaded.completeSetup();
+    await reloaded.setRole(PlayerRole.seeker);
+    final futureMs =
+        DateTime.now().add(const Duration(minutes: 5)).millisecondsSinceEpoch;
+
+    // 1) While pending, Radar Miss does not reveal Expert 2x cost early to Seeker
+    await reloaded.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 800,
+      isHit: false,
+      answerAvailableAtEpochMs: futureMs,
+    );
+    expect(reloaded.effectiveQuestionCostMultiplierAt(0), 1);
+    expect(
+      reloaded.formatQuestionCost(
+        QuestionType.radar,
+        reloaded.effectiveQuestionCostMultiplierAt(0),
+      ),
+      'Draw 5, Keep 2',
+    );
+
+    // Once revealed as Outside (negative), cost doubles (2x)
+    await reloaded.revealPendingQuestionAnswersNow();
+    expect(reloaded.effectiveQuestionCostMultiplierAt(0), 2);
+    expect(
+      reloaded.formatQuestionCost(
+        QuestionType.radar,
+        reloaded.effectiveQuestionCostMultiplierAt(0),
+      ),
+      'Draw 10, Keep 4 (2x)',
+    );
+
+    // 2) Repeat ask of same Radar 800m:
+    //    - Positive (Inside) -> repeat 2x only (Draw 10, Keep 4 (2x))
+    reloaded.setDebugDisableQuestionWait(true);
+    await reloaded.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 800,
+      isHit: true,
+    );
+    expect(reloaded.questionCostMultiplierAt(1), 2);
+    expect(reloaded.effectiveQuestionCostMultiplierAt(1), 2);
+    expect(
+      reloaded.formatQuestionCost(
+        QuestionType.radar,
+        reloaded.effectiveQuestionCostMultiplierAt(1),
+      ),
+      'Draw 10, Keep 4 (2x)',
+    );
+
+    //    - 3rd ask (repeat 3x) with Outside (negative) -> 3 * 2 = 6x
+    await reloaded.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 800,
+      isHit: false,
+    );
+    expect(reloaded.questionCostMultiplierAt(2), 3);
+    expect(reloaded.effectiveQuestionCostMultiplierAt(2), 6);
+
+    // Repeat 2x + Negative 2x on fresh costKey (400m Radar) -> 1st Miss (2x), 2nd Miss (4x)
+    await reloaded.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 400,
+      isHit: false,
+    );
+    await reloaded.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 400,
+      isHit: false,
+    );
+    expect(reloaded.effectiveQuestionCostMultiplierAt(3), 2);
+    expect(reloaded.effectiveQuestionCostMultiplierAt(4), 4);
+    expect(
+      reloaded.formatQuestionCost(
+        QuestionType.radar,
+        reloaded.effectiveQuestionCostMultiplierAt(4),
+      ),
+      'Draw 20, Keep 8 (4x)',
+    );
+
+    // 3) Thermometer Colder -> 2x; Hotter -> 1x
+    await reloaded.addThermometerQuestion(
+      start: const GeoPoint(47.3769, 8.5417),
+      end: const GeoPoint(47.3869, 8.5417),
+      isHotter: false,
+      targetDistanceMeters: 800,
+    );
+    expect(reloaded.effectiveQuestionCostMultiplierAt(5), 2);
+    await reloaded.addThermometerQuestion(
+      start: const GeoPoint(47.3769, 8.5417),
+      end: const GeoPoint(47.3869, 8.5417),
+      isHotter: true,
+      targetDistanceMeters: 1600,
+    );
+    expect(reloaded.effectiveQuestionCostMultiplierAt(6), 1);
+
+    // 4) Matching No -> 2x; Yes -> 1x
+    await reloaded.addDistrictMatchingQuestion(
+      seekerPosition: const GeoPoint(47.3769, 8.5417),
+      district: const DistrictBoundary(
+        id: 'd1',
+        name: 'Kreis 1',
+        points: [
+          GeoPoint(47.37, 8.53),
+          GeoPoint(47.38, 8.53),
+          GeoPoint(47.38, 8.55),
+          GeoPoint(47.37, 8.55),
+        ],
+      ),
+      isSame: false,
+    );
+    expect(reloaded.effectiveQuestionCostMultiplierAt(7), 2);
+    await reloaded.addStationNameLengthMatchingQuestion(
+      seekerPosition: const GeoPoint(47.3769, 8.5417),
+      stations: const [
+        TrainStation(
+          id: 's1',
+          name: 'Zurich',
+          location: GeoPoint(47.377, 8.54),
+          source: StationSource.custom,
+        ),
+      ],
+      isSame: true,
+    );
+    expect(reloaded.effectiveQuestionCostMultiplierAt(8), 1);
+
+    // 5) Measuring negative (Further) does NOT double in Expert Mode
+    await reloaded.addMeasuringQuestion(
+      seekerPosition: const GeoPoint(47.3769, 8.5417),
+      landmarks: const [GeoPoint(47.38, 8.55)],
+      category: MeasuringCategory.hospital,
+      isCloser: false,
+    );
+    expect(reloaded.effectiveQuestionCostMultiplierAt(9), 1);
+
+    controller.dispose();
+    reloaded.dispose();
+  });
 }

@@ -487,40 +487,18 @@ void main() {
     expect(controller.activeGame.gameAreaPoints.length, greaterThanOrEqualTo(3));
     expect(find.text('Open Lobby'), findsOneWidget);
 
-    // Scroll to Load Region Data section, switch Station Source to Custom List & import one station
+    // Scroll to Load Region Data section and verify Station Source toggle is removed (always API)
     await tester.scrollUntilVisible(
       find.text('Load Region Data'),
       200,
       scrollable: find.byType(Scrollable).first,
     );
     expect(find.text('Load Region Data'), findsOneWidget);
+    expect(find.text('Station Source'), findsNothing);
+    expect(find.text('Custom List'), findsNothing);
 
-    final customListBtn = find.text('Custom List');
-    await tester.scrollUntilVisible(
-      customListBtn,
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.ensureVisible(customListBtn);
-    await tester.pumpAndSettle();
-    await tester.tap(customListBtn);
-    await tester.pumpAndSettle();
-
-    final importBtn = find.text('Paste / Import GPS List');
-    await tester.scrollUntilVisible(
-      importBtn,
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.ensureVisible(importBtn);
-    await tester.pumpAndSettle();
-    await tester.tap(importBtn);
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byType(TextField).last,
-      'Zurich HB, 47.3779, 8.5402',
-    );
-    await tester.tap(find.text('Import'));
+    await controller.setStationSourceMode(StationSourceMode.custom);
+    await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
     await tester.pumpAndSettle();
 
     expect(controller.activeStations.length, 1);
@@ -990,8 +968,13 @@ void main() {
     await tester.tap(find.text('Host Lobby'));
     await tester.pumpAndSettle();
 
-    // Deselect Districts, Museum and Library so only Hospital is fetched in test
-    for (final label in ['Districts', 'Museum', 'Library']) {
+    // Deselect Train Stations, Districts, Museum and Library so only Hospital is fetched in test
+    for (final label in [
+      'Train Stations',
+      'Districts',
+      'Museum',
+      'Library',
+    ]) {
       final chip = find.widgetWithText(FilterChip, label);
       await tester.scrollUntilVisible(
         chip,
@@ -4894,6 +4877,144 @@ void main() {
     expect(deletedPaths, contains('/rooms/jetlag-hs-podium1.json'));
     expect(controller.phase, GamePhase.setup);
     expect(find.textContaining('Resume:'), findsNothing);
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Custom Game allows editing question costs, toggling Expert Mode, and stacks negative-answer 2x with repeat 2x across sheet and Questions tab',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = GameController(
+      locationService: _FakeLocationService(),
+      transferService: _NoFileScanTransferService(),
+    );
+    await controller.initialize();
+    await controller.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+    await controller.setStationSourceMode(StationSourceMode.custom);
+    await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        startOnMainMenu: false,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) =>
+            Container(key: const Key('mock_osm_map')),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open Setup via Host Lobby
+    await tester.tap(find.text('Host Lobby'));
+    await tester.pumpAndSettle();
+
+    // Switch to Custom Game and toggle Expert Mode ON
+    await tester.tap(find.text('Custom'));
+    await tester.pumpAndSettle();
+
+    final expertSwitch = find.byKey(const Key('expert_mode_switch'));
+    await tester.scrollUntilVisible(
+      expertSwitch,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(expertSwitch);
+    await tester.pumpAndSettle();
+    expect(controller.isExpertModeEnabled, isTrue);
+
+    // Open Configure Questions and increment Radar Draw (2 -> 3) & Keep (1 -> 2)
+    final cfgQuestionsBtn = find.textContaining('Configure Questions');
+    await tester.scrollUntilVisible(
+      cfgQuestionsBtn,
+      -200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(cfgQuestionsBtn);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Draw 2, Keep 1'), findsWidgets);
+
+    await tester.tap(find.byKey(const Key('cost_draw_inc_radar')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('cost_keep_inc_radar')));
+    await tester.pumpAndSettle();
+    expect(controller.effectiveBaseDrawCount(QuestionType.radar), 3);
+    expect(controller.effectiveBaseKeepCount(QuestionType.radar), 2);
+    expect(find.textContaining('Draw 3, Keep 2'), findsOneWidget);
+    // Draw, Keep, and Reset remain aligned on a single horizontal row
+    final drawCenterY =
+        tester.getCenter(find.byKey(const Key('cost_draw_inc_radar'))).dy;
+    final keepCenterY =
+        tester.getCenter(find.byKey(const Key('cost_keep_inc_radar'))).dy;
+    final resetCenterY =
+        tester.getCenter(find.byKey(const Key('cost_reset_radar'))).dy;
+    expect((drawCenterY - keepCenterY).abs(), lessThan(2));
+    expect((drawCenterY - resetCenterY).abs(), lessThan(2));
+
+    // Test Reset button restores Draw 2, Keep 1, then customize again to 3 / 2
+    await tester.tap(find.byKey(const Key('cost_reset_radar')));
+    await tester.pumpAndSettle();
+    expect(controller.effectiveBaseDrawCount(QuestionType.radar), 2);
+    expect(controller.effectiveBaseKeepCount(QuestionType.radar), 1);
+
+    await tester.tap(find.byKey(const Key('cost_draw_inc_radar')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('cost_keep_inc_radar')));
+    await tester.pumpAndSettle();
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    // Complete setup into Lobby -> Start Game as Seeker -> Hiding Zone -> Playing
+    await controller.setRole(PlayerRole.hider);
+    await controller.finishHostSetupAndOpenLobby(
+      roomCode: 'EXPERT',
+      publishSetup: false,
+    );
+    await controller.startGameFromLobby(hidingDurationSecondsOverride: 0);
+    await controller.confirmHidingZoneAndStartPlaying(
+      station: const GeoPoint(47.3779, 8.5402),
+    );
+    await controller.setRole(PlayerRole.seeker, forceDebug: true);
+    controller.setDebugDisableQuestionWait(true);
+    await tester.pumpAndSettle();
+
+    // Open Radar sheet -> shows Custom cost Draw 3, Keep 2
+    await tester.tap(find.text('Radar'));
+    await tester.pumpAndSettle();
+    expect(find.text('Draw 3, Keep 2'), findsOneWidget);
+    Navigator.of(tester.element(find.text('Radar Question'))).pop();
+    await tester.pumpAndSettle();
+
+    // Ask 1st 400m Radar (Miss) & 2nd 400m Radar (Miss)
+    await controller.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 400,
+      isHit: false,
+    );
+    await controller.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 400,
+      isHit: false,
+    );
+    await tester.pumpAndSettle();
+
+    // Questions tab displays Draw 6, Keep 4 (2x) for 1st miss and Draw 12, Keep 8 (4x) for 2nd miss
+    await tester.tap(find.text('Questions'));
+    await tester.pumpAndSettle();
+    expect(find.text('Draw 6, Keep 4 (2x)'), findsOneWidget);
+    expect(find.text('Draw 12, Keep 8 (4x)'), findsOneWidget);
 
     controller.dispose();
   });

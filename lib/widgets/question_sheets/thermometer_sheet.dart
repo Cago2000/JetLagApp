@@ -92,6 +92,10 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
               costMultiplier: widget.controller.nextQuestionCostMultiplier(
                 TrackedQuestion.thermometerCostKey(_targetDistanceMeters),
               ),
+              baseDrawCount: widget.controller
+                  .effectiveBaseDrawCount(QuestionType.thermometer),
+              baseKeepCount: widget.controller
+                  .effectiveBaseKeepCount(QuestionType.thermometer),
             ),
             const SizedBox(height: 12),
             Text(

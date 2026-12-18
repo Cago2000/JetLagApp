@@ -311,7 +311,7 @@ class _CustomQuestionsScreenState extends State<CustomQuestionsScreen> {
                           ),
                         ),
                         Text(
-                          '$enabledInType / ${items.length} enabled • ${type.cardDrawRule}',
+                          '$enabledInType / ${items.length} enabled • ${game.effectiveCardDrawRule(type)}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodySmall?.copyWith(
@@ -335,10 +335,193 @@ class _CustomQuestionsScreenState extends State<CustomQuestionsScreen> {
               ),
             ),
             const Divider(height: 8),
+            _buildCostEditorRow(context, type, game),
+            const Divider(height: 8),
             ...itemWidgets,
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildCostEditorRow(
+    BuildContext context,
+    QuestionType type,
+    JetLagGame game,
+  ) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final cs = theme.colorScheme;
+    final draw = game.effectiveBaseDrawCount(type);
+    final keep = game.effectiveBaseKeepCount(type);
+    final isModified = game.customQuestionCosts.containsKey(type.name);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _CostStepper(
+                    label: 'Draw',
+                    value: draw,
+                    isDark: isDark,
+                    accent: isModified ? const Color(0xFFF57A3C) : cs.primary,
+                    decKey: Key('cost_draw_dec_${type.name}'),
+                    incKey: Key('cost_draw_inc_${type.name}'),
+                    onDecrement: draw > 1
+                        ? () => widget.controller.setCustomQuestionCost(
+                              type,
+                              drawCount: draw - 1,
+                            )
+                        : null,
+                    onIncrement: draw < 50
+                        ? () => widget.controller.setCustomQuestionCost(
+                              type,
+                              drawCount: draw + 1,
+                            )
+                        : null,
+                  ),
+                  const SizedBox(width: 12),
+                  _CostStepper(
+                    label: 'Keep',
+                    value: keep,
+                    isDark: isDark,
+                    accent: isModified ? const Color(0xFFF57A3C) : cs.primary,
+                    decKey: Key('cost_keep_dec_${type.name}'),
+                    incKey: Key('cost_keep_inc_${type.name}'),
+                    onDecrement: keep > 0
+                        ? () => widget.controller.setCustomQuestionCost(
+                              type,
+                              keepCount: keep - 1,
+                            )
+                        : null,
+                    onIncrement: keep < draw
+                        ? () => widget.controller.setCustomQuestionCost(
+                              type,
+                              keepCount: keep + 1,
+                            )
+                        : null,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (isModified)
+            IconButton(
+              key: Key('cost_reset_${type.name}'),
+              tooltip: 'Reset ${type.label} cost',
+              style: IconButton.styleFrom(
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+              padding: EdgeInsets.zero,
+              onPressed: () =>
+                  widget.controller.resetCustomQuestionCost(type),
+              icon: Icon(
+                Icons.restart_alt,
+                size: 18,
+                color: isDark ? Colors.white70 : cs.onSurfaceVariant,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CostStepper extends StatelessWidget {
+  const _CostStepper({
+    required this.label,
+    required this.value,
+    required this.isDark,
+    required this.accent,
+    required this.decKey,
+    required this.incKey,
+    required this.onDecrement,
+    required this.onIncrement,
+  });
+
+  final String label;
+  final int value;
+  final bool isDark;
+  final Color accent;
+  final Key decKey;
+  final Key incKey;
+  final VoidCallback? onDecrement;
+  final VoidCallback? onIncrement;
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = isDark ? Colors.white : Theme.of(context).colorScheme.onSurface;
+    final boxBg = isDark
+        ? jetLagLightBlueTagColor.withValues(alpha: 0.55)
+        : Theme.of(context).colorScheme.surfaceContainerHighest;
+    final borderCol = isDark
+        ? const Color(0xFF4E6D92)
+        : Theme.of(context).colorScheme.outlineVariant;
+
+    Widget stepBtn(Key key, IconData icon, VoidCallback? onPressed) {
+      return IconButton(
+        key: key,
+        style: IconButton.styleFrom(
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        visualDensity: VisualDensity.compact,
+        constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+        padding: EdgeInsets.zero,
+        onPressed: onPressed,
+        icon: Icon(icon, size: 16),
+      );
+    }
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: isDark ? const Color(0xFFD1D5DB) : fg,
+          ),
+        ),
+        const SizedBox(width: 6),
+        Container(
+          decoration: BoxDecoration(
+            color: boxBg,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: borderCol),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              stepBtn(decKey, Icons.remove, onDecrement),
+              SizedBox(
+                width: 24,
+                child: Text(
+                  '$value',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: accent,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+              stepBtn(incKey, Icons.add, onIncrement),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

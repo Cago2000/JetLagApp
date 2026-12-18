@@ -221,6 +221,8 @@ class JetLagGame {
     this.customHidingPeriodMinutes = 60,
     this.customHidingZoneRadiusMeters = 500,
     this.disabledQuestionKeys = const {},
+    this.customQuestionCosts = const {},
+    this.expertModeEnabled = false,
     this.undoQuestionHistory = const [],
     this.redoQuestionHistory = const [],
     this.roundHistory = const [],
@@ -235,6 +237,8 @@ class JetLagGame {
   final int customHidingPeriodMinutes;
   final double customHidingZoneRadiusMeters;
   final Set<String> disabledQuestionKeys;
+  final Map<String, QuestionCostOverride> customQuestionCosts;
+  final bool expertModeEnabled;
   final PlayerRole role;
   final List<GeoPoint> gameAreaPoints;
   final List<TrackedQuestion> questions;
@@ -273,6 +277,26 @@ class JetLagGame {
   double get effectiveHidingZoneRadiusMeters => size == GameSize.custom
       ? (customHidingZoneRadiusMeters < 50 ? 50 : customHidingZoneRadiusMeters)
       : size.hidingZoneRadiusMeters;
+
+  int effectiveBaseDrawCount(QuestionType type) {
+    if (size != GameSize.custom) return type.baseDrawCount;
+    final custom = customQuestionCosts[type.name];
+    if (custom == null) return type.baseDrawCount;
+    return custom.drawCount.clamp(1, 50);
+  }
+
+  int effectiveBaseKeepCount(QuestionType type) {
+    final draw = effectiveBaseDrawCount(type);
+    if (size != GameSize.custom) return type.baseKeepCount;
+    final custom = customQuestionCosts[type.name];
+    if (custom == null) return type.baseKeepCount;
+    return custom.keepCount.clamp(0, draw);
+  }
+
+  String effectiveCardDrawRule(QuestionType type, {int multiplier = 1}) {
+    final m = multiplier < 1 ? 1 : multiplier;
+    return 'Draw ${effectiveBaseDrawCount(type) * m}, Keep ${effectiveBaseKeepCount(type) * m}';
+  }
 
   bool isQuestionKeyEnabled(String key) => QuestionCatalog.isKeyEnabledForSize(
         key,
@@ -511,6 +535,8 @@ class JetLagGame {
     int? customHidingPeriodMinutes,
     double? customHidingZoneRadiusMeters,
     Set<String>? disabledQuestionKeys,
+    Map<String, QuestionCostOverride>? customQuestionCosts,
+    bool? expertModeEnabled,
     PlayerRole? role,
     List<GeoPoint>? gameAreaPoints,
     List<TrackedQuestion>? questions,
@@ -556,6 +582,8 @@ class JetLagGame {
         customHidingZoneRadiusMeters:
             customHidingZoneRadiusMeters ?? this.customHidingZoneRadiusMeters,
         disabledQuestionKeys: disabledQuestionKeys ?? this.disabledQuestionKeys,
+        customQuestionCosts: customQuestionCosts ?? this.customQuestionCosts,
+        expertModeEnabled: expertModeEnabled ?? this.expertModeEnabled,
         role: role ?? this.role,
         gameAreaPoints: gameAreaPoints ?? this.gameAreaPoints,
         questions: questions ?? this.questions,
@@ -606,6 +634,11 @@ class JetLagGame {
         'customHidingZoneRadiusMeters': customHidingZoneRadiusMeters,
         if (disabledQuestionKeys.isNotEmpty)
           'disabledQuestionKeys': disabledQuestionKeys.toList(),
+        if (customQuestionCosts.isNotEmpty)
+          'customQuestionCosts': customQuestionCosts.map(
+            (k, v) => MapEntry(k, v.toJson()),
+          ),
+        if (expertModeEnabled) 'expertModeEnabled': true,
         'role': role.name,
         'gameAreaPoints': gameAreaPoints.map((p) => p.toJson()).toList(),
         'questions': questions.map((q) => q.toJson()).toList(),
@@ -693,6 +726,10 @@ class JetLagGame {
           (json['disabledQuestionKeys'] as List<dynamic>? ?? const [])
               .map((e) => e.toString())
               .toSet(),
+      customQuestionCosts: _parseCustomQuestionCosts(
+        json['customQuestionCosts'],
+      ),
+      expertModeEnabled: json['expertModeEnabled'] as bool? ?? false,
       role: PlayerRole.values.firstWhere(
         (r) => r.name == json['role'],
         orElse: () => PlayerRole.seeker,
@@ -783,6 +820,19 @@ class JetLagGame {
               if (item is Map<String, dynamic>) TrackedQuestion.fromJson(item),
           ],
     ];
+  }
+
+  static Map<String, QuestionCostOverride> _parseCustomQuestionCosts(
+    dynamic raw,
+  ) {
+    if (raw is! Map<String, dynamic>) return const {};
+    return {
+      for (final entry in raw.entries)
+        if (entry.value is Map<String, dynamic>)
+          entry.key: QuestionCostOverride.fromJson(
+            entry.value as Map<String, dynamic>,
+          ),
+    };
   }
 }
 
