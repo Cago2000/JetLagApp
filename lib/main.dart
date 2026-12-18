@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'models/game_models.dart';
 import 'models/lobby_invite.dart';
+import 'services/background_lobby_service.dart';
 import 'services/lobby_sync_service.dart';
 import 'services/local_notification_service.dart';
 import 'services/notification_action_bridge.dart';
@@ -67,10 +68,55 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
 
   late final GameController _controller;
   late final bool _ownsController;
-  int _tabIndex = 0;
+  final ValueNotifier<int> _tabIndexNotifier = ValueNotifier<int>(0);
+  final List<int> _tabHistory = <int>[];
+  late List<Widget> _tabChildren;
+
+  void _selectTab(int idx, {bool recordHistory = true}) {
+    final prev = _tabIndexNotifier.value;
+    if (prev == idx) return;
+    if (recordHistory) {
+      _tabHistory.add(prev);
+      if (_tabHistory.length > 20) {
+        _tabHistory.removeAt(0);
+      }
+    }
+    _tabIndexNotifier.value = idx;
+  }
+
+  void _resetTabsToMap() {
+    _tabHistory.clear();
+    if (_tabIndexNotifier.value != 0) {
+      _tabIndexNotifier.value = 0;
+    }
+  }
+  final Map<AppThemeMode, ThemeData> _cachedThemes = {};
+  AppThemeMode? _lastOverlayMode;
   late bool _showingHome;
   int _lastRoundNumber = 1;
   GamePhase? _lastPhase;
+
+  List<Widget> _buildTabChildren() => [
+        RepaintBoundary(
+          child: MapTrackerTab(
+            controller: _controller,
+            mapBuilder: widget.mapBuilder,
+          ),
+        ),
+        RepaintBoundary(child: QuestionHistoryTab(controller: _controller)),
+        RepaintBoundary(child: TimersAndCardsTab(controller: _controller)),
+        RepaintBoundary(
+          child: SettingsTab(
+            controller: _controller,
+            onReturnToHome: () {
+              _resetTabsToMap();
+              setState(() {
+                _showingHome = true;
+              });
+            },
+          ),
+        ),
+      ];
 
   @override
   void initState() {
@@ -79,6 +125,7 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
     _ownsController = widget.controller == null;
     _showingHome = widget.startOnMainMenu ?? (widget.controller == null);
     _controller = widget.controller ?? GameController();
+    _tabChildren = _buildTabChildren();
     _controller.addListener(_maybeShowAlertPopup);
     _controller.setOnNotificationResponse(_handleNotificationResponse);
     registerMainNotificationActionHandler(
@@ -87,8 +134,27 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
         actionId: actionId,
       ),
     );
-    _controller.initialize().then((_) {
-      if (mounted) _flushPendingInvite();
+    _controller.initialize().then((_) async {
+      if (!mounted) return;
+      _flushPendingInvite();
+      final fromLobbyNotif =
+          await BackgroundLobbyService.consumeLaunchedFromLobbyNotification();
+      if (!mounted) return;
+      if (fromLobbyNotif &&
+          _controller.activeGame.phase != GamePhase.setup &&
+          _showingHome) {
+        setState(() => _showingHome = false);
+      }
+      final launch =
+          await _controller.notificationService.getLaunchNotificationResponse();
+      if (!mounted || launch == null) return;
+      if (_controller.activeGame.phase != GamePhase.setup && _showingHome) {
+        setState(() => _showingHome = false);
+      }
+      final payload = launch.payload;
+      if (payload != null && payload.isNotEmpty) {
+        await _handleNotificationResponse(payload, launch.actionId);
+      }
     });
     _initDeepLinks();
   }
@@ -241,6 +307,22 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _controller.onAppResumed();
+      unawaited(() async {
+        final fromLobbyNotif =
+            await BackgroundLobbyService.consumeLaunchedFromLobbyNotification();
+        if (!mounted || !fromLobbyNotif) return;
+        if (_controller.activeGame.phase != GamePhase.setup && _showingHome) {
+          setState(() => _showingHome = false);
+        }
+      }());
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant JetLagApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.mapBuilder != oldWidget.mapBuilder) {
+      _tabChildren = _buildTabChildren();
     }
   }
 
@@ -251,6 +333,7 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
     _controller.removeListener(_maybeShowAlertPopup);
     _controller.setOnNotificationResponse(null);
     unregisterMainNotificationActionHandler();
+    _tabIndexNotifier.dispose();
     if (_ownsController) {
       _controller.dispose();
     }
@@ -261,11 +344,23 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
     String? payload,
     String? actionId,
   ) async {
-    if (!mounted ||
-        !_controller.isInitialized ||
-        _controller.activeGame.phase != GamePhase.playing ||
-        payload == null ||
-        payload.isEmpty) {
+    if (!mounted || !_controller.isInitialized) return;
+    if (payload == null || payload.isEmpty) {
+      if (_controller.activeGame.phase != GamePhase.setup && _showingHome) {
+        setState(() => _showingHome = false);
+      }
+      return;
+    }
+    if (payload.startsWith('phase:')) {
+      if (_controller.activeGame.phase != GamePhase.setup && _showingHome) {
+        setState(() => _showingHome = false);
+      }
+      return;
+    }
+    if (_controller.activeGame.phase != GamePhase.playing) {
+      if (_controller.activeGame.phase != GamePhase.setup && _showingHome) {
+        setState(() => _showingHome = false);
+      }
       return;
     }
     if (actionId == LocalNotificationService.waitQuestionActionId &&
@@ -380,10 +475,10 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
         });
         return;
       }
-      setState(() {
-        _showingHome = false;
-        _tabIndex = 1;
-      });
+      _selectTab(1);
+      if (_showingHome) {
+        setState(() => _showingHome = false);
+      }
       return;
     }
     if (payload.startsWith('answered:')) {
@@ -420,18 +515,50 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
         });
         return;
       }
-      setState(() {
-        _showingHome = false;
-        _tabIndex = 1;
-      });
+      _selectTab(1);
+      if (_showingHome) {
+        setState(() => _showingHome = false);
+      }
       return;
     }
     if (actionId == LocalNotificationService.dismissVetoActionId &&
-        payload.startsWith('vetoed:')) {
+        (payload.startsWith('vetoed:') || payload.startsWith('cleared:'))) {
       await _controller.handleNotificationAction(
         payload: payload,
         actionId: actionId,
       );
+      return;
+    }
+    if (payload.startsWith('cleared:')) {
+      final curseId = payload.substring('cleared:'.length);
+      final curse = _controller.activeGame.cards
+          .where((c) => c.id == curseId && c.type == DeckCardType.curse)
+          .firstOrNull;
+      if (curse != null && !_showingAlertPopup) {
+        if (_showingHome) {
+          setState(() => _showingHome = false);
+        }
+        _controller.dismissClearedCurseAlert(curse.id);
+        _showingAlertPopup = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          final navCtx = _navigatorKey.currentContext;
+          if (navCtx == null || !mounted) {
+            _showingAlertPopup = false;
+            return;
+          }
+          try {
+            await showCurseClearedPopup(navCtx, curse);
+          } finally {
+            _showingAlertPopup = false;
+            _maybeShowAlertPopup();
+          }
+        });
+        return;
+      }
+      _selectTab(2);
+      if (_showingHome) {
+        setState(() => _showingHome = false);
+      }
       return;
     }
     if (payload.startsWith('vetoed:')) {
@@ -460,10 +587,10 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
         });
         return;
       }
-      setState(() {
-        _showingHome = false;
-        _tabIndex = 1;
-      });
+      _selectTab(1);
+      if (_showingHome) {
+        setState(() => _showingHome = false);
+      }
       return;
     }
     if (payload.startsWith('curse:')) {
@@ -475,7 +602,13 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
         if (_showingHome) {
           setState(() => _showingHome = false);
         }
-        _controller.dismissSeekerCurseAlert(curse.id);
+        final isClearedCurse =
+            curse.isPlayed && _controller.activeGame.role == PlayerRole.hider;
+        if (isClearedCurse) {
+          _controller.dismissClearedCurseAlert(curse.id);
+        } else {
+          _controller.dismissSeekerCurseAlert(curse.id);
+        }
         _showingAlertPopup = true;
         WidgetsBinding.instance.addPostFrameCallback((_) async {
           final navCtx = _navigatorKey.currentContext;
@@ -484,7 +617,11 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
             return;
           }
           try {
-            await showCurseReceivedPopup(navCtx, curse);
+            if (isClearedCurse) {
+              await showCurseClearedPopup(navCtx, curse);
+            } else {
+              await showCurseReceivedPopup(navCtx, curse);
+            }
           } finally {
             _showingAlertPopup = false;
             _maybeShowAlertPopup();
@@ -492,10 +629,10 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
         });
         return;
       }
-      setState(() {
-        _showingHome = false;
-        _tabIndex = 2;
-      });
+      _selectTab(2);
+      if (_showingHome) {
+        setState(() => _showingHome = false);
+      }
     }
   }
 
@@ -606,13 +743,13 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
     if (pending != null) {
       _promptedPendingQuestionIds.add(pending.id);
       // Already viewing the Questions tab where the pending question is shown inline.
-      if (_tabIndex == 1) {
+      if (_tabIndexNotifier.value == 1) {
         return;
       }
       _showingAlertPopup = true;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         final navCtx = _navigatorKey.currentContext;
-        if (navCtx == null || !mounted || _tabIndex == 1) {
+        if (navCtx == null || !mounted || _tabIndexNotifier.value == 1) {
           _showingAlertPopup = false;
           return;
         }
@@ -653,6 +790,7 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
 
     final clearedCurse = _controller.pendingClearedCurseAlerts.firstOrNull;
     if (clearedCurse != null) {
+      _controller.dismissClearedCurseAlert(clearedCurse.id);
       _showingAlertPopup = true;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         final navCtx = _navigatorKey.currentContext;
@@ -661,29 +799,7 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
           return;
         }
         try {
-          await showAppDialog<void>(
-            context: navCtx,
-            builder: (ctx) => AlertDialog(
-              icon: Icon(
-                Icons.check_circle,
-                color: Theme.of(ctx).brightness == Brightness.dark
-                    ? Colors.deepPurple.shade200
-                    : Colors.deepPurple,
-              ),
-              title: const Text('Curse Cleared'),
-              content: Text('Seekers cleared "${clearedCurse.name}".'),
-              actions: [
-                FilledButton(
-                  onPressed: () {
-                    _controller.dismissClearedCurseAlert(clearedCurse.id);
-                    Navigator.of(ctx).pop();
-                  },
-                  child: const Text('OK'),
-                ),
-              ],
-            ),
-          );
-          _controller.dismissClearedCurseAlert(clearedCurse.id);
+          await showCurseClearedPopup(navCtx, clearedCurse);
         } finally {
           _showingAlertPopup = false;
           _maybeShowAlertPopup();
@@ -713,9 +829,9 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
       ),
     );
     if (confirmed == true && mounted) {
+      _resetTabsToMap();
       setState(() {
         _showingHome = true;
-        _tabIndex = 0;
       });
     }
   }
@@ -731,6 +847,7 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
       NavigationBarThemeData(
         backgroundColor: backgroundColor,
         indicatorColor: indicatorColor,
+        overlayColor: const WidgetStatePropertyAll(Colors.transparent),
         iconTheme: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
           return IconThemeData(
@@ -918,19 +1035,26 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
     }
   }
 
+  ThemeData _cachedThemeForMode(AppThemeMode mode) =>
+      _cachedThemes.putIfAbsent(mode, () => _buildThemeForMode(mode));
+
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<AppThemeMode>(
       valueListenable: _controller.themeModeListenable,
       builder: (context, themeMode, _) {
         final overlayStyle = _systemOverlayStyleForMode(themeMode);
-        SystemChrome.setSystemUIOverlayStyle(overlayStyle);
+        if (_lastOverlayMode != themeMode) {
+          _lastOverlayMode = themeMode;
+          SystemChrome.setSystemUIOverlayStyle(overlayStyle);
+        }
         return MaterialApp(
         navigatorKey: _navigatorKey,
         scaffoldMessengerKey: _scaffoldMessengerKey,
         title: 'Jet Lag: Hide & Seek',
         debugShowCheckedModeBanner: false,
-        theme: _buildThemeForMode(themeMode),
+        theme: _cachedThemeForMode(themeMode),
+        themeAnimationDuration: Duration.zero,
         builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
           value: overlayStyle,
           child: child ?? const SizedBox.shrink(),
@@ -945,7 +1069,7 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
           final game = _controller.activeGame;
           if (game.roundNumber != _lastRoundNumber) {
             _lastRoundNumber = game.roundNumber;
-            _tabIndex = 0;
+            _resetTabsToMap();
           }
           if (game.phase == GamePhase.gameOver &&
               _lastPhase != GamePhase.gameOver) {
@@ -1042,7 +1166,7 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
               game.questions.where((q) => q.isActive).length;
           final activeCurses = game.activeCurses.length;
 
-          return Scaffold(
+          final playingScaffold = Scaffold(
             appBar: AppBar(
               leading: IconButton(
                 tooltip: 'Main Menu',
@@ -1107,67 +1231,74 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
                 ),
               ],
             ),
-            body: IndexedStack(
-              index: _tabIndex,
-              children: [
-                MapTrackerTab(
-                  controller: _controller,
-                  mapBuilder: widget.mapBuilder,
-                ),
-                QuestionHistoryTab(controller: _controller),
-                TimersAndCardsTab(controller: _controller),
-                SettingsTab(
-                  controller: _controller,
-                  onReturnToHome: () {
-                    setState(() {
-                      _showingHome = true;
-                      _tabIndex = 0;
-                    });
-                  },
-                ),
-              ],
+            body: ValueListenableBuilder<int>(
+              valueListenable: _tabIndexNotifier,
+              builder: (context, tabIndex, _) => IndexedStack(
+                index: tabIndex,
+                children: _tabChildren,
+              ),
             ),
-            bottomNavigationBar: NavigationBar(
-              selectedIndex: _tabIndex,
-              onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
-              destinations: [
-                const NavigationDestination(
-                  icon: Icon(Icons.map_outlined),
-                  selectedIcon: Icon(Icons.map),
-                  label: 'Map',
-                ),
-                NavigationDestination(
-                  icon: Badge(
-                    isLabelVisible: activeQuestions > 0,
-                    label: Text('$activeQuestions'),
-                    child: const Icon(Icons.quiz_outlined),
+            bottomNavigationBar: ValueListenableBuilder<int>(
+              valueListenable: _tabIndexNotifier,
+              builder: (context, tabIndex, _) => NavigationBar(
+                selectedIndex: tabIndex,
+                animationDuration: Duration.zero,
+                onDestinationSelected: (idx) => _selectTab(idx),
+                destinations: [
+                  const NavigationDestination(
+                    icon: Icon(Icons.map_outlined),
+                    selectedIcon: Icon(Icons.map),
+                    label: 'Map',
                   ),
-                  selectedIcon: Badge(
-                    isLabelVisible: activeQuestions > 0,
-                    label: Text('$activeQuestions'),
-                    child: const Icon(Icons.quiz),
+                  NavigationDestination(
+                    icon: Badge(
+                      isLabelVisible: activeQuestions > 0,
+                      label: Text('$activeQuestions'),
+                      child: const Icon(Icons.quiz_outlined),
+                    ),
+                    selectedIcon: Badge(
+                      isLabelVisible: activeQuestions > 0,
+                      label: Text('$activeQuestions'),
+                      child: const Icon(Icons.quiz),
+                    ),
+                    label: 'Questions',
                   ),
-                  label: 'Questions',
-                ),
-                NavigationDestination(
-                  icon: Badge(
-                    isLabelVisible: activeCurses > 0,
-                    label: Text('$activeCurses'),
-                    child: const Icon(Icons.auto_fix_high_outlined),
+                  NavigationDestination(
+                    icon: Badge(
+                      isLabelVisible: activeCurses > 0,
+                      label: Text('$activeCurses'),
+                      child: const Icon(Icons.auto_fix_high_outlined),
+                    ),
+                    selectedIcon: Badge(
+                      isLabelVisible: activeCurses > 0,
+                      label: Text('$activeCurses'),
+                      child: const Icon(Icons.auto_fix_high),
+                    ),
+                    label: 'Curses',
                   ),
-                  selectedIcon: Badge(
-                    isLabelVisible: activeCurses > 0,
-                    label: Text('$activeCurses'),
-                    child: const Icon(Icons.auto_fix_high),
+                  const NavigationDestination(
+                    icon: Icon(Icons.settings_outlined),
+                    selectedIcon: Icon(Icons.settings),
+                    label: 'Settings',
                   ),
-                  label: 'Curses',
-                ),
-                const NavigationDestination(
-                  icon: Icon(Icons.settings_outlined),
-                  selectedIcon: Icon(Icons.settings),
-                  label: 'Settings',
-                ),
-              ],
+                ],
+              ),
+            ),
+          );
+          return ValueListenableBuilder<int>(
+            valueListenable: _tabIndexNotifier,
+            child: playingScaffold,
+            builder: (context, tabIndex, child) => PopScope(
+              canPop: _tabHistory.isEmpty && tabIndex == 0,
+              onPopInvokedWithResult: (didPop, _) {
+                if (didPop) return;
+                if (_tabHistory.isNotEmpty) {
+                  _tabIndexNotifier.value = _tabHistory.removeLast();
+                } else if (_tabIndexNotifier.value != 0) {
+                  _tabIndexNotifier.value = 0;
+                }
+              },
+              child: child!,
             ),
           );
         },

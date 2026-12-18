@@ -171,8 +171,7 @@ mixin _GameControllerLobby on _GameControllerBase {
       return const LobbyPublishResult.success();
     }
 
-    final sig =
-        '${syncedLobby.roomCode}|${self.id}|${self.name}|${self.role.name}|${self.isHost}|${self.hasGps}';
+    final sig = _presenceSignature(syncedLobby, self);
     // Avoid redundant periodic presence POSTs when nothing has changed.
     if (!force &&
         !_hasPendingPresencePublish &&
@@ -318,7 +317,11 @@ mixin _GameControllerLobby on _GameControllerBase {
     return res;
   }
 
-  Future<GameImportResult> joinLobbyAndPullSetup(String roomCode) async {
+  Future<GameImportResult> joinLobbyAndPullSetup(
+    String roomCode, {
+    String? playerName,
+    PlayerRole? role,
+  }) async {
     final clean = LobbySyncService.normalizeRoomCode(roomCode);
     if (clean.isEmpty) {
       return const GameImportResult.failure('Enter the host room code first.');
@@ -328,10 +331,14 @@ mixin _GameControllerLobby on _GameControllerBase {
                 _defaultRelayBaseUrl != GameLobbyState.defaultRelayBaseUrl
             ? _defaultRelayBaseUrl
             : null;
+    if (role != null && role != _activeGame.role) {
+      await _updateActiveGame(_activeGame.copyWith(role: role));
+    }
     await updateLobbyConfig(
       enabled: true,
       isHost: false,
       roomCode: clean,
+      playerName: playerName,
       relayBaseUrl: effectiveRelay,
       liveSyncEnabled: true,
     );
@@ -366,6 +373,8 @@ mixin _GameControllerLobby on _GameControllerBase {
   Future<GameImportResult> joinLobbyFromCode(
     String rawInput, {
     String? relayBaseUrl,
+    String? playerName,
+    PlayerRole? role,
   }) async {
     final parsed = LobbyInvite.tryParseString(rawInput);
     final cleanCode =
@@ -375,7 +384,11 @@ mixin _GameControllerLobby on _GameControllerBase {
       if (effectiveRelay != null && effectiveRelay.trim().isNotEmpty) {
         await updateLobbyConfig(relayBaseUrl: effectiveRelay);
       }
-      return joinLobbyAndPullSetup(cleanCode);
+      return joinLobbyAndPullSetup(
+        cleanCode,
+        playerName: playerName,
+        role: role,
+      );
     }
 
     final hadRunningGame = isSetupLocked || phase != GamePhase.setup;
@@ -383,15 +396,19 @@ mixin _GameControllerLobby on _GameControllerBase {
     String? tempGameId;
     if (hadRunningGame && cleanCode.isNotEmpty) {
       _stashedRunningGameId = previousGameId;
+      final cleanName = playerName?.trim();
       final temp = JetLagGame.createDefault(
         id: _uuid.v4(),
         name: 'Joined Hide & Seek Game',
         size: _activeGame.size,
       ).copyWith(
+        role: role ?? _activeGame.role,
         lobby: GameLobbyState(
           enabled: true,
           isHost: false,
-          playerName: _activeGame.lobby.playerName,
+          playerName: (cleanName != null && cleanName.isNotEmpty)
+              ? cleanName
+              : _activeGame.lobby.playerName,
           relayBaseUrl: effectiveRelay?.trim().isNotEmpty == true
               ? effectiveRelay!.trim().replaceAll(RegExp(r'/+$'), '')
               : _activeGame.lobby.relayBaseUrl,
@@ -410,11 +427,16 @@ mixin _GameControllerLobby on _GameControllerBase {
       await updateLobbyConfig(
         enabled: true,
         isHost: false,
+        playerName: playerName,
         relayBaseUrl: relayBaseUrl,
       );
     }
 
-    final res = await joinLobbyAndPullSetup(cleanCode);
+    final res = await joinLobbyAndPullSetup(
+      cleanCode,
+      playerName: playerName,
+      role: role,
+    );
     if (_isDisposed) return res;
     if (res.isSuccess) {
       if (tempGameId != null) {
@@ -457,6 +479,23 @@ mixin _GameControllerLobby on _GameControllerBase {
   bool get wouldAbortGameOnJoin =>
       (isSetupLocked || phase != GamePhase.setup) && phase != GamePhase.gameOver;
 
+  String _presenceSignature(GameLobbyState lobby, LobbyPlayer self) =>
+      '${lobby.roomCode}|${self.id}|${self.name}|${self.role.name}|${self.isHost}|${self.hasGps}';
+
+  void _markPresencePendingIfChanged(GameLobbyState nextLobby) {
+    final self = nextLobby.players
+        .where((p) => p.id == nextLobby.localPlayerId)
+        .firstOrNull;
+    if (self == null) return;
+    if (nextLobby.enabled &&
+        nextLobby.liveSyncEnabled &&
+        nextLobby.roomCode.trim().isNotEmpty &&
+        _presenceSignature(nextLobby, self) !=
+            _lastPublishedPresenceSignature) {
+      _hasPendingPresencePublish = true;
+    }
+  }
+
   @override
   Future<void> updateLobbyConfig({
     bool? enabled,
@@ -486,6 +525,7 @@ mixin _GameControllerLobby on _GameControllerBase {
       _clearLocalDebugOverrides();
     }
     final nextLobby = _withLocalPlayerUpserted(rawNext);
+    _markPresencePendingIfChanged(nextLobby);
     if (relayBaseUrl != null && relayBaseUrl.trim().isNotEmpty) {
       final cleanRelay = relayBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
       if (cleanRelay != _defaultRelayBaseUrl) {
@@ -590,6 +630,7 @@ mixin _GameControllerLobby on _GameControllerBase {
         ? _activeGame.lobby.copyWith(seekerGroupGps: reading)
         : _activeGame.lobby.copyWith(hiderGroupGps: reading);
     final nextLobby = _withLocalPlayerUpserted(rawNext);
+    _markPresencePendingIfChanged(nextLobby);
     final shouldRecomputePreview = team == PlayerRole.hider &&
         _activeGame.role == PlayerRole.hider &&
         _hiderPreviewPendingQuestionIds.isNotEmpty;
@@ -758,6 +799,13 @@ mixin _GameControllerLobby on _GameControllerBase {
     }
 
     notifyListeners();
+    if (_firebaseResyncPending &&
+        !_isDisposed &&
+        !_isSyncingLobby &&
+        !_isLobbyBackedOff) {
+      _firebaseResyncPending = false;
+      unawaited(syncLobbyNow(fetchLocationFirst: false));
+    }
     return poll;
   }
 
@@ -799,6 +847,18 @@ mixin _GameControllerLobby on _GameControllerBase {
 
     if (_hasPendingQuestionsPublish) {
       await _publishQuestionsToLobby();
+      if (_isDisposed) return const LobbyPollResult.failure('Disposed');
+      if (_isLobbyBackedOff) {
+        return _abortSyncRateLimited(
+          'Lobby rate-limited (HTTP 429).',
+          retryAfterSeconds:
+              _lobbyBackoffUntil!.difference(DateTime.now()).inSeconds + 1,
+        );
+      }
+    }
+
+    if (_hasPendingCardsPublish) {
+      await _publishCardsToLobby();
       if (_isDisposed) return const LobbyPollResult.failure('Disposed');
       if (_isLobbyBackedOff) {
         return _abortSyncRateLimited(
@@ -878,6 +938,7 @@ mixin _GameControllerLobby on _GameControllerBase {
   Future<void> _applySuccessfulLobbyPoll(
     LobbyPollResult poll, {
     bool forceRecompute = false,
+    bool suppressHistoricalResolvedNotifications = false,
   }) async {
     _consecutiveLobby429s = 0;
     _lobbyBackoffUntil = null;
@@ -982,7 +1043,8 @@ mixin _GameControllerLobby on _GameControllerBase {
         if (control.phase != GamePhase.setup) {
           nextSetupComplete = true;
         }
-        // Round-over is the ONLY event that authoritatively rotates teams.
+        // Round-over is the ONLY event that authoritatively rotates teams;
+        // preserve any newer players who joined in the next round.
         if (control.players != null && control.players!.isNotEmpty) {
           final selfEntry = control.players!
               .where((p) => p.id == localPlayerId)
@@ -990,8 +1052,21 @@ mixin _GameControllerLobby on _GameControllerBase {
           if (selfEntry != null) {
             nextRole = selfEntry.role;
           }
+          final newerJoiners = [
+            for (final p in nextLobby.players)
+              if (p.id.isNotEmpty &&
+                  p.id != localPlayerId &&
+                  p.updatedAtEpochMs > control.ts)
+                p,
+          ];
           nextLobby = _withLocalPlayerUpserted(
-            nextLobby.copyWith(players: control.players),
+            nextLobby.copyWith(
+              players: _mergePlayerUpdates(
+                control.players!,
+                newerJoiners,
+                sortDeterministically: false,
+              ),
+            ),
             roleOverride: nextRole,
           );
         }
@@ -1155,6 +1230,8 @@ mixin _GameControllerLobby on _GameControllerBase {
         _hasPendingSetupPublish = false;
         _hasPendingPresencePublish = false;
         _hasPendingQuestionsPublish = false;
+        _hasPendingCardsPublish = false;
+        _cardsRetryTimer?.cancel();
         _pendingControlEvent = null;
         _resetLocalRoundStateForSync(control.ts);
       } else {
@@ -1168,7 +1245,6 @@ mixin _GameControllerLobby on _GameControllerBase {
     nextLobby = _withLocalPlayerUpserted(nextLobby, roleOverride: nextRole);
 
     final incomingQuestions = poll.sharedQuestions;
-    final incomingCards = poll.sharedCards;
     final incomingTs = poll.sharedQuestionsUpdatedAtMs ?? 0;
     final incomingBatchId = poll.sharedQuestionsBatchId;
     final fromSelf = poll.sharedQuestionsClientId != null &&
@@ -1188,11 +1264,33 @@ mixin _GameControllerLobby on _GameControllerBase {
         _appliedQuestionsBatchIds.add(incomingBatchId);
       }
       nextQuestions = incomingQuestions;
-      if (incomingCards != null) {
-        _notifyIncomingCurseCards(incomingCards, role: nextRole);
-        nextCards = incomingCards;
-      }
       questionsChanged = true;
+    }
+
+    final incomingCards = poll.sharedCards;
+    final incomingCardsTs = poll.sharedCardsUpdatedAtMs ?? incomingTs;
+    final incomingCardsBatchId = poll.sharedCardsBatchId;
+    final cardsClientId =
+        poll.sharedCardsClientId ?? poll.sharedQuestionsClientId;
+    final cardsFromSelf =
+        cardsClientId != null && cardsClientId == _lobbyClientId;
+    final hasCardsBatchId =
+        incomingCardsBatchId != null && incomingCardsBatchId.isNotEmpty;
+    final isNewCardsUpdate = hasCardsBatchId
+        ? !_appliedCardsBatchIds.contains(incomingCardsBatchId)
+        : incomingCardsTs > _lastSyncedCardsUpdatedAtMs;
+    if (incomingCards != null &&
+        !cardsFromSelf &&
+        !_hasPendingCardsPublish &&
+        isNewCardsUpdate) {
+      if (incomingCardsTs > _lastSyncedCardsUpdatedAtMs) {
+        _lastSyncedCardsUpdatedAtMs = incomingCardsTs;
+      }
+      if (hasCardsBatchId) {
+        _appliedCardsBatchIds.add(incomingCardsBatchId);
+      }
+      _notifyIncomingCurseCards(incomingCards, role: nextRole);
+      nextCards = incomingCards;
     }
 
     if (questionsChanged && !resetRoundLocalCollections ||
@@ -1219,7 +1317,9 @@ mixin _GameControllerLobby on _GameControllerBase {
     }
 
     final prevQuestions = _activeGame.questions;
-    final phaseChanged = nextPhase != _activeGame.phase;
+    final prevPhase = _activeGame.phase;
+    final prevRoundNumber = _activeGame.roundNumber;
+    final phaseChanged = nextPhase != prevPhase;
     _lastLobbySyncAt = DateTime.now();
     final shouldRecomputeForPreview = _activeGame.role == PlayerRole.hider &&
         _hiderPreviewPendingQuestionIds.isNotEmpty &&
@@ -1250,6 +1350,22 @@ mixin _GameControllerLobby on _GameControllerBase {
       recompute: forceRecompute || questionsChanged || shouldRecomputeForPreview,
     );
     if (questionsChanged) {
+      if (suppressHistoricalResolvedNotifications) {
+        for (final q in nextQuestions) {
+          if (q.isAnswerRevealed) {
+            _notifiedSeekerAnswerIds.add(q.id);
+            _notifiedHiderAnswerIds.add(q.id);
+            _notifiedHiderQuestionIds.add(q.id);
+          }
+          if (q.isVetoed) {
+            _notifiedSeekerVetoIds.add(q.id);
+            _notifiedHiderQuestionIds.add(q.id);
+          }
+          if (q.isRandomizedReplacement) {
+            _notifiedSeekerRandomizedIds.add(q.id);
+          }
+        }
+      }
       _notifyQuestionChanges(
         previous: prevQuestions,
         next: nextQuestions,
@@ -1257,6 +1373,15 @@ mixin _GameControllerLobby on _GameControllerBase {
       );
     } else {
       _reconcilePendingQuestionNotifications();
+    }
+    if (phaseChanged) {
+      _notifyPhaseTransitionPush(
+        prevPhase: prevPhase,
+        nextPhase: nextPhase,
+        prevRoundNumber: prevRoundNumber,
+        nextRoundNumber: nextRoundNumber,
+        role: nextRole,
+      );
     }
     if (questionsChanged ||
         syncedHidingTimer != null ||
@@ -1318,7 +1443,9 @@ mixin _GameControllerLobby on _GameControllerBase {
     _draftMatchingMode = null;
     _draftMatchingLandmarkCategory = null;
     _draftPreviewDistrict = null;
+    _draftPreviewCity = null;
     _draftPreviewTentacleCategory = null;
+    _draftQuestionNotes.clear();
     _activeQuestionPreview = null;
     _pendingSeekerReturnSheet = null;
     _activeTool = MapPlacementTool.none;
@@ -1326,13 +1453,18 @@ mixin _GameControllerLobby on _GameControllerBase {
 
   void _resetLocalRoundStateForSync(int controlTs) {
     _lastPublishedPresenceSignature = null;
+    _hasPendingPresencePublish = true;
     if (controlTs > _lastSyncedQuestionsUpdatedAtMs) {
       _lastSyncedQuestionsUpdatedAtMs = controlTs;
     }
+    if (controlTs > _lastSyncedCardsUpdatedAtMs) {
+      _lastSyncedCardsUpdatedAtMs = controlTs;
+    }
+    _hasPendingCardsPublish = false;
+    _cardsRetryTimer?.cancel();
     _hiderPreviewPendingQuestionIds.clear();
     _pendingClearedCurseAlerts.clear();
     _pendingSeekerCurseAlerts.clear();
-    _notifiedSeekerCurseIds.clear();
     _pendingSeekerAnswerAlerts.clear();
     _pendingHiderAnswerAlerts.clear();
     _pendingSeekerVetoAlerts.clear();
@@ -1359,19 +1491,110 @@ mixin _GameControllerLobby on _GameControllerBase {
     );
   }
 
+  void _notifyPhaseTransitionPush({
+    required GamePhase prevPhase,
+    required GamePhase nextPhase,
+    required int prevRoundNumber,
+    required int nextRoundNumber,
+    required PlayerRole role,
+  }) {
+    String title;
+    String body;
+    String payload = 'phase:${nextPhase.name}';
+    switch (nextPhase) {
+      case GamePhase.lobby:
+        if (nextRoundNumber <= prevRoundNumber) return;
+        title = 'Round $prevRoundNumber Complete';
+        body =
+            'Teams rotated (${role.label}). Ready for Round $nextRoundNumber in the Lobby!';
+        break;
+      case GamePhase.hiding:
+        title = 'Round $nextRoundNumber Started';
+        body = role == PlayerRole.hider
+            ? 'Go hide! ${_activeGame.effectiveHidingPeriodMinutes} min hiding timer is running.'
+            : 'Hiding period (${_activeGame.effectiveHidingPeriodMinutes} min) has started.';
+        break;
+      case GamePhase.selectingZone:
+        title = 'Hiding Time Ended';
+        body = role == PlayerRole.hider && isLeadHider
+            ? 'Pick your Hiding Zone now!'
+            : 'Waiting for Lead Hider to lock in the Hiding Zone.';
+        break;
+      case GamePhase.playing:
+        title = 'Seeking Started';
+        body = role == PlayerRole.hider
+            ? 'Your Hiding Zone is locked in — Seekers are on the move!'
+            : 'Hiding Zone locked in — start asking questions!';
+        break;
+      case GamePhase.endingRound:
+        title = 'Round $nextRoundNumber Ended';
+        body = role == PlayerRole.hider
+            ? 'Enter any time bonus minutes to finish the round.'
+            : 'Waiting for Hiders to enter their time bonus.';
+        break;
+      case GamePhase.gameOver:
+        title = 'Game Over';
+        body = 'Final standings and top 3 podium are ready!';
+        break;
+      case GamePhase.setup:
+        return;
+    }
+    unawaited(
+      _notificationService.showPush(
+        id: GameController.curseReceivedNotificationId(
+          'phase:$nextRoundNumber:${nextPhase.name}',
+        ),
+        title: title,
+        body: body,
+        ongoing: false,
+        autoCancel: true,
+        payload: payload,
+      ),
+    );
+  }
+
   void _notifyIncomingCurseCards(
     List<HiderCard> incomingCards, {
     required PlayerRole role,
   }) {
+    var seenChanged = false;
     if (role == PlayerRole.hider) {
+      final prevClearedCurseIds = _activeGame.cards
+          .where(
+            (c) =>
+                c.type == DeckCardType.curse &&
+                c.isPlayed &&
+                c.clearedByRole == PlayerRole.seeker.name,
+          )
+          .map((c) => c.id)
+          .toSet();
       for (final card in incomingCards) {
         if (card.type == DeckCardType.curse &&
             card.isPlayed &&
             card.clearedByRole == PlayerRole.seeker.name &&
+            !prevClearedCurseIds.contains(card.id) &&
             !_acknowledgedClearedCurseIds.contains(card.id) &&
             !_pendingClearedCurseAlerts.any((a) => a.id == card.id)) {
+          _acknowledgedClearedCurseIds.add(card.id);
+          seenChanged = true;
           _pendingClearedCurseAlerts.add(card);
+          unawaited(
+            _notificationService.showPush(
+              id: GameController.curseReceivedNotificationId(
+                'cleared:${card.id}',
+              ),
+              title: 'Curse Cleared',
+              body: 'Seekers cleared "${card.name}".',
+              ongoing: false,
+              autoCancel: false,
+              includeDismissAction: true,
+              payload: 'cleared:${card.id}',
+            ),
+          );
         }
+      }
+      if (seenChanged) {
+        _persistSeenCurseIds();
       }
       return;
     }
@@ -1389,6 +1612,7 @@ mixin _GameControllerLobby on _GameControllerBase {
         continue;
       }
       _notifiedSeekerCurseIds.add(card.id);
+      seenChanged = true;
       if (card.effectiveBlocksQuestions) {
         _resetDraftToolsForSync();
       }
@@ -1408,6 +1632,9 @@ mixin _GameControllerLobby on _GameControllerBase {
           payload: 'curse:${card.id}',
         ),
       );
+    }
+    if (seenChanged) {
+      _persistSeenCurseIds();
     }
   }
 
@@ -1535,7 +1762,11 @@ mixin _GameControllerLobby on _GameControllerBase {
         .map((g) => g.id == _activeGame.id ? _activeGame : g)
         .toList();
 
-    await _applySuccessfulLobbyPoll(poll, forceRecompute: true);
+    await _applySuccessfulLobbyPoll(
+      poll,
+      forceRecompute: true,
+      suppressHistoricalResolvedNotifications: wasSetup,
+    );
     _syncTicker();
     _syncLobbyTicker();
     notifyListeners();

@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:jetlag_app/geometry/map_geometry_engine.dart';
 import 'package:jetlag_app/models/game_models.dart';
 import 'package:jetlag_app/models/geo_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
@@ -705,6 +706,84 @@ void main() {
     expect(reloaded.effectiveQuestionCostMultiplierAt(9), 1);
 
     controller.dispose();
+    reloaded.dispose();
+  });
+
+  test('Matching: City persists cleanly, auto-answers, and eliminates map zones separately from District',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = GameController(locationService: _FakeLocationService());
+    await controller.initialize();
+    await controller.createGame(
+      name: 'Ruhr Area',
+      size: GameSize.medium,
+    );
+
+    const essenPoly = [
+      GeoPoint(51.40, 6.95),
+      GeoPoint(51.40, 7.08),
+      GeoPoint(51.50, 7.08),
+      GeoPoint(51.50, 6.95),
+    ];
+    const bochumPoly = [
+      GeoPoint(51.40, 7.12),
+      GeoPoint(51.40, 7.26),
+      GeoPoint(51.50, 7.26),
+      GeoPoint(51.50, 7.12),
+    ];
+    await controller.setGameAreaPoints(const [
+      GeoPoint(51.38, 6.90),
+      GeoPoint(51.38, 7.30),
+      GeoPoint(51.52, 7.30),
+      GeoPoint(51.52, 6.90),
+    ]);
+    await controller.setStationsAndDistrictsForTest(
+      cities: const [
+        DistrictBoundary(id: 'essen', name: 'Essen', points: essenPoly),
+        DistrictBoundary(id: 'bochum', name: 'Bochum', points: bochumPoly),
+      ],
+    );
+
+    await controller.addCityMatchingQuestion(
+      seekerPosition: const GeoPoint(51.45, 7.00),
+      city: const DistrictBoundary(id: 'essen', name: 'Essen', points: essenPoly),
+      isSame: false,
+    );
+
+    final added = controller.activeGame.questions.single as MatchingQuestion;
+    expect(added.isCityBoundaryMatch, isTrue);
+    expect(added.isDistrictMatch, isFalse);
+    expect(added.isAdministrativeBoundaryMatch, isTrue);
+    expect(added.costKey, 'matching:city');
+    expect(added.title, 'Matching: City (Essen)');
+    expect(added.summary, 'City (Essen) -> Different');
+
+    // Essen eliminated, Bochum remains valid
+    expect(
+      MapGeometryEngine.isPointInValidRegion(
+        const GeoPoint(51.45, 7.01),
+        controller.analysis,
+      ),
+      isFalse,
+    );
+    expect(
+      MapGeometryEngine.isPointInValidRegion(
+        const GeoPoint(51.45, 7.18),
+        controller.analysis,
+      ),
+      isTrue,
+    );
+
+    controller.dispose();
+
+    // Persistence round-trip preserves isCityMatch & cities
+    final reloaded = GameController(locationService: _FakeLocationService());
+    await reloaded.initialize();
+    final reloadedQ = reloaded.activeGame.questions.single as MatchingQuestion;
+    expect(reloadedQ.isCityBoundaryMatch, isTrue);
+    expect(reloadedQ.isDistrictMatch, isFalse);
+    expect(reloadedQ.costKey, 'matching:city');
+    expect(reloaded.activeGame.cities.length, 2);
     reloaded.dispose();
   });
 }

@@ -105,6 +105,78 @@ void main() {
       expect(res.remainingPercent, closeTo(50.0, 2.0));
     });
 
+    test(
+        'thermometerBisectorLine is equidistant from A and B and free of WebMercator chord skew in large regions',
+        () {
+      // Large ~110 km x 70 km Ruhrgebiet-scale bounding polygon
+      final ruhrRegion = [
+        const GeoPoint(51.20, 6.30),
+        const GeoPoint(51.20, 7.95),
+        const GeoPoint(51.85, 7.95),
+        const GeoPoint(51.85, 6.30),
+      ];
+
+      final cases = <(GeoPoint, GeoPoint)>[
+        // Diagonal & south of centroid (worst-case for flat origin + Mercator bow)
+        (const GeoPoint(51.32, 6.95), const GeoPoint(51.30, 6.98)),
+        // East-West at northern edge
+        (const GeoPoint(51.72, 7.10), const GeoPoint(51.72, 7.15)),
+        // North-South steep tilt
+        (const GeoPoint(51.40, 7.30), const GeoPoint(51.45, 7.31)),
+      ];
+
+      double mercY(double latDeg) =>
+          math.log(math.tan(math.pi / 4 + GeoMath.toRadians(latDeg) / 2));
+      double mercToLat(double y) =>
+          GeoMath.toDegrees(2 * math.atan(math.exp(y)) - math.pi / 2);
+
+      for (final (a, b) in cases) {
+        final line = MapGeometryEngine.thermometerBisectorLine(
+          start: a,
+          end: b,
+          gameAreaOuter: ruhrRegion,
+        );
+        expect(line.length, greaterThanOrEqualTo(3));
+
+        // Every vertex on the bisector must be equidistant from A and B
+        for (final pt in line) {
+          final dA = GeoMath.haversineMeters(pt, a);
+          final dB = GeoMath.haversineMeters(pt, b);
+          expect((dA - dB).abs(), lessThan(0.5));
+        }
+
+        // WebMercator midpoints of segments must stay unbiased (not shifted toward A or B)
+        for (var i = 0; i < line.length - 1; i++) {
+          final p = line[i];
+          final q = line[i + 1];
+          final mercMid = GeoPoint(
+            mercToLat((mercY(p.latitude) + mercY(q.latitude)) / 2),
+            (p.longitude + q.longitude) / 2,
+          );
+          final dA = GeoMath.haversineMeters(mercMid, a);
+          final dB = GeoMath.haversineMeters(mercMid, b);
+          expect((dA - dB).abs(), lessThan(2.5));
+        }
+
+        // Verify Hotter/Colder elimination region agrees on both sides near the cut
+        final hotter = MapGeometryEngine.analyze(
+          gameAreaOuter: ruhrRegion,
+          questions: [
+            ThermometerQuestion(
+              id: 'th_${a.latitude}',
+              createdAt: DateTime(2026),
+              isActive: true,
+              start: a,
+              end: b,
+              isHotter: true,
+            ),
+          ],
+        );
+        expect(MapGeometryEngine.isPointInValidRegion(b, hotter), isTrue);
+        expect(MapGeometryEngine.isPointInValidRegion(a, hotter), isFalse);
+      }
+    });
+
     test('Measuring Closer keeps region within seeker-to-landmark distance', () {
       final landmark = center;
       final seeker = GeoMath.destinationPoint(center, 2500, 1.57);

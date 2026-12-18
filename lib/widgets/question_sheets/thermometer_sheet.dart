@@ -34,11 +34,21 @@ class _ThermometerSheet extends StatefulWidget {
 
 class _ThermometerSheetState extends State<_ThermometerSheet> {
   double? _targetDistanceMeters;
-  final TextEditingController _notesController = TextEditingController();
+  late final TextEditingController _notesController;
+
+  void _syncNotesDraft() {
+    widget.controller.setDraftQuestionNotes(
+      QuestionType.thermometer,
+      _notesController.text,
+    );
+  }
 
   @override
   void initState() {
     super.initState();
+    _notesController = TextEditingController(
+      text: widget.controller.draftQuestionNotes(QuestionType.thermometer),
+    )..addListener(_syncNotesDraft);
     final game = widget.controller.activeGame;
     final presets = game.enabledThermometerPresetsMeters;
     final draft = widget.controller.draftThermoTargetMeters;
@@ -58,6 +68,7 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
 
   @override
   void dispose() {
+    _notesController.removeListener(_syncNotesDraft);
     _notesController.dispose();
     super.dispose();
   }

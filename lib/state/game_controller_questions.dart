@@ -177,12 +177,15 @@ mixin _GameControllerQuestions on _GameControllerBase {
   /// Info about [point] built only from data already on the device (loaded
   /// regions, districts, elevation grid, stations). Instant and offline.
   GpsLocationInfo localLocationInfo(GeoPoint point) {
-    String? city;
-    for (final r in _activeGame.selectedRegions) {
-      if (r.points.length >= 3 &&
-          MapGeometryEngine.isPointInRing(point, r.points)) {
-        city = r.name;
-        break;
+    String? city = findCityForPoint(point)?.name;
+    if (city == null) {
+      for (final r in _activeGame.selectedRegions) {
+        if (r.isCityPlace &&
+            r.points.length >= 3 &&
+            MapGeometryEngine.isPointInRing(point, r.points)) {
+          city = r.name;
+          break;
+        }
       }
     }
 
@@ -239,14 +242,44 @@ mixin _GameControllerQuestions on _GameControllerBase {
   }
 
   @override
-  DistrictBoundary? findDistrictForPoint(GeoPoint point) {
-    for (final d in _activeGame.districts) {
-      if (d.points.length >= 3 &&
-          MapGeometryEngine.isPointInRing(point, d.points)) {
-        return d;
+  DistrictBoundary? findDistrictForPoint(GeoPoint point) =>
+      _findBoundaryForPoint(point, _activeGame.districts);
+
+  @override
+  DistrictBoundary? findCityForPoint(GeoPoint point) {
+    final pool = _activeGame.cities.isNotEmpty
+        ? _activeGame.cities
+        : _activeGame.effectiveCitiesForMatching;
+    return _findBoundaryForPoint(point, pool);
+  }
+
+  DistrictBoundary? _findBoundaryForPoint(
+    GeoPoint point,
+    List<DistrictBoundary> boundaries,
+  ) {
+    DistrictBoundary? best;
+    var bestArea = double.infinity;
+    for (final b in boundaries) {
+      if (b.points.length >= 3 &&
+          MapGeometryEngine.isPointInRing(point, b.points)) {
+        final area = _ringApproxAreaSqDeg(b.points);
+        if (best == null || area < bestArea) {
+          best = b;
+          bestArea = area;
+        }
       }
     }
-    return null;
+    return best;
+  }
+
+  static double _ringApproxAreaSqDeg(List<GeoPoint> ring) {
+    var sum = 0.0;
+    for (var i = 0; i < ring.length; i++) {
+      final a = ring[i];
+      final b = ring[(i + 1) % ring.length];
+      sum += a.longitude * b.latitude - b.longitude * a.latitude;
+    }
+    return sum.abs() * 0.5;
   }
 
   TrainStation? findNearestStation(
@@ -275,6 +308,44 @@ mixin _GameControllerQuestions on _GameControllerBase {
     String notes = '',
     int? answerAvailableAtEpochMs,
     bool isAwaitingHiderGps = false,
+  }) =>
+      _addAdministrativeBoundaryMatchingQuestion(
+        seekerPosition: seekerPosition,
+        boundary: district,
+        isCityMatch: false,
+        isSame: isSame,
+        notes: notes,
+        answerAvailableAtEpochMs: answerAvailableAtEpochMs,
+        isAwaitingHiderGps: isAwaitingHiderGps,
+      );
+
+  @override
+  Future<void> addCityMatchingQuestion({
+    required GeoPoint seekerPosition,
+    required DistrictBoundary city,
+    required bool isSame,
+    String notes = '',
+    int? answerAvailableAtEpochMs,
+    bool isAwaitingHiderGps = false,
+  }) =>
+      _addAdministrativeBoundaryMatchingQuestion(
+        seekerPosition: seekerPosition,
+        boundary: city,
+        isCityMatch: true,
+        isSame: isSame,
+        notes: notes,
+        answerAvailableAtEpochMs: answerAvailableAtEpochMs,
+        isAwaitingHiderGps: isAwaitingHiderGps,
+      );
+
+  Future<void> _addAdministrativeBoundaryMatchingQuestion({
+    required GeoPoint seekerPosition,
+    required DistrictBoundary boundary,
+    required bool isCityMatch,
+    required bool isSame,
+    String notes = '',
+    int? answerAvailableAtEpochMs,
+    bool isAwaitingHiderGps = false,
   }) async {
     final question = MatchingQuestion(
       id: _uuid.v4(),
@@ -284,8 +355,9 @@ mixin _GameControllerQuestions on _GameControllerBase {
       landmarks: const [],
       category: MeasuringCategory.custom,
       isSame: isSame,
-      districtName: district.name,
-      districtPolygon: List<GeoPoint>.from(district.points),
+      districtName: boundary.name,
+      districtPolygon: List<GeoPoint>.from(boundary.points),
+      isCityMatch: isCityMatch,
       notes: notes,
       answerAvailableAtEpochMs: answerAvailableAtEpochMs,
       isAwaitingHiderGps: isAwaitingHiderGps,
@@ -377,6 +449,7 @@ mixin _GameControllerQuestions on _GameControllerBase {
       _draftMatchingMode = null;
       _draftMatchingLandmarkCategory = null;
       _draftPreviewDistrict = null;
+      _draftPreviewCity = null;
     }
     if (clearTentaclesCategory) {
       _draftPreviewTentacleCategory = null;

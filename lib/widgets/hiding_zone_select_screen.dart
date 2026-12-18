@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
@@ -47,6 +49,13 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
           .firstOrNull;
       _selectedStationId = matched?.id;
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          widget.controller.currentLocation == null &&
+          !widget.controller.useMockGps) {
+        unawaited(widget.controller.fetchCurrentLocation());
+      }
+    });
   }
 
   @override
@@ -323,6 +332,12 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
         ),
     ];
 
+    final liveGps = widget.controller.currentLocation ??
+        game.lobby.hiderGroupGps?.location;
+    final liveGpsColor = widget.controller.useMockGps
+        ? Colors.amber.shade700
+        : Colors.green.shade700;
+
     final markers = <Marker>[
       for (final s in stations)
         Marker(
@@ -349,6 +364,34 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
                   Icons.train,
                   color: Colors.white,
                   size: 13,
+                ),
+              ),
+            ),
+          ),
+        ),
+      if (liveGps != null)
+        Marker(
+          point: LatLng(liveGps.latitude, liveGps.longitude),
+          width: 44,
+          height: 44,
+          child: Tooltip(
+            key: const Key('hiding_zone_live_gps_pin'),
+            message: 'Your Position',
+            child: Center(
+              child: Container(
+                width: 24,
+                height: 24,
+                decoration: BoxDecoration(
+                  color: liveGpsColor,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.white, width: 3),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Colors.black26,
+                      blurRadius: 4,
+                      offset: Offset(0, 1),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -387,46 +430,89 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
 
     final mapPreview = ClipRRect(
       borderRadius: BorderRadius.circular(12),
-      child: widget.mapBuilder != null
-          ? widget.mapBuilder!(
-              context,
-              mapController: _mapController,
-              initialCenter: LatLng(
-                center.latitude,
-                center.longitude,
-              ),
-              polygons: polygons,
-              polylines: polylines,
-              circles: circles,
-              markers: markers,
-              onCameraCenterChanged: (_) {},
-              onTap: (_) {},
-            )
-          : FlutterMap(
-              mapController: _mapController,
-              options: MapOptions(
-                initialCenter: LatLng(
-                  center.latitude,
-                  center.longitude,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          widget.mapBuilder != null
+              ? widget.mapBuilder!(
+                  context,
+                  mapController: _mapController,
+                  initialCenter: LatLng(
+                    center.latitude,
+                    center.longitude,
+                  ),
+                  polygons: polygons,
+                  polylines: polylines,
+                  circles: circles,
+                  markers: markers,
+                  onCameraCenterChanged: (_) {},
+                  onTap: (_) {},
+                )
+              : FlutterMap(
+                  mapController: _mapController,
+                  options: MapOptions(
+                    initialCenter: LatLng(
+                      center.latitude,
+                      center.longitude,
+                    ),
+                    initialZoom: 12.0,
+                    onMapReady: () {
+                      _mapReady = true;
+                      _fitRegionIfReady();
+                    },
+                  ),
+                  children: [
+                    TileLayer(
+                      urlTemplate:
+                          'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                      userAgentPackageName: 'com.example.jetlag_app',
+                    ),
+                    PolygonLayer(polygons: polygons),
+                    PolylineLayer(polylines: polylines),
+                    CircleLayer(circles: circles),
+                    MarkerLayer(markers: markers),
+                  ],
                 ),
-                initialZoom: 12.0,
-                onMapReady: () {
-                  _mapReady = true;
-                  _fitRegionIfReady();
+          Positioned(
+            top: 8,
+            right: 8,
+            child: Material(
+              color: isJetLagTheme
+                  ? const Color(0xFF202F40).withValues(alpha: 0.9)
+                  : Theme.of(context).colorScheme.surface.withValues(alpha: 0.9),
+              shape: const CircleBorder(),
+              elevation: 2,
+              child: IconButton(
+                tooltip: 'Center on GPS',
+                visualDensity: VisualDensity.compact,
+                icon: widget.controller.isLocating
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Icon(
+                        Icons.my_location,
+                        size: 18,
+                        color: isJetLagTheme
+                            ? Colors.white
+                            : Theme.of(context).colorScheme.primary,
+                      ),
+                onPressed: () async {
+                  final pos = await widget.controller.fetchCurrentLocation() ??
+                      liveGps;
+                  if (pos != null && mounted && _mapReady) {
+                    _mapController.move(
+                      LatLng(pos.latitude, pos.longitude),
+                      14.0,
+                    );
+                  }
                 },
               ),
-              children: [
-                TileLayer(
-                  urlTemplate:
-                      'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                  userAgentPackageName: 'com.example.jetlag_app',
-                ),
-                PolygonLayer(polygons: polygons),
-                PolylineLayer(polylines: polylines),
-                CircleLayer(circles: circles),
-                MarkerLayer(markers: markers),
-              ],
             ),
+          ),
+        ],
+      ),
     );
 
     final stationCard = Card(

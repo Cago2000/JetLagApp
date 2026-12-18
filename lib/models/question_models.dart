@@ -605,7 +605,14 @@ class QuestionCatalog {
       minGameSize: GameSize.small,
     ),
 
-    // Matching — District
+    // Matching — District & City
+    QuestionCatalogItem(
+      key: TrackedQuestion.cityMatchingCostKey(),
+      type: QuestionType.matching,
+      label: 'City',
+      groupLabel: 'Administrative',
+      minGameSize: GameSize.small,
+    ),
     QuestionCatalogItem(
       key: TrackedQuestion.districtMatchingCostKey(),
       type: QuestionType.matching,
@@ -770,6 +777,8 @@ sealed class TrackedQuestion {
       'matching:${category.name}';
 
   static String districtMatchingCostKey() => 'matching:district';
+
+  static String cityMatchingCostKey() => 'matching:city';
 
   static String stationNameLengthMatchingCostKey() =>
       'matching:stationNameLength';
@@ -1375,6 +1384,7 @@ class MatchingQuestion extends TrackedQuestion {
     this.districtPolygon = const [],
     this.landmarkNames = const [],
     this.isStationNameLength = false,
+    this.isCityMatch = false,
     super.notes,
     super.answerAvailableAtEpochMs,
     super.isAwaitingHiderGps,
@@ -1392,16 +1402,25 @@ class MatchingQuestion extends TrackedQuestion {
   final List<GeoPoint> districtPolygon;
   final List<String> landmarkNames;
   final bool isStationNameLength;
+  final bool isCityMatch;
 
-  /// `true` = Yes (same nearest landmark/district/station name length as seeker); `false` = No.
+  /// `true` = Yes (same nearest landmark/district/city/station name length as seeker); `false` = No.
   final bool isSame;
 
   /// Character count of a station name per Jet Lag / lifack.ch rules
   /// (counts all characters in the trimmed name, including spaces and hyphens).
   static int stationNameLength(String name) => name.trim().runes.length;
 
+  bool get isCityBoundaryMatch =>
+      isCityMatch &&
+      (districtPolygon.length >= 3 || districtName.trim().isNotEmpty);
+
   bool get isDistrictMatch =>
-      districtPolygon.length >= 3 || districtName.trim().isNotEmpty;
+      !isCityMatch &&
+      (districtPolygon.length >= 3 || districtName.trim().isNotEmpty);
+
+  bool get isAdministrativeBoundaryMatch =>
+      isDistrictMatch || isCityBoundaryMatch;
 
   String get categoryDisplay =>
       category == MeasuringCategory.custom && customLabel.trim().isNotEmpty
@@ -1445,6 +1464,10 @@ class MatchingQuestion extends TrackedQuestion {
 
   @override
   String get title {
+    if (isCityBoundaryMatch) {
+      final c = districtName.trim();
+      return c.isNotEmpty ? 'Matching: City ($c)' : 'Matching: City';
+    }
     if (isDistrictMatch) {
       final d = districtName.trim();
       return d.isNotEmpty ? 'Matching: District ($d)' : 'Matching: District';
@@ -1475,6 +1498,9 @@ class MatchingQuestion extends TrackedQuestion {
 
   @override
   String get summary {
+    if (isCityBoundaryMatch) {
+      return 'City${districtName.trim().isNotEmpty ? ' ($districtName)' : ''} -> ${isSame ? 'Same' : 'Different'}';
+    }
     if (isDistrictMatch) {
       return 'District${districtName.trim().isNotEmpty ? ' ($districtName)' : ''} -> ${isSame ? 'Same' : 'Different'}';
     }
@@ -1492,11 +1518,13 @@ class MatchingQuestion extends TrackedQuestion {
   @override
   String get costKey => (questionKey != null && questionKey!.isNotEmpty)
       ? questionKey!
-      : (isDistrictMatch
-          ? TrackedQuestion.districtMatchingCostKey()
-          : isStationNameLength
-              ? TrackedQuestion.stationNameLengthMatchingCostKey()
-              : TrackedQuestion.landmarkMatchingCostKey(category));
+      : (isCityBoundaryMatch
+          ? TrackedQuestion.cityMatchingCostKey()
+          : isDistrictMatch
+              ? TrackedQuestion.districtMatchingCostKey()
+              : isStationNameLength
+                  ? TrackedQuestion.stationNameLengthMatchingCostKey()
+                  : TrackedQuestion.landmarkMatchingCostKey(category));
 
   @override
   MatchingQuestion copyWith({
@@ -1523,6 +1551,7 @@ class MatchingQuestion extends TrackedQuestion {
         districtPolygon: districtPolygon,
         landmarkNames: landmarkNames,
         isStationNameLength: isStationNameLength,
+        isCityMatch: isCityMatch,
         notes: notes ?? this.notes,
         answerAvailableAtEpochMs: clearAnswerWait
             ? null
@@ -1549,6 +1578,7 @@ class MatchingQuestion extends TrackedQuestion {
         'districtPolygon': districtPolygon.map((p) => p.toJson()).toList(),
         if (landmarkNames.isNotEmpty) 'landmarkNames': landmarkNames,
         if (isStationNameLength) 'isStationNameLength': isStationNameLength,
+        if (isCityMatch) 'isCityMatch': true,
         'isSame': isSame,
         'notes': notes,
         'answerAvailableAtEpochMs': answerAvailableAtEpochMs,
@@ -1580,6 +1610,7 @@ class MatchingQuestion extends TrackedQuestion {
             .map((e) => e.toString())
             .toList(),
         isStationNameLength: json['isStationNameLength'] as bool? ?? false,
+        isCityMatch: json['isCityMatch'] as bool? ?? false,
         isSame: json['isSame'] as bool,
         notes: json['notes'] as String? ?? '',
         answerAvailableAtEpochMs:

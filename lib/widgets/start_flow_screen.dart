@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/game_models.dart';
 import '../models/lobby_invite.dart';
 import '../state/game_controller.dart';
+import 'cached_data_screen.dart';
 import 'debug_menu_sheet.dart';
 import 'game_setup_screen.dart';
 import 'lobby_sheet.dart';
@@ -47,6 +48,8 @@ class StartFlowScreen extends StatefulWidget {
 class _StartFlowScreenState extends State<StartFlowScreen> {
   late StartFlowStep _step;
   late final TextEditingController _joinCodeController;
+  late final TextEditingController _joinNameController;
+  late PlayerRole _joinRole;
 
   @override
   void initState() {
@@ -55,6 +58,10 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
     _joinCodeController = TextEditingController(
       text: widget.controller.lobby.roomCode,
     );
+    _joinNameController = TextEditingController(
+      text: widget.controller.lobby.playerName,
+    );
+    _joinRole = widget.controller.activeGame.role;
   }
 
   @override
@@ -68,6 +75,7 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
   @override
   void dispose() {
     _joinCodeController.dispose();
+    _joinNameController.dispose();
     super.dispose();
   }
 
@@ -87,6 +95,8 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
     final lobby = widget.controller.lobby;
     _joinCodeController.text =
         !lobby.isHost || !widget.controller.isSetupLocked ? lobby.roomCode : '';
+    _joinNameController.text = lobby.playerName;
+    _joinRole = widget.controller.activeGame.role;
     setState(() => _step = StartFlowStep.lobbyJoin);
   }
 
@@ -161,9 +171,12 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
       );
       if (!confirmed || !mounted) return;
     }
+    final enteredName = _joinNameController.text.trim();
     final res = await widget.controller.joinLobbyFromCode(
       roomCode,
       relayBaseUrl: parsedInvite?.relayBaseUrl,
+      playerName: enteredName.isEmpty ? null : enteredName,
+      role: _joinRole,
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -325,6 +338,16 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                 color: theme.colorScheme.primary,
                 onTap: _chooseJoin,
               ),
+              const SizedBox(height: 12),
+              _ModeChoiceCard(
+                icon: Icons.storage_outlined,
+                title: 'Cached Data',
+                subtitle: widget.controller.cachedRegions.isEmpty
+                    ? 'Inspect, edit, or clear offline cached region data.'
+                    : '${widget.controller.cachedRegions.length} cached ${widget.controller.cachedRegions.length == 1 ? 'region' : 'regions'} • Edit or clear offline data',
+                color: theme.colorScheme.primary,
+                onTap: () => openCachedDataPage(context, widget.controller),
+              ),
             ],
           ),
         ),
@@ -359,31 +382,31 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                   constraints: const BoxConstraints(maxWidth: 480),
                   child: ListView(
                     shrinkWrap: true,
-                    padding: const EdgeInsets.all(20),
+                    padding: const EdgeInsets.all(16),
                     children: [
                       Card(
                         child: Padding(
-                          padding: const EdgeInsets.all(20),
+                          padding: const EdgeInsets.all(16),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               Center(
                                 child: CircleAvatar(
-                                  radius: 30,
+                                  radius: 24,
                                   backgroundColor: isJetLag
                                       ? Colors.white.withValues(alpha: 0.14)
                                       : theme.colorScheme.primary
                                           .withValues(alpha: 0.12),
                                   child: Icon(
                                     Icons.login,
-                                    size: 30,
+                                    size: 24,
                                     color: isJetLag
                                         ? Colors.white
                                         : theme.colorScheme.primary,
                                   ),
                                 ),
                               ),
-                              const SizedBox(height: 14),
+                              const SizedBox(height: 10),
                               Text(
                                 'Enter Host Room Code',
                                 style: theme.textTheme.headlineSmall?.copyWith(
@@ -392,9 +415,9 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                                 ),
                                 textAlign: TextAlign.center,
                               ),
-                              const SizedBox(height: 6),
+                              const SizedBox(height: 4),
                               Text(
-                                'Ask the host for the room code displayed in their lobby to pull the locked game setup.',
+                                'Ask the host for the room code to join the lobby or an active round.',
                                 style: theme.textTheme.bodyMedium?.copyWith(
                                   color: isJetLag
                                       ? const Color(0xFFD1D5DB)
@@ -402,7 +425,7 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                                 ),
                                 textAlign: TextAlign.center,
                               ),
-                              const SizedBox(height: 20),
+                              const SizedBox(height: 14),
                               TextField(
                                 controller: _joinCodeController,
                                 keyboardType: TextInputType.visiblePassword,
@@ -424,14 +447,58 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                                       ? const Color(0xFF283A4E)
                                       : null,
                                   border: const OutlineInputBorder(),
+                                  isDense: true,
                                 ),
                                 onSubmitted: (_) => _joinAndEnterLobby(),
                               ),
-                              const SizedBox(height: 14),
+                              const SizedBox(height: 10),
+                              TextField(
+                                controller: _joinNameController,
+                                maxLength: 32,
+                                style: isJetLag
+                                    ? const TextStyle(color: Colors.white)
+                                    : null,
+                                decoration: InputDecoration(
+                                  labelText: 'Your Player Name',
+                                  hintText: 'e.g. Alex',
+                                  counterText: '',
+                                  prefixIcon: const Icon(Icons.person_outline),
+                                  filled: isJetLag,
+                                  fillColor: isJetLag
+                                      ? const Color(0xFF283A4E)
+                                      : null,
+                                  border: const OutlineInputBorder(),
+                                  isDense: true,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              SegmentedButton<PlayerRole>(
+                                segments: const [
+                                  ButtonSegment<PlayerRole>(
+                                    value: PlayerRole.seeker,
+                                    label: Text('Seeker Team'),
+                                    icon: Icon(Icons.search, size: 16),
+                                  ),
+                                  ButtonSegment<PlayerRole>(
+                                    value: PlayerRole.hider,
+                                    label: Text('Hider Team'),
+                                    icon: Icon(
+                                      Icons.visibility_off_outlined,
+                                      size: 16,
+                                    ),
+                                  ),
+                                ],
+                                selected: <PlayerRole>{_joinRole},
+                                onSelectionChanged: (next) {
+                                  if (next.isEmpty) return;
+                                  setState(() => _joinRole = next.first);
+                                },
+                              ),
+                              const SizedBox(height: 12),
                               FilledButton.icon(
                                 style: FilledButton.styleFrom(
                                   padding:
-                                      const EdgeInsets.symmetric(vertical: 14),
+                                      const EdgeInsets.symmetric(vertical: 12),
                                 ),
                                 onPressed: controller.isSyncingLobby
                                     ? null
@@ -560,7 +627,7 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                 const SizedBox(height: 12),
                 LobbyPanel(
                   controller: widget.controller,
-                  showRoomCodeSection: isHost,
+                  showRoomCodeSection: true,
                 ),
               ],
             ),

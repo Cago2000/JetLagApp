@@ -53,7 +53,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
           clearAnswerWait: clearAnswerWait,
         );
       case MatchingQuestion m:
-        if (m.isDistrictMatch) {
+        if (m.isAdministrativeBoundaryMatch) {
           final same = m.districtPolygon.length >= 3 &&
               MapGeometryEngine.isPointInRing(hiderPos, m.districtPolygon);
           return m.copyWith(
@@ -441,36 +441,87 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     required GeoPoint seekerPosition,
     DistrictBoundary? district,
     String notes = '',
+  }) =>
+      _autoAnswerBoundaryMatching(
+        seekerPosition: seekerPosition,
+        isCityMatch: false,
+        boundaryOverride: district,
+        notes: notes,
+      );
+
+  Future<
+      ({
+        bool isSame,
+        DistrictBoundary seekerDistrict,
+        DistrictBoundary? hiderDistrict,
+      })?> autoAnswerCityMatching({
+    required GeoPoint seekerPosition,
+    DistrictBoundary? city,
+    String notes = '',
+  }) =>
+      _autoAnswerBoundaryMatching(
+        seekerPosition: seekerPosition,
+        isCityMatch: true,
+        boundaryOverride: city,
+        notes: notes,
+      );
+
+  Future<
+      ({
+        bool isSame,
+        DistrictBoundary seekerDistrict,
+        DistrictBoundary? hiderDistrict,
+      })?> _autoAnswerBoundaryMatching({
+    required GeoPoint seekerPosition,
+    required bool isCityMatch,
+    DistrictBoundary? boundaryOverride,
+    String notes = '',
   }) async {
     if (isCursedQuestionBlocked) return null;
-    final seekerDistrict = district ?? findDistrictForPoint(seekerPosition);
-    if (seekerDistrict == null) return null;
+    final seekerBoundary = boundaryOverride ??
+        (isCityMatch
+            ? findCityForPoint(seekerPosition)
+            : findDistrictForPoint(seekerPosition));
+    if (seekerBoundary == null) return null;
     final hiderPos = effectiveHiderGroupLocation;
+    Future<void> submit(
+      DistrictBoundary boundary, {
+      required bool isSame,
+      required bool awaiting,
+    }) =>
+        isCityMatch
+            ? addCityMatchingQuestion(
+                seekerPosition: seekerPosition,
+                city: boundary,
+                isSame: isSame,
+                notes: notes,
+                answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+                isAwaitingHiderGps: awaiting,
+              )
+            : addDistrictMatchingQuestion(
+                seekerPosition: seekerPosition,
+                district: boundary,
+                isSame: isSame,
+                notes: notes,
+                answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
+                isAwaitingHiderGps: awaiting,
+              );
+
     if (hiderPos == null) {
-      await addDistrictMatchingQuestion(
-        seekerPosition: seekerPosition,
-        district: seekerDistrict,
-        isSame: false,
-        notes: notes,
-        answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
-        isAwaitingHiderGps: true,
-      );
+      await submit(seekerBoundary, isSame: false, awaiting: true);
       return null;
     }
+    final pool = isCityMatch
+        ? _activeGame.effectiveCitiesForMatching
+        : _activeGame.districts;
     final eval = AutoAnswerEngine.evaluateMatchingDistrict(
       seekerPosition: seekerPosition,
       hiderPosition: hiderPos,
-      districts: _activeGame.districts,
-      overrideSeekerDistrict: seekerDistrict,
+      districts: pool,
+      overrideSeekerDistrict: seekerBoundary,
     );
     if (eval == null) return null;
-    await addDistrictMatchingQuestion(
-      seekerPosition: seekerPosition,
-      district: eval.seekerDistrict,
-      isSame: eval.isSame,
-      notes: notes,
-      answerAvailableAtEpochMs: _newQuestionAnswerAvailableAtMs(),
-    );
+    await submit(eval.seekerDistrict, isSame: eval.isSame, awaiting: false);
     return eval;
   }
 
@@ -626,7 +677,6 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     final res = await _lobbySyncService.publishQuestions(
       roomCode: l.roomCode,
       questions: _activeGame.questions,
-      cards: _activeGame.cards,
       clientId: _lobbyClientId,
       batchId: batchId,
       relayBaseUrl: l.relayBaseUrl,
@@ -643,6 +693,51 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
         _applyLobbyRateLimit(res.retryAfterSeconds);
       } else {
         _lobbySyncError = res.errorMessage;
+      }
+      notifyListeners();
+    }
+  }
+
+  @override
+  Future<void> _publishCardsToLobby() async {
+    final l = _activeGame.lobby;
+    if (!l.enabled || l.roomCode.trim().isEmpty) {
+      _hasPendingCardsPublish = false;
+      _cardsRetryTimer?.cancel();
+      return;
+    }
+    if (_isLobbyBackedOff) {
+      _hasPendingCardsPublish = true;
+      return;
+    }
+    _cardsRetryTimer?.cancel();
+    final batchId = _uuid.v4();
+    final sentAtMs = DateTime.now().millisecondsSinceEpoch;
+    final res = await _lobbySyncService.publishCards(
+      roomCode: l.roomCode,
+      cards: _activeGame.cards,
+      clientId: _lobbyClientId,
+      batchId: batchId,
+      relayBaseUrl: l.relayBaseUrl,
+    );
+    if (_isDisposed) return;
+    if (res.isSuccess) {
+      _hasPendingCardsPublish = false;
+      _appliedCardsBatchIds.add(batchId);
+      if (sentAtMs > _lastSyncedCardsUpdatedAtMs) {
+        _lastSyncedCardsUpdatedAtMs = sentAtMs;
+      }
+    } else {
+      _hasPendingCardsPublish = true;
+      if (res.isRateLimited) {
+        _applyLobbyRateLimit(res.retryAfterSeconds);
+      } else {
+        _lobbySyncError = res.errorMessage;
+        _cardsRetryTimer = Timer(const Duration(seconds: 2), () {
+          if (!_isDisposed && _hasPendingCardsPublish && !_isLobbyBackedOff) {
+            unawaited(_publishCardsToLobby());
+          }
+        });
       }
       notifyListeners();
     }
@@ -1249,29 +1344,37 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
         }
       case MatchingQuestion m:
         final seeker = effectiveSeekerGroupLocation ?? m.seekerPosition;
-        final district = findDistrictForPoint(seeker);
-        if (game.hasDistrictMatchingData &&
-            district != null &&
-            m.costKey != TrackedQuestion.districtMatchingCostKey()) {
-          builders.add((waitMs, hiderPos) {
-            final isSame = hiderPos != null &&
-                district.points.length >= 3 &&
-                MapGeometryEngine.isPointInRing(hiderPos, district.points);
-            return MatchingQuestion(
-              id: _uuid.v4(),
-              createdAt: createdAt,
-              isActive: true,
-              seekerPosition: seeker,
-              landmarks: const [],
-              category: MeasuringCategory.custom,
-              isSame: isSame,
-              districtName: district.name,
-              districtPolygon: List<GeoPoint>.from(district.points),
-              answerAvailableAtEpochMs: waitMs,
-              isAwaitingHiderGps: hiderPos == null,
-              isRandomizedReplacement: true,
-            );
-          });
+        for (final isCity in const [false, true]) {
+          final hasData = isCity
+              ? game.hasCityMatchingData
+              : game.hasDistrictMatchingData;
+          final costKey = isCity
+              ? TrackedQuestion.cityMatchingCostKey()
+              : TrackedQuestion.districtMatchingCostKey();
+          final boundary =
+              isCity ? findCityForPoint(seeker) : findDistrictForPoint(seeker);
+          if (hasData && boundary != null && m.costKey != costKey) {
+            builders.add((waitMs, hiderPos) {
+              final isSame = hiderPos != null &&
+                  boundary.points.length >= 3 &&
+                  MapGeometryEngine.isPointInRing(hiderPos, boundary.points);
+              return MatchingQuestion(
+                id: _uuid.v4(),
+                createdAt: createdAt,
+                isActive: true,
+                seekerPosition: seeker,
+                landmarks: const [],
+                category: MeasuringCategory.custom,
+                isSame: isSame,
+                districtName: boundary.name,
+                districtPolygon: List<GeoPoint>.from(boundary.points),
+                isCityMatch: isCity,
+                answerAvailableAtEpochMs: waitMs,
+                isAwaitingHiderGps: hiderPos == null,
+                isRandomizedReplacement: true,
+              );
+            });
+          }
         }
         if (game.hasStationNameLengthMatchingData &&
             m.costKey != TrackedQuestion.stationNameLengthMatchingCostKey()) {
@@ -1514,6 +1617,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
   @override
   Future<void> _appendQuestion(TrackedQuestion question) async {
     if (isCursedQuestionBlocked) return;
+    _draftQuestionNotes.remove(question.type);
     final prevQuestions = _activeGame.questions;
     final nextUndo = _pushHistorySnapshot(
       _activeGame.undoQuestionHistory,

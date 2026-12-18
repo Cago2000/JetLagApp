@@ -801,6 +801,12 @@ class QuestionPreviewBanner extends StatelessWidget {
               ? 'Previewing Matching: ${d.name}'
               : 'Previewing Matching: District';
         }
+        if (mode == MatchingPreviewMode.city) {
+          final c = controller.draftPreviewCity;
+          return c != null
+              ? 'Previewing Matching: ${c.name}'
+              : 'Previewing Matching: City';
+        }
         if (mode == MatchingPreviewMode.transitStationNameLength) {
           return 'Previewing Matching: Station Name Length';
         }
@@ -826,6 +832,7 @@ class QuestionPreviewBanner extends StatelessWidget {
     final isJetLag = _isJetLagHudTheme(theme);
     final bannerFg = isJetLag ? Colors.white : cs.onPrimaryContainer;
     return Card(
+      clipBehavior: Clip.antiAlias,
       color: isJetLag ? _jetLagHudNavy : cs.primaryContainer,
       shape: isJetLag
           ? RoundedRectangleBorder(
@@ -834,37 +841,77 @@ class QuestionPreviewBanner extends StatelessWidget {
             )
           : null,
       elevation: 4,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        child: Row(
-          children: [
-            Icon(
-              Icons.visibility_outlined,
-              size: 18,
-              color: bannerFg,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: ScaledSingleLineText(
-                _title(),
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
-                  color: bannerFg,
+      child: InkWell(
+        onTap: onGoBack,
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Row(
+            children: [
+              Icon(
+                Icons.visibility_outlined,
+                size: 18,
+                color: bannerFg,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ScaledSingleLineText(
+                  _title(),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: bannerFg,
+                  ),
                 ),
               ),
+              const SizedBox(width: 4),
+              IconButton.filledTonal(
+                style: isJetLag
+                    ? IconButton.styleFrom(
+                        backgroundColor: jetLagLightBlueTagColor,
+                        foregroundColor: Colors.white,
+                      )
+                    : null,
+                tooltip: 'Return',
+                visualDensity: VisualDensity.compact,
+                onPressed: onGoBack,
+                icon: const Icon(Icons.arrow_back, size: 18),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Crossed-"A" indicator badge shown on Curses and popups that forbid asking questions.
+class NoQuestionsBlockedIcon extends StatelessWidget {
+  const NoQuestionsBlockedIcon({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final textColor = Theme.of(context).colorScheme.onSurface;
+    return Tooltip(
+      message: 'Cannot ask questions while active',
+      child: SizedBox.square(
+        key: const Key('curse_blocks_questions_icon'),
+        dimension: 26,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Text(
+              'A',
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.0,
+                fontWeight: FontWeight.w800,
+                color: textColor,
+              ),
             ),
-            const SizedBox(width: 4),
-            IconButton.filledTonal(
-              style: isJetLag
-                  ? IconButton.styleFrom(
-                      backgroundColor: jetLagLightBlueTagColor,
-                      foregroundColor: Colors.white,
-                    )
-                  : null,
-              tooltip: 'Return',
-              visualDensity: VisualDensity.compact,
-              onPressed: onGoBack,
-              icon: const Icon(Icons.arrow_back, size: 18),
+            const Icon(
+              Icons.block,
+              size: 26,
+              color: Color(0xFFFF4D4F),
             ),
           ],
         ),

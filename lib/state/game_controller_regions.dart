@@ -39,6 +39,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         _draftMatchingMode = null;
         _draftMatchingLandmarkCategory = null;
         _draftPreviewDistrict = null;
+        _draftPreviewCity = null;
         _draftPreviewTentacleCategory = null;
         _pendingSeekerReturnSheet = null;
       default:
@@ -76,9 +77,12 @@ mixin _GameControllerRegions on _GameControllerBase {
         final returnToOtherSheet = _pendingSeekerReturnSheet != null &&
             _pendingSeekerReturnSheet != QuestionMapPreviewType.measuring;
         if (returnToOtherSheet) {
-          if (_pendingSeekerReturnSheet == QuestionMapPreviewType.matching &&
-              _draftMatchingMode == MatchingPreviewMode.district) {
-            _draftPreviewDistrict = findDistrictForPoint(point);
+          if (_pendingSeekerReturnSheet == QuestionMapPreviewType.matching) {
+            if (_draftMatchingMode == MatchingPreviewMode.district) {
+              _draftPreviewDistrict = findDistrictForPoint(point);
+            } else if (_draftMatchingMode == MatchingPreviewMode.city) {
+              _draftPreviewCity = findCityForPoint(point);
+            }
           }
           _activeTool = MapPlacementTool.none;
         } else {
@@ -248,6 +252,7 @@ mixin _GameControllerRegions on _GameControllerBase {
     final region = SelectedRegion(
       id: place.id,
       name: place.name,
+      placeType: place.placeType,
       points: points,
     );
 
@@ -259,16 +264,20 @@ mixin _GameControllerRegions on _GameControllerBase {
           ];
 
     _resetRegionLoadTracking();
+    final restored = _restoreDataFromCachedRegions(updatedRegions);
     await _updateActiveGame(
       _activeGame.copyWith(
         selectedRegions: updatedRegions,
         gameAreaPoints: updatedRegions.first.points,
-        districts: const [],
-        apiStations: const [],
-        cachedLandmarks: const {},
-        waterFeatures: const [],
-        clearElevationGrid: true,
-        clearStationsFetchedAt: true,
+        districts: restored.districts,
+        cities: restored.cities,
+        apiStations: restored.stations,
+        cachedLandmarks: restored.landmarks,
+        waterFeatures: restored.waterFeatures,
+        elevationGrid: restored.elevationGrid,
+        clearElevationGrid: restored.elevationGrid == null,
+        stationsFetchedAt: restored.stations.isNotEmpty ? DateTime.now() : null,
+        clearStationsFetchedAt: restored.stations.isEmpty,
       ),
       recompute: true,
     );
@@ -277,7 +286,9 @@ mixin _GameControllerRegions on _GameControllerBase {
     notifyListeners();
   }
 
-  Future<List<DistrictBoundary>> fetchDistrictsInRegion() async {
+  Future<List<DistrictBoundary>> fetchDistrictsInRegion({
+    void Function(String status)? onProgress,
+  }) async {
     if (isSetupLocked || _isFetchingDistricts) return _activeGame.districts;
     final polys = _activeGame.effectiveRegionPolygons;
     if (polys.isEmpty) return const [];
@@ -285,14 +296,21 @@ mixin _GameControllerRegions on _GameControllerBase {
     _isFetchingDistricts = true;
     notifyListeners();
     try {
-      final fetched = await _regionSearchService.fetchDistrictsInRegions(polys);
+      final fetched = await _regionSearchService.fetchDistrictsAndCitiesInRegions(
+        polys,
+        onProgress: onProgress,
+      );
       if (_isDisposed) return const [];
       if (_activeGame.effectiveRegionPolygons.isNotEmpty) {
         await _updateActiveGame(
-          _activeGame.copyWith(districts: fetched),
+          _activeGame.copyWith(
+            districts: fetched.districts,
+            cities: fetched.cities,
+          ),
         );
+        await _syncActiveRegionsToCache();
       }
-      return fetched;
+      return fetched.districts;
     } finally {
       _isFetchingDistricts = false;
       if (!_isDisposed) {
@@ -305,13 +323,16 @@ mixin _GameControllerRegions on _GameControllerBase {
   Future<void> setStationsAndDistrictsForTest({
     List<TrainStation>? stations,
     List<DistrictBoundary>? districts,
+    List<DistrictBoundary>? cities,
   }) async {
     await _updateActiveGame(
       _activeGame.copyWith(
         apiStations: stations,
         districts: districts,
+        cities: cities,
       ),
     );
+    await _syncActiveRegionsToCache();
     notifyListeners();
   }
 
@@ -343,6 +364,20 @@ mixin _GameControllerRegions on _GameControllerBase {
                   ),
             )
             .toList();
+    final filteredCities = remainingPolys.isEmpty
+        ? const <DistrictBoundary>[]
+        : _activeGame.cities
+            .where(
+              (c) =>
+                  c.points.length >= 3 &&
+                  remainingPolys.any(
+                    (poly) => MapGeometryEngine.isPointInRing(
+                      RegionSearchService.ringCentroid(c.points),
+                      poly,
+                    ),
+                  ),
+            )
+            .toList();
 
     _resetRegionLoadTracking();
     await _updateActiveGame(
@@ -351,6 +386,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         gameAreaPoints:
             updatedRegions.isEmpty ? const [] : updatedRegions.first.points,
         districts: filteredDistricts,
+        cities: filteredCities,
         apiStations: filteredStations,
         cachedLandmarks: updatedRegions.isEmpty
             ? const {}
@@ -416,6 +452,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         gameAreaPoints: const [],
         selectedRegions: const [],
         districts: const [],
+        cities: const [],
         apiStations: const [],
         cachedLandmarks: const {},
         waterFeatures: const [],
@@ -470,6 +507,7 @@ mixin _GameControllerRegions on _GameControllerBase {
           showStationsOnMap: true,
         ),
       );
+      await _syncActiveRegionsToCache();
     } else {
       _stationFetchError = result.errorMessage;
     }
@@ -675,14 +713,17 @@ mixin _GameControllerRegions on _GameControllerBase {
     MatchingPreviewMode? mode,
     MeasuringCategory? landmarkCategory,
     DistrictBoundary? district,
+    DistrictBoundary? city,
   }) {
     final changed = _draftMatchingMode != mode ||
         _draftMatchingLandmarkCategory != landmarkCategory ||
-        _draftPreviewDistrict?.id != district?.id;
+        _draftPreviewDistrict?.id != district?.id ||
+        _draftPreviewCity?.id != city?.id;
     if (!changed) return;
     _draftMatchingMode = mode;
     _draftMatchingLandmarkCategory = landmarkCategory;
     _draftPreviewDistrict = district;
+    _draftPreviewCity = city;
     notifyListeners();
   }
 
@@ -694,6 +735,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         _draftMatchingMode == null &&
         _draftMatchingLandmarkCategory == null &&
         _draftPreviewDistrict == null &&
+        _draftPreviewCity == null &&
         !clearedPreview) {
       return;
     }
@@ -701,6 +743,7 @@ mixin _GameControllerRegions on _GameControllerBase {
     _draftMatchingMode = null;
     _draftMatchingLandmarkCategory = null;
     _draftPreviewDistrict = null;
+    _draftPreviewCity = null;
     _pendingSeekerReturnSheet = null;
     if (clearedPreview) _activeQuestionPreview = null;
     notifyListeners();
@@ -872,6 +915,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         await _updateActiveGame(
           _activeGame.copyWith(cachedLandmarks: nextCache),
         );
+        await _syncActiveRegionsToCache();
       }
     }
     notifyListeners();
@@ -981,6 +1025,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         elevationGrid: nextElevationGrid,
       ),
     );
+    await _syncActiveRegionsToCache();
     _isFetchingLandmarks = false;
     _landmarkFetchStatus = null;
     notifyListeners();
@@ -1153,6 +1198,7 @@ mixin _GameControllerRegions on _GameControllerBase {
               elevationGrid: nextElevationGrid,
             ),
           );
+          await _syncActiveRegionsToCache();
           notifyListeners();
         }
         _isFetchingLandmarks = false;
@@ -1188,6 +1234,7 @@ mixin _GameControllerRegions on _GameControllerBase {
       _activeGame.copyWith(
         apiStations: const [],
         districts: const [],
+        cities: const [],
         cachedLandmarks: const {},
         waterFeatures: const [],
         clearElevationGrid: true,
@@ -1209,6 +1256,7 @@ mixin _GameControllerRegions on _GameControllerBase {
     );
     if (!res.isSuccess || res.grid == null) return null;
     await _updateActiveGame(_activeGame.copyWith(elevationGrid: res.grid));
+    await _syncActiveRegionsToCache();
     return res.grid;
   }
 
@@ -1257,11 +1305,490 @@ mixin _GameControllerRegions on _GameControllerBase {
     _draftMatchingMode = null;
     _draftMatchingLandmarkCategory = null;
     _draftPreviewDistrict = null;
+    _draftPreviewCity = null;
     _draftPreviewTentacleCategory = null;
+    _draftQuestionNotes.clear();
     _activeQuestionPreview = null;
     _pendingSeekerReturnSheet = null;
     _activeTool = MapPlacementTool.none;
     notifyListeners();
   }
 
+  // ---------------------------------------------------------------------------
+  // Offline Cached Region / City Data Management
+  // ---------------------------------------------------------------------------
+
+  @override
+  Future<void> _seedCachedRegionsFromGames() async {
+    var added = false;
+    for (final game in _games) {
+      if (_mergeGameRegionsIntoCache(game)) {
+        added = true;
+      }
+    }
+    if (added) {
+      await _storage.saveCachedRegions(_cachedRegions);
+    }
+  }
+
+  Future<void> _syncActiveRegionsToCache() async {
+    if (_mergeGameRegionsIntoCache(_activeGame)) {
+      await _storage.saveCachedRegions(_cachedRegions);
+    }
+  }
+
+  bool _mergeGameRegionsIntoCache(JetLagGame game) {
+    if (game.selectedRegions.isEmpty) return false;
+    final hasAnyData = game.apiStations.isNotEmpty ||
+        game.districts.isNotEmpty ||
+        game.cities.isNotEmpty ||
+        game.cachedLandmarks.isNotEmpty ||
+        game.waterFeatures.isNotEmpty ||
+        game.elevationGrid != null;
+    if (!hasAnyData) return false;
+
+    final singleRegion = game.selectedRegions.length == 1;
+    var changed = false;
+    for (final r in game.selectedRegions) {
+      bool pointInRegion(GeoPoint pt) =>
+          singleRegion ||
+          (r.points.length >= 3 && MapGeometryEngine.isPointInRing(pt, r.points));
+
+      final stations = [
+        for (final s in game.apiStations)
+          if (pointInRegion(s.location)) s,
+      ];
+      final districts = [
+        for (final d in game.districts)
+          if (singleRegion ||
+              (d.points.length >= 3 &&
+                  pointInRegion(RegionSearchService.ringCentroid(d.points))))
+            d,
+      ];
+      final cities = [
+        for (final c in game.cities)
+          if (singleRegion ||
+              (c.points.length >= 3 &&
+                  pointInRegion(RegionSearchService.ringCentroid(c.points))))
+            c,
+      ];
+      final landmarks = <String, List<LandmarkPin>>{};
+      game.cachedLandmarks.forEach((catKey, pins) {
+        final filtered = [
+          for (final p in pins)
+            if (pointInRegion(p.location)) p,
+        ];
+        if (filtered.isNotEmpty) {
+          landmarks[catKey] = filtered;
+        }
+      });
+      final water = [
+        for (final wf in game.waterFeatures)
+          if (singleRegion ||
+              (wf.polylines.isNotEmpty &&
+                  wf.polylines.first.isNotEmpty &&
+                  pointInRegion(wf.polylines.first.first)))
+            wf,
+      ];
+
+      final entry = CachedRegionData(
+        id: r.id,
+        name: r.name,
+        placeType: r.placeType,
+        points: List<GeoPoint>.from(r.points),
+        updatedAt: DateTime.now(),
+        stations: stations,
+        districts: districts,
+        cities: cities,
+        landmarks: landmarks,
+        waterFeatures: water,
+        elevationGrid: game.elevationGrid,
+      );
+      if (!entry.hasLoadedData) continue;
+
+      final idx = _cachedRegions.indexWhere((c) => c.id == r.id);
+      if (idx >= 0) {
+        _cachedRegions[idx] = entry;
+      } else {
+        _cachedRegions.insert(0, entry);
+      }
+      changed = true;
+    }
+    if (changed) {
+      _cachedRegions.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    }
+    return changed;
+  }
+
+  ({
+    List<TrainStation> stations,
+    List<DistrictBoundary> districts,
+    List<DistrictBoundary> cities,
+    Map<String, List<LandmarkPin>> landmarks,
+    List<WaterFeature> waterFeatures,
+    ElevationGrid? elevationGrid,
+  }) _restoreDataFromCachedRegions(List<SelectedRegion> regions) {
+    final stationById = <String, TrainStation>{};
+    final districtById = <String, DistrictBoundary>{};
+    final cityById = <String, DistrictBoundary>{};
+    final landmarks = <String, List<LandmarkPin>>{};
+    final landmarkSeen = <String, Set<LandmarkPin>>{};
+    final waterById = <String, WaterFeature>{};
+    ElevationGrid? elev;
+
+    for (final r in regions) {
+      final cached = _cachedRegions.where((c) => c.id == r.id).firstOrNull;
+      if (cached == null) continue;
+      for (final s in cached.stations) {
+        stationById[s.id] = s;
+      }
+      for (final d in cached.districts) {
+        districtById[d.id] = d;
+      }
+      for (final c in cached.cities) {
+        cityById[c.id] = c;
+      }
+      cached.landmarks.forEach((cat, pins) {
+        final target = landmarks.putIfAbsent(cat, () => <LandmarkPin>[]);
+        final seen = landmarkSeen.putIfAbsent(cat, () => <LandmarkPin>{});
+        for (final p in pins) {
+          if (seen.add(p)) target.add(p);
+        }
+      });
+      for (final wf in cached.waterFeatures) {
+        waterById[wf.id] = wf;
+      }
+      elev ??= cached.elevationGrid;
+    }
+
+    return (
+      stations: stationById.values.toList(),
+      districts: districtById.values.toList(),
+      cities: cityById.values.toList(),
+      landmarks: landmarks,
+      waterFeatures: waterById.values.toList(),
+      elevationGrid: elev,
+    );
+  }
+
+  Future<void> _updateCachedRegion(
+    String regionId,
+    CachedRegionData Function(CachedRegionData current) transform, {
+    bool invalidateHttpCache = true,
+  }) async {
+    final idx = _cachedRegions.indexWhere((r) => r.id == regionId);
+    if (idx < 0) return;
+    final updated = transform(_cachedRegions[idx]).copyWith(
+      updatedAt: DateTime.now(),
+    );
+    _cachedRegions[idx] = updated;
+    await _storage.saveCachedRegions(_cachedRegions);
+    if (invalidateHttpCache) {
+      unawaited(_apiCache.clearAll());
+    }
+    await _syncActiveGameWithCachedRegions(updatedRegion: updated);
+    notifyListeners();
+  }
+
+  Future<void> _syncActiveGameWithCachedRegions({
+    CachedRegionData? updatedRegion,
+  }) async {
+    if (isSetupLocked) return;
+    final regions = _activeGame.selectedRegions;
+    if (regions.isEmpty) return;
+
+    var updatedRegions = regions;
+    if (updatedRegion != null) {
+      updatedRegions = [
+        for (final r in regions)
+          if (r.id == updatedRegion.id)
+            r.copyWith(name: updatedRegion.name)
+          else
+            r,
+      ];
+    }
+    final touchesActive = updatedRegion == null ||
+        regions.any((r) => r.id == updatedRegion.id);
+    if (!touchesActive) return;
+
+    final restored = _restoreDataFromCachedRegions(updatedRegions);
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        selectedRegions: updatedRegions,
+        apiStations: restored.stations,
+        districts: restored.districts,
+        cities: restored.cities,
+        cachedLandmarks: restored.landmarks,
+        waterFeatures: restored.waterFeatures,
+        elevationGrid: restored.elevationGrid,
+        clearElevationGrid: restored.elevationGrid == null,
+      ),
+    );
+  }
+
+  Future<void> renameCachedRegion(String regionId, String newName) async {
+    final clean = newName.trim();
+    if (clean.isEmpty) return;
+    final oldName = _cachedRegions
+        .where((r) => r.id == regionId)
+        .firstOrNull
+        ?.name;
+    await _updateCachedRegion(
+      regionId,
+      (c) => c.copyWith(name: clean),
+      invalidateHttpCache: false,
+    );
+    if (oldName != null && oldName != clean) {
+      final updatedRecent = _recentRegionSearches
+          .map((q) => q == oldName ? clean : q)
+          .toList();
+      _recentRegionSearches = updatedRecent;
+      await _storage.saveRecentRegionSearches(updatedRecent);
+      notifyListeners();
+    }
+  }
+
+  Future<void> deleteCachedRegion(String regionId) async {
+    final existed = _cachedRegions.any((r) => r.id == regionId);
+    if (!existed) return;
+    _cachedRegions.removeWhere((r) => r.id == regionId);
+    notifyListeners();
+    await _storage.saveCachedRegions(_cachedRegions);
+    await _apiCache.clearAll();
+    if (!isSetupLocked &&
+        _activeGame.selectedRegions.any((r) => r.id == regionId)) {
+      final restored =
+          _restoreDataFromCachedRegions(_activeGame.selectedRegions);
+      await _updateActiveGame(
+        _activeGame.copyWith(
+          apiStations: restored.stations,
+          districts: restored.districts,
+          cities: restored.cities,
+          cachedLandmarks: restored.landmarks,
+          waterFeatures: restored.waterFeatures,
+          elevationGrid: restored.elevationGrid,
+          clearElevationGrid: restored.elevationGrid == null,
+        ),
+      );
+    }
+    notifyListeners();
+  }
+
+  Future<void> clearAllCachedData() async {
+    _cachedRegions.clear();
+    _loadedEmptyRegionAspects.clear();
+    notifyListeners();
+    await _storage.saveCachedRegions(const []);
+    await _apiCache.clearAll();
+    if (!isSetupLocked && _activeGame.hasGameArea) {
+      await _updateActiveGame(
+        _activeGame.copyWith(
+          apiStations: const [],
+          districts: const [],
+          cities: const [],
+          cachedLandmarks: const {},
+          waterFeatures: const [],
+          clearElevationGrid: true,
+          clearStationsFetchedAt: true,
+        ),
+      );
+      notifyListeners();
+    }
+  }
+
+  Future<void> renameCachedStation(
+    String regionId,
+    String stationId,
+    String newName, {
+    GeoPoint? location,
+  }) async {
+    final clean = newName.trim();
+    if (clean.isEmpty) return;
+    await _updateCachedRegion(
+      regionId,
+      (c) => c.copyWith(
+        stations: [
+          for (final s in c.stations)
+            if (s.id == stationId)
+              s.copyWith(name: clean, location: location ?? s.location)
+            else
+              s,
+        ],
+      ),
+    );
+  }
+
+  Future<void> deleteCachedStation(String regionId, String stationId) =>
+      _updateCachedRegion(
+        regionId,
+        (c) => c.copyWith(
+          stations: c.stations.where((s) => s.id != stationId).toList(),
+        ),
+      );
+
+  Future<void> clearCachedRegionStations(String regionId) =>
+      _updateCachedRegion(
+        regionId,
+        (c) => c.copyWith(stations: const []),
+      );
+
+  Future<void> renameCachedDistrict(
+    String regionId,
+    String districtId,
+    String newName,
+  ) async {
+    final clean = newName.trim();
+    if (clean.isEmpty) return;
+    await _updateCachedRegion(
+      regionId,
+      (c) => c.copyWith(
+        districts: [
+          for (final d in c.districts)
+            if (d.id == districtId)
+              DistrictBoundary(id: d.id, name: clean, points: d.points)
+            else
+              d,
+        ],
+      ),
+    );
+  }
+
+  Future<void> deleteCachedDistrict(String regionId, String districtId) =>
+      _updateCachedRegion(
+        regionId,
+        (c) => c.copyWith(
+          districts: c.districts.where((d) => d.id != districtId).toList(),
+        ),
+      );
+
+  Future<void> clearCachedRegionDistricts(String regionId) =>
+      _updateCachedRegion(
+        regionId,
+        (c) => c.copyWith(districts: const []),
+      );
+
+  Future<void> renameCachedCity(
+    String regionId,
+    String cityId,
+    String newName,
+  ) async {
+    final clean = newName.trim();
+    if (clean.isEmpty) return;
+    await _updateCachedRegion(
+      regionId,
+      (c) => c.copyWith(
+        cities: [
+          for (final ct in c.cities)
+            if (ct.id == cityId)
+              DistrictBoundary(id: ct.id, name: clean, points: ct.points)
+            else
+              ct,
+        ],
+      ),
+    );
+  }
+
+  Future<void> deleteCachedCity(String regionId, String cityId) =>
+      _updateCachedRegion(
+        regionId,
+        (c) => c.copyWith(
+          cities: c.cities.where((ct) => ct.id != cityId).toList(),
+        ),
+      );
+
+  Future<void> clearCachedRegionCities(String regionId) =>
+      _updateCachedRegion(
+        regionId,
+        (c) => c.copyWith(cities: const []),
+      );
+
+  Future<void> renameCachedLandmark(
+    String regionId,
+    String categoryKey,
+    int index,
+    String newName, {
+    GeoPoint? location,
+  }) async {
+    final clean = newName.trim();
+    if (clean.isEmpty) return;
+    await _updateCachedRegion(regionId, (c) {
+      final list = List<LandmarkPin>.from(c.landmarks[categoryKey] ?? const []);
+      if (index < 0 || index >= list.length) return c;
+      list[index] = LandmarkPin(
+        name: clean,
+        location: location ?? list[index].location,
+      );
+      final next = Map<String, List<LandmarkPin>>.from(c.landmarks)
+        ..[categoryKey] = list;
+      return c.copyWith(landmarks: next);
+    });
+  }
+
+  Future<void> deleteCachedLandmark(
+    String regionId,
+    String categoryKey,
+    int index,
+  ) =>
+      _updateCachedRegion(regionId, (c) {
+        final list = List<LandmarkPin>.from(c.landmarks[categoryKey] ?? const []);
+        if (index < 0 || index >= list.length) return c;
+        list.removeAt(index);
+        final next = Map<String, List<LandmarkPin>>.from(c.landmarks);
+        if (list.isEmpty) {
+          next.remove(categoryKey);
+        } else {
+          next[categoryKey] = list;
+        }
+        return c.copyWith(landmarks: next);
+      });
+
+  Future<void> clearCachedRegionLandmarkCategory(
+    String regionId,
+    String categoryKey,
+  ) =>
+      _updateCachedRegion(regionId, (c) {
+        final next = Map<String, List<LandmarkPin>>.from(c.landmarks)
+          ..remove(categoryKey);
+        return c.copyWith(landmarks: next);
+      });
+
+  Future<void> renameCachedWaterFeature(
+    String regionId,
+    int index,
+    String newName,
+  ) async {
+    final clean = newName.trim();
+    if (clean.isEmpty) return;
+    await _updateCachedRegion(regionId, (c) {
+      final list = List<WaterFeature>.from(c.waterFeatures);
+      if (index < 0 || index >= list.length) return c;
+      final old = list[index];
+      list[index] = WaterFeature(
+        id: old.id,
+        name: clean,
+        polylines: old.polylines,
+      );
+      return c.copyWith(waterFeatures: list);
+    });
+  }
+
+  Future<void> deleteCachedWaterFeature(String regionId, int index) =>
+      _updateCachedRegion(regionId, (c) {
+        final list = List<WaterFeature>.from(c.waterFeatures);
+        if (index < 0 || index >= list.length) return c;
+        list.removeAt(index);
+        return c.copyWith(waterFeatures: list);
+      });
+
+  Future<void> clearCachedRegionWaterFeatures(String regionId) =>
+      _updateCachedRegion(
+        regionId,
+        (c) => c.copyWith(waterFeatures: const []),
+      );
+
+  Future<void> clearCachedRegionElevation(String regionId) =>
+      _updateCachedRegion(
+        regionId,
+        (c) => c.copyWith(clearElevationGrid: true),
+      );
 }

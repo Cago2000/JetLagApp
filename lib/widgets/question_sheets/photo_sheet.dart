@@ -28,11 +28,21 @@ class _PhotoSheet extends StatefulWidget {
 
 class _PhotoSheetState extends State<_PhotoSheet> {
   PhotoCategory _category = PhotoCategory.aTree;
-  final TextEditingController _notesController = TextEditingController();
+  late final TextEditingController _notesController;
+
+  void _syncNotesDraft() {
+    widget.controller.setDraftQuestionNotes(
+      QuestionType.photo,
+      _notesController.text,
+    );
+  }
 
   @override
   void initState() {
     super.initState();
+    _notesController = TextEditingController(
+      text: widget.controller.draftQuestionNotes(QuestionType.photo),
+    )..addListener(_syncNotesDraft);
     final enabled = widget.controller.activeGame.enabledPhotoCategories;
     if (enabled.isNotEmpty && !enabled.contains(_category)) {
       _category = enabled.first;
@@ -41,6 +51,7 @@ class _PhotoSheetState extends State<_PhotoSheet> {
 
   @override
   void dispose() {
+    _notesController.removeListener(_syncNotesDraft);
     _notesController.dispose();
     super.dispose();
   }

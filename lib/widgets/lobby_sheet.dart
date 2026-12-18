@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../models/game_models.dart';
@@ -104,6 +106,8 @@ class LobbyPanel extends StatefulWidget {
 class _LobbyPanelState extends State<LobbyPanel> {
   late final TextEditingController _roomController;
   late final TextEditingController _nameController;
+  late final FocusNode _nameFocusNode;
+  Timer? _nameSyncDebounce;
 
   @override
   void initState() {
@@ -111,6 +115,47 @@ class _LobbyPanelState extends State<LobbyPanel> {
     final lobby = widget.controller.lobby;
     _roomController = TextEditingController(text: lobby.roomCode);
     _nameController = TextEditingController(text: lobby.playerName);
+    _nameFocusNode = FocusNode()..addListener(_handleNameFocusChange);
+  }
+
+  void _handleNameFocusChange() {
+    if (_nameFocusNode.hasFocus || widget.controller.isPlayerNameLocked) return;
+    _nameSyncDebounce?.cancel();
+    _nameSyncDebounce = null;
+    final trimmed = _nameController.text.trim();
+    if (_nameController.text != trimmed) {
+      _nameController.text = trimmed;
+    }
+    unawaited(_commitNameAndPublish(trimmed));
+  }
+
+  Future<void> _commitNameAndPublish(String name) async {
+    await widget.controller.updateLobbyConfig(playerName: name);
+    final lobby = widget.controller.lobby;
+    if (lobby.enabled &&
+        lobby.liveSyncEnabled &&
+        lobby.roomCode.trim().isNotEmpty) {
+      await widget.controller.publishLobbyPresence();
+    }
+  }
+
+  void _scheduleNamePresencePublish() {
+    _nameSyncDebounce?.cancel();
+    final lobby = widget.controller.lobby;
+    if (!lobby.enabled ||
+        !lobby.liveSyncEnabled ||
+        lobby.roomCode.trim().isEmpty) {
+      return;
+    }
+    _nameSyncDebounce = Timer(const Duration(milliseconds: 600), () {
+      if (!mounted) return;
+      final current = widget.controller.lobby;
+      if (current.enabled &&
+          current.liveSyncEnabled &&
+          current.roomCode.trim().isNotEmpty) {
+        unawaited(widget.controller.publishLobbyPresence());
+      }
+    });
   }
 
   @override
@@ -121,14 +166,25 @@ class _LobbyPanelState extends State<LobbyPanel> {
         !FocusScope.of(context).hasPrimaryFocus) {
       _roomController.text = lobby.roomCode;
     }
-    if (_nameController.text != lobby.playerName &&
-        !FocusScope.of(context).hasPrimaryFocus) {
+    if (_nameController.text != lobby.playerName && !_nameFocusNode.hasFocus) {
       _nameController.text = lobby.playerName;
     }
   }
 
   @override
   void dispose() {
+    final hadPendingPublish = _nameSyncDebounce?.isActive ?? false;
+    _nameSyncDebounce?.cancel();
+    _nameFocusNode.removeListener(_handleNameFocusChange);
+    _nameFocusNode.dispose();
+    if (hadPendingPublish) {
+      final lobby = widget.controller.lobby;
+      if (lobby.enabled &&
+          lobby.liveSyncEnabled &&
+          lobby.roomCode.trim().isNotEmpty) {
+        unawaited(widget.controller.publishLobbyPresence());
+      }
+    }
     _roomController.dispose();
     _nameController.dispose();
     super.dispose();
@@ -229,11 +285,57 @@ class _LobbyPanelState extends State<LobbyPanel> {
         ? lobby.seekerGroupGps
         : lobby.hiderGroupGps;
     final isHostMode = lobby.isHost;
-    final canEditRoomCode = !controller.isRoomCodeLocked;
+    final canEditRoomCode = isHostMode && !controller.isRoomCodeLocked;
     final canEditPlayerName = !controller.isPlayerNameLocked;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final fieldStyle = isDark ? const TextStyle(color: Colors.white) : null;
-    final fieldFill = isDark ? const Color(0xFF283A4E) : null;
+    InputDecoration buildLobbyFieldDecoration({
+      required String labelText,
+      required String hintText,
+      required bool enabled,
+      String? counterText,
+    }) {
+      final mutedBorderColor = isDark
+          ? Colors.white.withValues(alpha: 0.16)
+          : Colors.black.withValues(alpha: 0.18);
+      final mutedLabelColor = isDark
+          ? Colors.white.withValues(alpha: 0.45)
+          : Theme.of(context).disabledColor;
+      return InputDecoration(
+        labelText: labelText,
+        labelStyle: enabled
+            ? (isDark ? const TextStyle(color: Color(0xFFD1D5DB)) : null)
+            : TextStyle(color: mutedLabelColor),
+        hintText: hintText,
+        counterText: counterText,
+        filled: true,
+        fillColor: enabled
+            ? (isDark
+                ? const Color(0xFF283A4E)
+                : Theme.of(context).colorScheme.surface)
+            : (isDark
+                ? const Color(0xFF1A2634)
+                : Theme.of(context)
+                    .colorScheme
+                    .surfaceContainerHighest
+                    .withValues(alpha: 0.55)),
+        border: const OutlineInputBorder(),
+        disabledBorder: OutlineInputBorder(
+          borderSide: BorderSide(color: mutedBorderColor),
+        ),
+        isDense: true,
+      );
+    }
+
+    TextStyle? lobbyFieldStyle(bool enabled) {
+      if (!enabled) {
+        return TextStyle(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.48)
+              : Theme.of(context).disabledColor,
+        );
+      }
+      return isDark ? const TextStyle(color: Colors.white) : null;
+    }
 
     final content = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -252,18 +354,12 @@ class _LobbyPanelState extends State<LobbyPanel> {
                         autocorrect: false,
                         enableSuggestions: false,
                         maxLength: 14,
-                        style: fieldStyle,
-                        decoration: InputDecoration(
+                        style: lobbyFieldStyle(canEditRoomCode),
+                        decoration: buildLobbyFieldDecoration(
                           labelText: 'Room Code',
-                          labelStyle: isDark
-                              ? const TextStyle(color: Color(0xFFD1D5DB))
-                              : null,
                           hintText: 'e.g. K7M2QX9TPA',
+                          enabled: canEditRoomCode,
                           counterText: '',
-                          filled: isDark,
-                          fillColor: fieldFill,
-                          border: const OutlineInputBorder(),
-                          isDense: true,
                         ),
                         onSubmitted: !canEditRoomCode
                             ? null
@@ -344,18 +440,12 @@ class _LobbyPanelState extends State<LobbyPanel> {
                         autocorrect: false,
                         enableSuggestions: false,
                         maxLength: 500,
-                        style: fieldStyle,
-                        decoration: InputDecoration(
+                        style: lobbyFieldStyle(canEditRoomCode),
+                        decoration: buildLobbyFieldDecoration(
                           labelText: 'Room Code',
-                          labelStyle: isDark
-                              ? const TextStyle(color: Color(0xFFD1D5DB))
-                              : null,
                           hintText: 'e.g. K7M2QX9TPA',
+                          enabled: canEditRoomCode,
                           counterText: '',
-                          filled: isDark,
-                          fillColor: fieldFill,
-                          border: const OutlineInputBorder(),
-                          isDense: true,
                         ),
                         onSubmitted: canEditRoomCode ? _joinFromInput : null,
                       ),
@@ -397,26 +487,24 @@ class _LobbyPanelState extends State<LobbyPanel> {
             ],
             TextField(
                 controller: _nameController,
+                focusNode: _nameFocusNode,
                 enabled: canEditPlayerName,
-                style: fieldStyle,
-                decoration: InputDecoration(
+                style: lobbyFieldStyle(canEditPlayerName),
+                decoration: buildLobbyFieldDecoration(
                   labelText: 'Your Player Name',
-                  labelStyle: isDark ? const TextStyle(color: Color(0xFFD1D5DB)) : null,
                   hintText: 'e.g. Alex',
-                  filled: isDark,
-                  fillColor: fieldFill,
-                  border: const OutlineInputBorder(),
-                  isDense: true,
+                  enabled: canEditPlayerName,
                 ),
                 onChanged: canEditPlayerName
-                    ? (val) => controller.updateLobbyConfig(playerName: val)
+                    ? (val) {
+                        controller.updateLobbyConfig(playerName: val);
+                        _scheduleNamePresencePublish();
+                      }
                     : null,
                 onSubmitted: canEditPlayerName
                     ? (val) async {
-                        await controller.updateLobbyConfig(
-                          playerName: val.trim(),
-                        );
-                        await controller.publishLobbyPresence();
+                        _nameSyncDebounce?.cancel();
+                        await _commitNameAndPublish(val.trim());
                       }
                     : null,
               ),

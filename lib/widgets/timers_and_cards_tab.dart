@@ -224,7 +224,7 @@ class TimersAndCardsTab extends StatelessWidget {
                                         ),
                                         if (curse.effectiveBlocksQuestions) ...[
                                           const SizedBox(width: 10),
-                                          const _NoQuestionsBlockedIcon(),
+                                          const NoQuestionsBlockedIcon(),
                                         ],
                                       ],
                                     ),
@@ -355,7 +355,7 @@ class TimersAndCardsTab extends StatelessWidget {
                             child: Text(tpl.description),
                           ),
                           trailing: tpl.effectiveBlocksQuestions
-                              ? const _NoQuestionsBlockedIcon()
+                              ? const NoQuestionsBlockedIcon()
                               : null,
                           onTap: () async {
                             await controller.addCardFromCatalog(tpl);
@@ -446,41 +446,6 @@ class TimersAndCardsTab extends StatelessWidget {
     );
     nameCtrl.dispose();
     descCtrl.dispose();
-  }
-}
-
-class _NoQuestionsBlockedIcon extends StatelessWidget {
-  const _NoQuestionsBlockedIcon();
-
-  @override
-  Widget build(BuildContext context) {
-    final textColor = Theme.of(context).colorScheme.onSurface;
-    return Tooltip(
-      message: 'Cannot ask questions while active',
-      child: SizedBox.square(
-        key: const Key('curse_blocks_questions_icon'),
-        dimension: 26,
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            Text(
-              'A',
-              style: TextStyle(
-                fontSize: 13,
-                height: 1.0,
-                fontWeight: FontWeight.w800,
-                color: textColor,
-              ),
-            ),
-            const Icon(
-              Icons.block,
-              size: 26,
-              color: Color(0xFFFF4D4F),
-            ),
-          ],
-        ),
-      ),
-    );
   }
 }
 

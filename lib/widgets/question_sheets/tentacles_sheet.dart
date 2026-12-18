@@ -32,11 +32,21 @@ class _TentaclesSheet extends StatefulWidget {
 
 class _TentaclesSheetState extends State<_TentaclesSheet> {
   TentacleCategory _category = TentacleCategory.museums;
-  final TextEditingController _notesController = TextEditingController();
+  late final TextEditingController _notesController;
+
+  void _syncNotesDraft() {
+    widget.controller.setDraftQuestionNotes(
+      QuestionType.tentacles,
+      _notesController.text,
+    );
+  }
 
   @override
   void initState() {
     super.initState();
+    _notesController = TextEditingController(
+      text: widget.controller.draftQuestionNotes(QuestionType.tentacles),
+    )..addListener(_syncNotesDraft);
     final enabled =
         widget.controller.activeGame.availableTentacleCategories;
     final savedCat = widget.controller.draftPreviewTentacleCategory;
@@ -54,6 +64,7 @@ class _TentaclesSheetState extends State<_TentaclesSheet> {
 
   @override
   void dispose() {
+    _notesController.removeListener(_syncNotesDraft);
     _notesController.dispose();
     super.dispose();
   }

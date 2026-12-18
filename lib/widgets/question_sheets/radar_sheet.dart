@@ -47,11 +47,21 @@ class _RadarSheetState extends State<_RadarSheet> {
   bool _customInKm = true;
   final TextEditingController _customController =
       TextEditingController(text: '2.5');
-  final TextEditingController _notesController = TextEditingController();
+  late final TextEditingController _notesController;
+
+  void _syncNotesDraft() {
+    widget.controller.setDraftQuestionNotes(
+      QuestionType.radar,
+      _notesController.text,
+    );
+  }
 
   @override
   void initState() {
     super.initState();
+    _notesController = TextEditingController(
+      text: widget.controller.draftQuestionNotes(QuestionType.radar),
+    )..addListener(_syncNotesDraft);
     final game = widget.controller.activeGame;
     final presets = game.enabledRadarPresetsMeters;
     final customEnabled = game.isCustomRadarEnabled;
@@ -89,6 +99,7 @@ class _RadarSheetState extends State<_RadarSheet> {
 
   @override
   void dispose() {
+    _notesController.removeListener(_syncNotesDraft);
     _customController.dispose();
     _notesController.dispose();
     super.dispose();

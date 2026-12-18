@@ -13,6 +13,7 @@ abstract class ApiCacheStore {
   Future<Uint8List?> read(String name);
   Future<void> write(String name, Uint8List data);
   Future<void> delete(String name);
+  Future<void> clearAll();
   Future<void> prune({required int maxBytes});
 }
 
@@ -103,6 +104,12 @@ class ApiCache {
   }
 
   bool _isFresh(CachedApiResponse e) => _now().difference(e.storedAt) < ttl;
+
+  Future<void> clearAll() async {
+    _memory.clear();
+    _memoryBytes = 0;
+    await _store?.clearAll();
+  }
 
   void _remember(String key, CachedApiResponse entry) {
     final old = _memory.remove(key);

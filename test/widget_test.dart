@@ -3385,6 +3385,13 @@ void main() {
     expect(find.text('Curse Played'), findsOneWidget);
     expect(find.text(curse.name), findsOneWidget);
     expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byKey(const Key('curse_blocks_questions_icon')),
+      ),
+      curse.effectiveBlocksQuestions ? findsOneWidget : findsNothing,
+    );
+    expect(
       find.descendant(of: find.byType(AlertDialog), matching: find.text('OK')),
       findsOneWidget,
     );
@@ -3392,6 +3399,24 @@ void main() {
     await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();
     expect(find.text('Curse Played'), findsNothing);
+
+    // Curse that forbids asking questions displays the crossed-A icon in the popup
+    final blockingCurse = CardCatalog.curses.firstWhere(
+      (c) => c.effectiveBlocksQuestions,
+    );
+    await hider.addCardFromCatalog(blockingCurse);
+    await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+    await tester.pumpAndSettle();
+    expect(find.text('Curse Played'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byKey(const Key('curse_blocks_questions_icon')),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
 
     hider.dispose();
     seeker.dispose();
@@ -5015,6 +5040,606 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Draw 6, Keep 4 (2x)'), findsOneWidget);
     expect(find.text('Draw 12, Keep 8 (4x)'), findsOneWidget);
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Switching bottom tabs does not animate theme transitions or blink',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = GameController(
+      locationService: _FakeLocationService(),
+    );
+    await controller.initialize();
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      5000,
+    );
+    await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+    await controller.setSetupComplete(true);
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        startOnMainMenu: false,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) =>
+            const SizedBox.expand(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final appWidget = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(appWidget.themeAnimationDuration, Duration.zero);
+    final navBar = tester.widget<NavigationBar>(find.byType(NavigationBar));
+    expect(navBar.animationDuration, Duration.zero);
+    final initialTheme = appWidget.theme;
+
+    for (final label in ['Questions', 'Curses', 'Settings', 'Map']) {
+      await tester.tap(find.text(label));
+      await tester.pump();
+    }
+
+    final afterAppWidget =
+        tester.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(identical(afterAppWidget.theme, initialTheme), isTrue);
+
+    // Back button pops through tab history instead of closing the app
+    await tester.tap(find.text('Questions'));
+    await tester.pump();
+    await tester.tap(find.text('Curses'));
+    await tester.pump();
+    expect(
+      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      2,
+    );
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(
+      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      1,
+    );
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(
+      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      0,
+    );
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Draft question note persists across map preview & dismiss until sent, and entire preview banner returns to sheet',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = GameController(
+      locationService: _FakeLocationService(),
+    );
+    await controller.initialize();
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      5000,
+    );
+    await controller.setStationSourceMode(StationSourceMode.custom);
+    await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+    await controller.setSetupComplete(true);
+    await controller.fetchCurrentLocation();
+    controller.setDebugDisableQuestionWait(true);
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        startOnMainMenu: false,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) =>
+            const SizedBox.expand(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open Radar sheet & type a note
+    await tester.tap(find.text('Radar'));
+    await tester.pumpAndSettle();
+    const noteLabel = 'Optional note (e.g. station name)';
+    await tester.enterText(
+      find.widgetWithText(TextField, noteLabel),
+      'Check clocktower',
+    );
+    await tester.pump();
+
+    // Tap Map preview button
+    await tester.tap(find.text('Map').last);
+    await tester.pumpAndSettle();
+    final previewBannerText = find.textContaining('Previewing Radar');
+    expect(previewBannerText, findsOneWidget);
+
+    // Tapping anywhere on the preview banner text returns to the question sheet
+    await tester.tap(previewBannerText);
+    await tester.pumpAndSettle();
+    expect(find.text('Radar Question'), findsOneWidget);
+    expect(
+      tester
+          .widget<TextField>(find.widgetWithText(TextField, noteLabel))
+          .controller
+          ?.text,
+      'Check clocktower',
+    );
+
+    // Dismiss without sending -> note still persists on reopen
+    Navigator.of(tester.element(find.text('Radar Question'))).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Radar'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextField>(find.widgetWithText(TextField, noteLabel))
+          .controller
+          ?.text,
+      'Check clocktower',
+    );
+
+    // Send question -> note is sent and cleared for the next question
+    final sendFinder = find.text('YES (Inside)');
+    await tester.scrollUntilVisible(
+      sendFinder,
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(sendFinder);
+    await tester.pumpAndSettle();
+    expect(controller.activeGame.questions.single.notes, 'Check clocktower');
+
+    await tester.tap(find.text('Radar'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextField>(find.widgetWithText(TextField, noteLabel))
+          .controller
+          ?.text,
+      isEmpty,
+    );
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Multi-city region shows Matching: City, formats pin info as [City]-[District], and hides City for single city',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = GameController(
+      locationService: _FakeLocationService(),
+    );
+    await controller.initialize();
+    await controller.createGame(name: 'Ruhr Test', size: GameSize.medium);
+    controller.setDebugDisableQuestionWait(true);
+    await controller.updateLobbyConfig(enabled: true, roomCode: 'JET-CITY');
+
+    const essenPoly = [
+      GeoPoint(51.40, 6.95),
+      GeoPoint(51.40, 7.08),
+      GeoPoint(51.50, 7.08),
+      GeoPoint(51.50, 6.95),
+    ];
+    const bochumPoly = [
+      GeoPoint(51.40, 7.12),
+      GeoPoint(51.40, 7.26),
+      GeoPoint(51.50, 7.26),
+      GeoPoint(51.50, 7.12),
+    ];
+    const frohnPoly = [
+      GeoPoint(51.43, 6.97),
+      GeoPoint(51.43, 7.01),
+      GeoPoint(51.46, 7.01),
+      GeoPoint(51.46, 6.97),
+    ];
+
+    // Single city: Matching: City must NOT be offered
+    await controller.applyRegionPlace(
+      const RegionPlace(
+        id: 'essen_only',
+        name: 'Essen',
+        displayName: 'Essen',
+        placeType: 'city',
+        center: GeoPoint(51.45, 7.01),
+        boundaryPolygon: essenPoly,
+        hasExactPolygon: true,
+      ),
+    );
+    await controller.setStationsAndDistrictsForTest(
+      districts: const [
+        DistrictBoundary(id: 'd_frohn', name: 'Frohnhausen', points: frohnPoly),
+      ],
+    );
+    expect(controller.activeGame.hasCityMatchingData, isFalse);
+
+    // Replace with Ruhrgebiet region + constituent cities
+    await controller.applyRegionPlace(
+      const RegionPlace(
+        id: 'ruhr',
+        name: 'Ruhrgebiet',
+        displayName: 'Ruhrgebiet',
+        placeType: 'region',
+        center: GeoPoint(51.45, 7.10),
+        boundaryPolygon: [
+          GeoPoint(51.38, 6.90),
+          GeoPoint(51.38, 7.30),
+          GeoPoint(51.52, 7.30),
+          GeoPoint(51.52, 6.90),
+        ],
+        hasExactPolygon: true,
+      ),
+      replaceExisting: true,
+    );
+    await controller.setStationsAndDistrictsForTest(
+      stations: const [
+        TrainStation(
+          id: 's_frohn',
+          name: 'Essen-Frohnhausen',
+          location: GeoPoint(51.445, 6.99),
+          source: StationSource.api,
+        ),
+      ],
+      districts: const [
+        DistrictBoundary(id: 'd_frohn', name: 'Frohnhausen', points: frohnPoly),
+      ],
+      cities: const [
+        DistrictBoundary(id: 'c_essen', name: 'Essen', points: essenPoly),
+        DistrictBoundary(id: 'c_bochum', name: 'Bochum', points: bochumPoly),
+      ],
+    );
+    await controller.completeSetup();
+    controller.setDraftMeasuringSeeker(const GeoPoint(51.445, 6.99));
+
+    var capturedPolygonCount = 0;
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) {
+          capturedPolygonCount = polygons.length;
+          return const SizedBox.expand();
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Pin info inside Ruhrgebiet resolves to Essen-Frohnhausen, not Ruhrgebiet-Frohnhausen
+    final info = controller.localLocationInfo(const GeoPoint(51.445, 6.99));
+    expect(info.placeLabel, 'Essen-Frohnhausen');
+
+    // Open Matching sheet -> City is available -> Preview on Map shows City outline & title
+    await tester.tap(find.text('Matching'));
+    await tester.pumpAndSettle();
+    expect(find.text('City'), findsOneWidget);
+    await tester.tap(find.text('City'));
+    await tester.pumpAndSettle();
+    expect(find.text('Matching: City'), findsOneWidget);
+    expect(find.text('Seeker city: Essen'), findsOneWidget);
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Map'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Previewing Matching: Essen'), findsOneWidget);
+    expect(capturedPolygonCount, greaterThan(0));
+
+    await tester.tap(find.text('Previewing Matching: Essen'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Send Question'));
+    await tester.pumpAndSettle();
+
+    final submitted = controller.activeGame.questions.single as MatchingQuestion;
+    expect(submitted.isCityBoundaryMatch, isTrue);
+    expect(submitted.title, 'Matching: City (Essen)');
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Player can join an active mid-round lobby with chosen name and team and immediately enter the round',
+      (WidgetTester tester) async {
+    final db = <String, dynamic>{};
+    var pushCounter = 0;
+    void setAt(List<String> segs, dynamic val) {
+      if (segs.isEmpty) return;
+      dynamic cur = db;
+      for (var i = 0; i < segs.length - 1; i++) {
+        final k = segs[i];
+        cur = (cur as Map<String, dynamic>)
+            .putIfAbsent(k, () => <String, dynamic>{});
+      }
+      (cur as Map<String, dynamic>)[segs.last] = val;
+    }
+
+    dynamic getAt(List<String> segs) {
+      dynamic cur = db;
+      for (final s in segs) {
+        if (cur is Map<String, dynamic> && cur.containsKey(s)) {
+          cur = cur[s];
+        } else {
+          return null;
+        }
+      }
+      return cur;
+    }
+
+    final client = MockClient((req) async {
+      var path = req.url.path;
+      if (path.endsWith('.json')) {
+        path = path.substring(0, path.length - 5);
+      }
+      final segs = path.split('/').where((s) => s.isNotEmpty).toList();
+      if (req.method == 'PUT') {
+        setAt(segs, jsonDecode(req.body));
+        return http.Response(req.body, 200);
+      }
+      if (req.method == 'POST') {
+        pushCounter++;
+        final key = 'push_$pushCounter';
+        setAt([...segs, key], jsonDecode(req.body));
+        return http.Response(jsonEncode({'name': key}), 200);
+      }
+      if (req.method == 'GET') {
+        return http.Response(jsonEncode(getAt(segs)), 200);
+      }
+      return http.Response('null', 200);
+    });
+
+    SharedPreferences.setMockInitialValues({});
+    final host = GameController(
+      locationService: _FakeLocationService(),
+      lobbySyncService: LobbySyncService(client: client),
+    );
+    await host.initialize();
+    await host.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 5000);
+    await host.setStationSourceMode(StationSourceMode.custom);
+    await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+    await host.setRole(PlayerRole.hider);
+    await host.updateLobbyConfig(playerName: 'Alice');
+    await host.finishHostSetupAndOpenLobby(roomCode: 'MIDR1');
+    await host.startGameFromLobby();
+    await host.completeHidingTimerNow(broadcastToLobby: true);
+    await host.confirmHidingZoneAndStartPlaying(
+      station: const GeoPoint(47.3779, 8.5402),
+    );
+    await host.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 800,
+      isHit: true,
+    );
+    expect(host.phase, GamePhase.playing);
+
+    // Late joiner starts fresh on Setup/Main Menu and enters the running mid-round lobby
+    SharedPreferences.setMockInitialValues({});
+    final lateJoiner = GameController(
+      locationService: _FakeLocationService(),
+      lobbySyncService: LobbySyncService(client: client),
+    );
+    await lateJoiner.initialize();
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: lateJoiner,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) =>
+            const SizedBox.expand(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Join Lobby'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Room Code'),
+      'MIDR1',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Your Player Name'),
+      'Dave',
+    );
+    await tester.tap(find.text('Hider Team'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Join & Pull Setup'));
+    await tester.pumpAndSettle();
+
+    expect(lateJoiner.phase, GamePhase.playing);
+    expect(lateJoiner.activeGame.role, PlayerRole.hider);
+    expect(lateJoiner.lobby.playerName, 'Dave');
+    expect(lateJoiner.isRoundTimerRunning, isTrue);
+    expect(lateJoiner.activeGame.questions.length, 1);
+    expect(lateJoiner.activeGame.hidingStation, isNotNull);
+    expect(lateJoiner.pendingSeekerAnswerAlerts, isEmpty);
+
+    await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+    expect(host.hiderPlayers.map((p) => p.name).toList(), ['Alice', 'Dave']);
+
+    host.dispose();
+    lateJoiner.dispose();
+  });
+
+  testWidgets(
+      'Main Menu Cached Data page groups region data, edits & deletes items/regions, and clears all cached data',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = GameController(locationService: _FakeLocationService());
+    await controller.initialize();
+    await controller.applyRegionPlace(
+      const RegionPlace(
+        id: 'rel_essen',
+        name: 'Essen',
+        displayName: 'Essen',
+        placeType: 'city',
+        center: GeoPoint(51.45, 7.01),
+        boundaryPolygon: [
+          GeoPoint(51.40, 6.95),
+          GeoPoint(51.40, 7.08),
+          GeoPoint(51.50, 7.08),
+          GeoPoint(51.50, 6.95),
+        ],
+        hasExactPolygon: true,
+      ),
+    );
+    await controller.setStationsAndDistrictsForTest(
+      stations: const [
+        TrainStation(
+          id: 'st_ehbf',
+          name: 'Essen Hbf',
+          location: GeoPoint(51.451, 7.014),
+          source: StationSource.api,
+        ),
+        TrainStation(
+          id: 'st_west',
+          name: 'Essen West',
+          location: GeoPoint(51.454, 6.985),
+          source: StationSource.api,
+        ),
+      ],
+      districts: const [
+        DistrictBoundary(
+          id: 'd_frohn',
+          name: 'Frohnhausen',
+          points: [
+            GeoPoint(51.44, 6.97),
+            GeoPoint(51.44, 7.00),
+            GeoPoint(51.46, 7.00),
+          ],
+        ),
+      ],
+    );
+    await controller.applyRegionPlace(
+      const RegionPlace(
+        id: 'rel_bochum',
+        name: 'Bochum',
+        displayName: 'Bochum',
+        placeType: 'city',
+        center: GeoPoint(51.48, 7.21),
+        boundaryPolygon: [
+          GeoPoint(51.44, 7.15),
+          GeoPoint(51.44, 7.28),
+          GeoPoint(51.52, 7.28),
+          GeoPoint(51.52, 7.15),
+        ],
+        hasExactPolygon: true,
+      ),
+      replaceExisting: true,
+    );
+    await controller.setStationsAndDistrictsForTest(
+      stations: const [
+        TrainStation(
+          id: 'st_bhbf',
+          name: 'Bochum Hbf',
+          location: GeoPoint(51.478, 7.223),
+          source: StationSource.api,
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        startOnMainMenu: true,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) =>
+            const SizedBox.expand(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Cached Data'), findsOneWidget);
+    await tester.tap(find.text('Cached Data'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Essen'), findsOneWidget);
+    expect(find.text('Bochum'), findsOneWidget);
+    expect(find.text('Clear All Cached Data'), findsOneWidget);
+
+    // Expand Essen -> expand Train Stations (2) -> edit Essen Hbf & delete Essen West
+    await tester.tap(find.text('Essen'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Train Stations (2)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Essen Hbf'), findsOneWidget);
+    expect(find.text('Essen West'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Edit item').first);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Name'),
+      'Essen Central',
+    );
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('Essen Central'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Delete item').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Essen West'), findsNothing);
+    expect(find.text('Train Stations (1)'), findsOneWidget);
+
+    // Delete Bochum region
+    await tester.tap(find.byTooltip('Delete region data').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+
+    // Clear all cached data from anchored bottom button
+    await tester.tap(find.text('Clear All Cached Data'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Clear All'));
+    await tester.pumpAndSettle();
+
+    expect(controller.cachedRegions, isEmpty);
+    expect(find.text('No cached regions or cities yet.'), findsOneWidget);
 
     controller.dispose();
   });
