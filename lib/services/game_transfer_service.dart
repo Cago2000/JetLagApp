@@ -213,7 +213,6 @@ class GameTransferPreview {
   final String? errorMessage;
 
   bool get isValid => errorMessage == null && games.isNotEmpty;
-  bool get hasAnyRunProgress => games.any((g) => g.hasRunProgress);
 }
 
 /// Result of exporting a game to a JSON file on disk.
@@ -274,7 +273,7 @@ class GameTransferService {
       );
     }
     if (!options.includeDistricts) {
-      target = target.copyWith(districts: const []);
+      target = target.copyWith(districts: const [], cities: const []);
     }
     if (!options.includeLandmarks) {
       target = target.copyWith(
@@ -380,16 +379,6 @@ class GameTransferService {
     );
   }
 
-  /// Reads and inspects a `.json` file on disk before importing.
-  Future<GameTransferPreview> inspectFile(String filePath) async {
-    try {
-      final raw = await readJsonFromDeviceFile(filePath);
-      return inspectJson(raw);
-    } catch (e) {
-      return GameTransferPreview.invalid('Could not read file: $e');
-    }
-  }
-
   /// Parses JSON text exported from this app (v1 or v2 wrapped envelope, raw
   /// game object, or list of games).
   GameImportResult decodeGames(
@@ -460,14 +449,6 @@ class GameTransferService {
     final safe = slug.isEmpty ? 'game' : slug;
     final suffix = setupTemplateOnly ? '_setup' : '';
     return 'jetlag_$safe$suffix.json';
-  }
-
-  /// Formats a byte count cleanly as B / KB / MB.
-  static String formatByteSize(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    final kb = bytes / 1024;
-    if (kb < 1024) return '${kb.toStringAsFixed(1)} KB';
-    return '${(kb / 1024).toStringAsFixed(2)} MB';
   }
 
   /// Saves [game] as a single `.json` file on disk.
@@ -542,6 +523,10 @@ class GameTransferService {
       customHidingPeriodMinutes: game.customHidingPeriodMinutes,
       customHidingZoneRadiusMeters: game.customHidingZoneRadiusMeters,
       disabledQuestionKeys: Set<String>.from(game.disabledQuestionKeys),
+      customQuestionCosts: Map<String, QuestionCostOverride>.from(
+        game.customQuestionCosts,
+      ),
+      expertModeEnabled: game.expertModeEnabled,
       role: game.role,
       gameAreaPoints: game.gameAreaPoints,
       selectedRegions: game.selectedRegions,
@@ -567,6 +552,7 @@ class GameTransferService {
       showStationHidingZones: game.showStationHidingZones,
       stationsFetchedAt: game.stationsFetchedAt,
       districts: game.districts,
+      cities: game.cities,
       waterFeatures: game.waterFeatures,
       elevationGrid: game.elevationGrid?.downsample(32),
       cachedLandmarks: game.cachedLandmarks,

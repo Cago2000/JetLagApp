@@ -1,69 +1,50 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
+import '../models/game_models.dart';
+import '../models/lobby_invite.dart';
 import '../models/lobby_models.dart';
 import '../state/game_controller.dart';
+import 'lobby_invite_sheet.dart';
+import 'map_hud_widgets.dart';
+import 'ui_kit.dart';
 
 Future<void> showLobbySheet(BuildContext context, GameController controller) {
-  return showModalBottomSheet<void>(
+  return showThemedBottomSheet<void>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    builder: (ctx) {
-      return DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.88,
-        minChildSize: 0.5,
-        maxChildSize: 0.96,
-        builder: (_, scrollController) {
-          return ListenableBuilder(
-            listenable: controller,
-            builder: (context, _) {
-              final mq = MediaQuery.of(context);
-              final systemBottom =
-                  mq.viewInsets.bottom > 0 ? 0.0 : mq.viewPadding.bottom;
-              return ListView(
-                controller: scrollController,
-                padding: EdgeInsets.fromLTRB(
-                  16,
-                  12,
-                  16,
-                  mq.viewInsets.bottom + systemBottom + 24,
+    cardColor: JetLagPalette.navyElevated,
+    builder: (ctx) => DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.88,
+      minChildSize: 0.5,
+      maxChildSize: 0.96,
+      builder: (_, scrollController) {
+        return ListenableBuilder(
+          listenable: controller,
+          builder: (context, _) {
+            return ListView(
+              controller: scrollController,
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+              children: [
+                const SheetDragHandle(),
+                SheetHeaderRow(
+                  icon: Icons.groups,
+                  title: 'Lobby',
+                  onClose: () => Navigator.of(ctx).pop(),
                 ),
-                children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.groups, color: Color(0xFF0F766E)),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text(
-                          'Lobby',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        onPressed: () => Navigator.of(ctx).pop(),
-                        icon: const Icon(Icons.close),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  LobbyPanel(
-                    controller: controller,
-                    showPickOnMap: true,
-                    onPickedMapTool: () => Navigator.of(ctx).pop(),
-                  ),
-                ],
-              );
-            },
-          );
-        },
-      );
-    },
+                const SizedBox(height: 8),
+                LobbyPanel(
+                  controller: controller,
+                  embedInCard: false,
+                ),
+                const KeyboardInsetSpacer(extra: 24),
+              ],
+            );
+          },
+        );
+      },
+    ),
   );
 }
 
@@ -71,15 +52,13 @@ class LobbyPanel extends StatefulWidget {
   const LobbyPanel({
     super.key,
     required this.controller,
-    this.showPickOnMap = false,
-    this.onPickedMapTool,
-    this.showRoomCodeSection = true,
+    this.embedInCard = true,
+    this.onLeftLobby,
   });
 
   final GameController controller;
-  final bool showPickOnMap;
-  final VoidCallback? onPickedMapTool;
-  final bool showRoomCodeSection;
+  final bool embedInCard;
+  final VoidCallback? onLeftLobby;
 
   @override
   State<LobbyPanel> createState() => _LobbyPanelState();
@@ -88,6 +67,8 @@ class LobbyPanel extends StatefulWidget {
 class _LobbyPanelState extends State<LobbyPanel> {
   late final TextEditingController _roomController;
   late final TextEditingController _nameController;
+  late final FocusNode _nameFocusNode;
+  Timer? _nameSyncDebounce;
 
   @override
   void initState() {
@@ -95,6 +76,47 @@ class _LobbyPanelState extends State<LobbyPanel> {
     final lobby = widget.controller.lobby;
     _roomController = TextEditingController(text: lobby.roomCode);
     _nameController = TextEditingController(text: lobby.playerName);
+    _nameFocusNode = FocusNode()..addListener(_handleNameFocusChange);
+  }
+
+  void _handleNameFocusChange() {
+    if (_nameFocusNode.hasFocus || widget.controller.isPlayerNameLocked) return;
+    _nameSyncDebounce?.cancel();
+    _nameSyncDebounce = null;
+    final trimmed = _nameController.text.trim();
+    if (_nameController.text != trimmed) {
+      _nameController.text = trimmed;
+    }
+    unawaited(_commitNameAndPublish(trimmed));
+  }
+
+  Future<void> _commitNameAndPublish(String name) async {
+    await widget.controller.updateLobbyConfig(playerName: name);
+    final lobby = widget.controller.lobby;
+    if (lobby.enabled &&
+        lobby.liveSyncEnabled &&
+        lobby.roomCode.trim().isNotEmpty) {
+      await widget.controller.publishLobbyPresence();
+    }
+  }
+
+  void _scheduleNamePresencePublish() {
+    _nameSyncDebounce?.cancel();
+    final lobby = widget.controller.lobby;
+    if (!lobby.enabled ||
+        !lobby.liveSyncEnabled ||
+        lobby.roomCode.trim().isEmpty) {
+      return;
+    }
+    _nameSyncDebounce = Timer(const Duration(milliseconds: 600), () {
+      if (!mounted) return;
+      final current = widget.controller.lobby;
+      if (current.enabled &&
+          current.liveSyncEnabled &&
+          current.roomCode.trim().isNotEmpty) {
+        unawaited(widget.controller.publishLobbyPresence());
+      }
+    });
   }
 
   @override
@@ -105,14 +127,25 @@ class _LobbyPanelState extends State<LobbyPanel> {
         !FocusScope.of(context).hasPrimaryFocus) {
       _roomController.text = lobby.roomCode;
     }
-    if (_nameController.text != lobby.playerName &&
-        !FocusScope.of(context).hasPrimaryFocus) {
+    if (_nameController.text != lobby.playerName && !_nameFocusNode.hasFocus) {
       _nameController.text = lobby.playerName;
     }
   }
 
   @override
   void dispose() {
+    final hadPendingPublish = _nameSyncDebounce?.isActive ?? false;
+    _nameSyncDebounce?.cancel();
+    _nameFocusNode.removeListener(_handleNameFocusChange);
+    _nameFocusNode.dispose();
+    if (hadPendingPublish) {
+      final lobby = widget.controller.lobby;
+      if (lobby.enabled &&
+          lobby.liveSyncEnabled &&
+          lobby.roomCode.trim().isNotEmpty) {
+        unawaited(widget.controller.publishLobbyPresence());
+      }
+    }
     _roomController.dispose();
     _nameController.dispose();
     super.dispose();
@@ -120,11 +153,24 @@ class _LobbyPanelState extends State<LobbyPanel> {
 
   void _showSnack(String message, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: isError ? Colors.red.shade700 : null,
-      ),
+    showAppSnackBar(context, message, isError: isError);
+  }
+
+  Future<void> _joinFromInput(String raw) async {
+    final controller = widget.controller;
+    final parsed = LobbyInvite.tryParseString(raw);
+    if (parsed != null && parsed.relayBaseUrl != null) {
+      await controller.updateLobbyConfig(relayBaseUrl: parsed.relayBaseUrl);
+    }
+    final res = await controller.joinLobbyAndPullSetup(parsed?.roomCode ?? raw);
+    if (res.isSuccess) {
+      _roomController.text = controller.lobby.roomCode;
+    }
+    _showSnack(
+      res.isSuccess
+          ? 'Joined room ${controller.lobby.roomCode}!'
+          : (res.errorMessage ?? 'Join failed'),
+      isError: !res.isSuccess,
     );
   }
 
@@ -145,6 +191,86 @@ class _LobbyPanelState extends State<LobbyPanel> {
     _showSnack('GPS enabled for ${team.label} team.');
   }
 
+  Future<void> _confirmEndGame(BuildContext context) async {
+    final rounds = widget.controller.roundHistory.length;
+    final detail = rounds == 0
+        ? 'No completed rounds have been recorded yet. Ending the game will close the lobby.'
+        : 'All players will see the Top ${rounds >= 3 ? 3 : rounds} podium and the lobby will be closed.';
+    final nav = Navigator.of(context);
+    final confirmed = await showConfirmDialog(
+      context: context,
+      icon: Icons.warning_amber_rounded,
+      title: 'End Game?',
+      message: detail,
+      confirmLabel: 'End Game',
+      isDestructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    if (!widget.embedInCard && nav.canPop()) {
+      nav.pop();
+    }
+    await widget.controller.endGameAndDeleteFromRelay();
+  }
+
+  Future<void> _confirmEndRound(BuildContext context) async {
+    final controller = widget.controller;
+    final roundNum = controller.roundNumber;
+    final nav = Navigator.of(context);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final confirmed = await showConfirmDialog(
+      context: context,
+      icon: Icons.warning_amber_rounded,
+      title: 'End Round $roundNum?',
+      message:
+          'Are you sure you want to end Round $roundNum?\n\n'
+          'Current questions, curses, and the hiding zone will be cleared once the Hider enters any time bonus, teams will be rotated round-robin, and everyone will return to the Lobby for Round ${roundNum + 1}.',
+      confirmLabel: 'Confirm',
+      isDestructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    if (!widget.embedInCard && nav.canPop()) {
+      nav.pop();
+    }
+    final res = await controller.beginRoundOverTimeBonus(
+      baseElapsedSeconds: controller.effectiveRunElapsedSeconds,
+    );
+    if (!res.isSuccess &&
+        controller.phase != GamePhase.endingRound &&
+        controller.phase != GamePhase.lobby) {
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(res.errorMessage ?? 'Could not end round.'),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+    }
+  }
+
+  Future<void> _confirmLeaveLobby(BuildContext context) async {
+    final lobby = widget.controller.lobby;
+    final room = lobby.roomCode;
+    final isHost = lobby.isHost;
+    final nav = Navigator.of(context);
+    final confirmed = await showConfirmDialog(
+      context: context,
+      icon: Icons.logout,
+      title: 'Leave Lobby?',
+      message: isHost && room.isNotEmpty
+          ? 'Leave lobby $room and stop push notifications? The lobby will stay open even when empty.'
+          : isHost
+              ? 'Leave this lobby and stop push notifications? The lobby will stay open.'
+              : 'Leave this lobby and stop push notifications?',
+      confirmLabel: 'Leave Lobby',
+      isDestructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    if (!widget.embedInCard && nav.canPop()) {
+      nav.pop();
+    }
+    await widget.controller.leaveLobby();
+    widget.onLeftLobby?.call();
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
@@ -154,174 +280,242 @@ class _LobbyPanelState extends State<LobbyPanel> {
         ? lobby.seekerGroupGps
         : lobby.hiderGroupGps;
     final isHostMode = lobby.isHost;
+    final canEditRoomCode = isHostMode && !controller.isRoomCodeLocked;
+    final canEditPlayerName = !controller.isPlayerNameLocked;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    InputDecoration buildLobbyFieldDecoration({
+      required String labelText,
+      required String hintText,
+      required bool enabled,
+      String? counterText,
+    }) {
+      final mutedBorderColor = isDark
+          ? Colors.white.withValues(alpha: 0.16)
+          : Colors.black.withValues(alpha: 0.18);
+      final mutedLabelColor = isDark
+          ? Colors.white.withValues(alpha: 0.45)
+          : Theme.of(context).disabledColor;
+      return InputDecoration(
+        labelText: labelText,
+        labelStyle: enabled
+            ? (isDark ? const TextStyle(color: Color(0xFFD1D5DB)) : null)
+            : TextStyle(color: mutedLabelColor),
+        hintText: hintText,
+        counterText: counterText,
+        filled: true,
+        fillColor: enabled
+            ? (isDark
+                ? const Color(0xFF283A4E)
+                : Theme.of(context).colorScheme.surface)
+            : (isDark
+                ? const Color(0xFF1A2634)
+                : Theme.of(context)
+                    .colorScheme
+                    .surfaceContainerHighest
+                    .withValues(alpha: 0.55)),
+        border: const OutlineInputBorder(),
+        disabledBorder: OutlineInputBorder(
+          borderSide: BorderSide(color: mutedBorderColor),
+        ),
+        isDense: true,
+      );
+    }
 
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
+    TextStyle? lobbyFieldStyle(bool enabled) {
+      if (!enabled) {
+        return TextStyle(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.48)
+              : Theme.of(context).disabledColor,
+        );
+      }
+      return isDark ? const TextStyle(color: Colors.white) : null;
+    }
+
+    final content = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (widget.showRoomCodeSection) ...[
-              if (isHostMode) ...[
-                Text(
-                  'Game setup is published automatically. Share this 4-digit room code or change it anytime.',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 8),
+            if (isHostMode) ...[
                 Row(
                   children: [
                     Expanded(
                       child: TextField(
                         controller: _roomController,
-                        keyboardType: TextInputType.number,
-                        maxLength: 4,
-                        decoration: const InputDecoration(
-                          labelText: '4-Digit Room Code',
-                          hintText: 'e.g. 4821',
+                        enabled: canEditRoomCode,
+                        readOnly: !canEditRoomCode,
+                        keyboardType: TextInputType.visiblePassword,
+                        textCapitalization: TextCapitalization.characters,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        maxLength: 14,
+                        style: lobbyFieldStyle(canEditRoomCode),
+                        decoration: buildLobbyFieldDecoration(
+                          labelText: 'Room Code',
+                          hintText: 'e.g. K7M2QX9TPA',
+                          enabled: canEditRoomCode,
                           counterText: '',
-                          border: OutlineInputBorder(),
-                          isDense: true,
                         ),
-                        onSubmitted: (val) async {
-                          final res =
-                              await controller.changeHostRoomCode(val);
-                          _roomController.text = controller.lobby.roomCode;
-                          _showSnack(
-                            res.isSuccess
-                                ? 'Room code updated to ${controller.lobby.roomCode}.'
-                                : (res.errorMessage ??
-                                    'Could not update room code'),
-                            isError: !res.isSuccess,
-                          );
-                        },
+                        onSubmitted: !canEditRoomCode
+                            ? null
+                            : (val) async {
+                                final res =
+                                    await controller.changeHostRoomCode(val);
+                                _roomController.text =
+                                    controller.lobby.roomCode;
+                                _showSnack(
+                                  res.isSuccess
+                                      ? 'Room code updated to ${controller.lobby.roomCode}.'
+                                      : (res.errorMessage ??
+                                          'Could not update room code'),
+                                  isError: !res.isSuccess,
+                                );
+                              },
                       ),
                     ),
                     const SizedBox(width: 4),
                     IconButton(
-                      tooltip: 'Generate New 4-Digit Code',
+                      tooltip: 'Show Invite QR Code',
                       visualDensity: VisualDensity.compact,
                       constraints: const BoxConstraints.tightFor(
                         width: 36,
                         height: 36,
                       ),
                       padding: EdgeInsets.zero,
-                      onPressed: controller.isSyncingLobby
+                      onPressed: lobby.roomCode.trim().isEmpty
                           ? null
-                          : () async {
-                              final res =
-                                  await controller.changeHostRoomCode('');
-                              _roomController.text = controller.lobby.roomCode;
-                              _showSnack(
-                                res.isSuccess
-                                    ? 'New room code: ${controller.lobby.roomCode}.'
-                                    : (res.errorMessage ??
-                                        'Could not update room code'),
-                                isError: !res.isSuccess,
-                              );
-                            },
-                      icon: const Icon(Icons.refresh, size: 20),
+                          : () => showLobbyInviteSheet(context, controller),
+                      icon: const Icon(Icons.qr_code_2, size: 22),
                     ),
+                    if (canEditRoomCode)
+                      IconButton(
+                        tooltip: 'Generate New Room Code',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 36,
+                          height: 36,
+                        ),
+                        padding: EdgeInsets.zero,
+                        onPressed: controller.isSyncingLobby
+                            ? null
+                            : () async {
+                                final res =
+                                    await controller.changeHostRoomCode('');
+                                _roomController.text =
+                                    controller.lobby.roomCode;
+                                _showSnack(
+                                  res.isSuccess
+                                      ? 'New room code: ${controller.lobby.roomCode}.'
+                                      : (res.errorMessage ??
+                                          'Could not update room code'),
+                                  isError: !res.isSuccess,
+                                );
+                              },
+                        icon: const Icon(Icons.refresh, size: 20),
+                      ),
                   ],
                 ),
               ] else ...[
-                Text(
-                  'Connected 4-digit room code. Enter another code to switch rooms.',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 8),
+                if (canEditRoomCode) ...[
+                  Text(
+                    'Connected room code. Enter another code to switch rooms.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 8),
+                ],
                 Row(
                   children: [
                     Expanded(
                       child: TextField(
                         controller: _roomController,
-                        keyboardType: TextInputType.number,
-                        maxLength: 4,
-                        decoration: const InputDecoration(
-                          labelText: '4-Digit Room Code',
-                          hintText: 'e.g. 4821',
+                        enabled: canEditRoomCode,
+                        readOnly: !canEditRoomCode,
+                        keyboardType: TextInputType.visiblePassword,
+                        textCapitalization: TextCapitalization.characters,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        maxLength: 500,
+                        style: lobbyFieldStyle(canEditRoomCode),
+                        decoration: buildLobbyFieldDecoration(
+                          labelText: 'Room Code',
+                          hintText: 'e.g. K7M2QX9TPA',
+                          enabled: canEditRoomCode,
                           counterText: '',
-                          border: OutlineInputBorder(),
-                          isDense: true,
                         ),
-                        onSubmitted: (val) async {
-                          final res =
-                              await controller.joinLobbyAndPullSetup(val);
-                          _showSnack(
-                            res.isSuccess
-                                ? 'Joined room ${controller.lobby.roomCode}!'
-                                : (res.errorMessage ?? 'Join failed'),
-                            isError: !res.isSuccess,
-                          );
-                        },
+                        onSubmitted: canEditRoomCode ? _joinFromInput : null,
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    FilledButton.tonalIcon(
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
+                    if (canEditRoomCode) ...[
+                      const SizedBox(width: 6),
+                      FilledButton.tonalIcon(
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
                         ),
+                        onPressed: controller.isSyncingLobby
+                            ? null
+                            : () => _joinFromInput(_roomController.text),
+                        icon: const Icon(Icons.login, size: 16),
+                        label: const Text('Join', maxLines: 1, softWrap: false),
                       ),
-                      onPressed: controller.isSyncingLobby
+                    ],
+                    const SizedBox(width: 4),
+                    IconButton(
+                      tooltip: 'Show Invite QR Code',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 36,
+                        height: 36,
+                      ),
+                      padding: EdgeInsets.zero,
+                      onPressed: lobby.roomCode.trim().isEmpty
                           ? null
-                          : () async {
-                              final res = await controller
-                                  .joinLobbyAndPullSetup(_roomController.text);
-                              _showSnack(
-                                res.isSuccess
-                                    ? 'Joined room ${controller.lobby.roomCode}!'
-                                    : (res.errorMessage ?? 'Join failed'),
-                                isError: !res.isSuccess,
-                              );
-                            },
-                      icon: const Icon(Icons.login, size: 16),
-                      label: const Text('Join', maxLines: 1, softWrap: false),
+                          : () => showLobbyInviteSheet(context, controller),
+                      icon: const Icon(Icons.qr_code_2, size: 22),
                     ),
                   ],
                 ),
               ],
               const SizedBox(height: 12),
-            ],
             TextField(
                 controller: _nameController,
-                decoration: const InputDecoration(
+                focusNode: _nameFocusNode,
+                enabled: canEditPlayerName,
+                style: lobbyFieldStyle(canEditPlayerName),
+                decoration: buildLobbyFieldDecoration(
                   labelText: 'Your Player Name',
                   hintText: 'e.g. Alex',
-                  border: OutlineInputBorder(),
-                  isDense: true,
+                  enabled: canEditPlayerName,
                 ),
-                onChanged: (val) =>
-                    controller.updateLobbyConfig(playerName: val),
-                onSubmitted: (val) async {
-                  await controller.updateLobbyConfig(playerName: val.trim());
-                  await controller.publishLobbyPresence();
-                },
+                onChanged: canEditPlayerName
+                    ? (val) {
+                        controller.updateLobbyConfig(playerName: val);
+                        _scheduleNamePresencePublish();
+                      }
+                    : null,
+                onSubmitted: canEditPlayerName
+                    ? (val) async {
+                        _nameSyncDebounce?.cancel();
+                        await _commitNameAndPublish(val.trim());
+                      }
+                    : null,
               ),
               const SizedBox(height: 12),
               LobbyTeamRosterSection(
                 controller: controller,
                 allowRoleSwitch: !controller.isTeamsLocked,
               ),
-              if (isHostMode) ...[
-                const SizedBox(height: 6),
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: const Text('Debug Mode'),
-                  subtitle: const Text(
-                    'Host only — enables Debug Menu options for all players in this lobby.',
-                  ),
-                  value: lobby.debugModeEnabled,
-                  onChanged: (val) => controller.setLobbyDebugMode(val),
-                ),
-              ],
+              const SizedBox(height: 12),
+              LobbyRoundHistorySection(controller: controller),
               if (controller.lobbySyncError != null) ...[
                 const SizedBox(height: 8),
                 Text(
                   controller.lobbySyncError!,
-                  style: TextStyle(color: Colors.red.shade700, fontSize: 12),
+                  style: TextStyle(
+                    color: isDark ? Colors.red.shade300 : Colors.red.shade700,
+                    fontSize: 12,
+                  ),
                 ),
               ],
               const SizedBox(height: 12),
@@ -343,8 +537,8 @@ class _LobbyPanelState extends State<LobbyPanel> {
                       myTeamGps != null
                           ? Icons.gps_fixed
                           : Icons.gps_not_fixed,
-                      color: myTeamGps != null
-                          ? Colors.teal.shade700
+                      color: (controller.gpsSharingEnabled || myTeamGps != null)
+                          ? const Color(0xFFF57A3C)
                           : Theme.of(context).colorScheme.outline,
                       size: 20,
                     ),
@@ -354,14 +548,13 @@ class _LobbyPanelState extends State<LobbyPanel> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            controller.gpsSharingEnabled
-                                ? 'GPS On'
-                                : (myTeamGps != null ? 'GPS Paused' : 'GPS Off'),
+                            'GPS',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontWeight: FontWeight.w700,
                               fontSize: 13,
+                              color: Theme.of(context).colorScheme.onSurface,
                             ),
                           ),
                           Text(
@@ -394,8 +587,132 @@ class _LobbyPanelState extends State<LobbyPanel> {
                   ],
                 ),
               ),
+              if (controller.phase == GamePhase.playing) ...[
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.red.shade700,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                    ),
+                    onPressed: () => _confirmEndRound(context),
+                    icon: const Icon(Icons.flag, size: 18),
+                    label: const Text('End round'),
+                  ),
+                ),
+              ],
+              if (lobby.enabled) ...[
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: isDark
+                          ? Colors.orange.shade200
+                          : Colors.orange.shade900,
+                      side: BorderSide(
+                        color: isDark
+                            ? Colors.orange.shade300.withValues(alpha: 0.6)
+                            : Colors.orange.shade700.withValues(alpha: 0.6),
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                    ),
+                    onPressed: () => _confirmLeaveLobby(context),
+                    icon: const Icon(Icons.logout, size: 18),
+                    label: const Text('Leave Lobby'),
+                  ),
+                ),
+              ],
+              if ((isHostMode || !lobby.enabled) &&
+                  controller.phase == GamePhase.lobby &&
+                  (controller.activeGame.roundHistory.isNotEmpty ||
+                      controller.activeGame.roundNumber > 1)) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context)
+                        .colorScheme
+                        .surfaceContainerHighest
+                        .withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: Theme.of(context).colorScheme.outlineVariant,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.flag_outlined,
+                        color: isDark
+                            ? Colors.red.shade300
+                            : Colors.red.shade700,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Game Session',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 13,
+                                color: Theme.of(context).colorScheme.onSurface,
+                              ),
+                            ),
+                            Text(
+                              'Finish game & show top 3 runs',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.red.shade700,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                        ),
+                        onPressed: () => _confirmEndGame(context),
+                        child: const Text('End Game'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
           ],
-        ),
+        );
+
+    if (!widget.embedInCard) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: content,
+      );
+    }
+
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: content,
       ),
     );
   }
@@ -422,38 +739,11 @@ class LobbyTeamRosterSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Teams (${hiders.length + seekers.length} players)',
-                style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-              ),
-            ),
-            if (!allowRoleSwitch)
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.lock_outline,
-                    size: 14,
-                    color: Theme.of(context).colorScheme.outline,
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    'Teams locked',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
-              ),
-          ],
-        ),
-        const SizedBox(height: 8),
         _TeamRosterBox(
           title: 'Hider Team',
-          color: Colors.green.shade700,
+          color: Theme.of(context).brightness == Brightness.dark
+              ? Colors.green.shade300
+              : Colors.green.shade700,
           players: hiders,
           localPlayerId: myId,
           isMyTeam: myRole == PlayerRole.hider,
@@ -466,7 +756,9 @@ class LobbyTeamRosterSection extends StatelessWidget {
         const SizedBox(height: 8),
         _TeamRosterBox(
           title: 'Seeker Team',
-          color: Colors.blue.shade800,
+          color: Theme.of(context).brightness == Brightness.dark
+              ? Colors.blue.shade300
+              : Colors.blue.shade800,
           players: seekers,
           localPlayerId: myId,
           isMyTeam: myRole == PlayerRole.seeker,
@@ -477,6 +769,312 @@ class LobbyTeamRosterSection extends StatelessWidget {
           joinLabel: 'Join Seekers',
         ),
       ],
+    );
+  }
+}
+
+/// Lists completed rounds ranked from longest hiding time to shortest, plus
+/// the currently active round if running.
+class LobbyRoundHistorySection extends StatelessWidget {
+  const LobbyRoundHistorySection({
+    super.key,
+    required this.controller,
+  });
+
+  final GameController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: controller.clockTickListenable,
+      builder: (context, _) => _buildLeaderboard(context),
+    );
+  }
+
+  Widget _buildLeaderboard(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark ||
+        isJetLagHudTheme(theme);
+    final colorScheme = theme.colorScheme;
+    final game = controller.activeGame;
+    final isLiveRound =
+        (game.phase == GamePhase.selectingZone ||
+            game.phase == GamePhase.playing) &&
+        controller.isRoundTimerRunning;
+    final rankedEntries = <({
+      int roundNumber,
+      List<String> hiderTeamNames,
+      int durationSeconds,
+      bool isLive,
+    })>[
+      for (final r in controller.roundHistory)
+        (
+          roundNumber: r.roundNumber,
+          hiderTeamNames: r.hiderTeamNames,
+          durationSeconds: r.durationSeconds,
+          isLive: false,
+        ),
+      if (isLiveRound)
+        (
+          roundNumber: game.roundNumber,
+          hiderTeamNames: controller.lobby.hiderPlayers
+              .map((p) => p.displayName)
+              .toList(),
+          durationSeconds: controller.effectiveRunElapsedSeconds,
+          isLive: true,
+        ),
+    ]..sort((a, b) {
+        final byDuration = b.durationSeconds.compareTo(a.durationSeconds);
+        return byDuration != 0
+            ? byDuration
+            : a.roundNumber.compareTo(b.roundNumber);
+      });
+    final totalRoundsCount = rankedEntries.length;
+    final accentColor = isDark ? const Color(0xFFF57A3C) : colorScheme.primary;
+    final borderColor = isDark
+        ? Colors.white.withValues(alpha: 0.20)
+        : colorScheme.outlineVariant;
+    final fillColor = isDark
+        ? jetLagLightBlueTagColor.withValues(alpha: 0.45)
+        : colorScheme.surfaceContainerHighest.withValues(alpha: 0.55);
+
+    var currentRank = 1;
+
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: fillColor,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: borderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.emoji_events_outlined, size: 15, color: accentColor),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Leaderboard',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 12,
+                    color: isDark ? Colors.white : colorScheme.onSurface,
+                  ),
+                ),
+              ),
+              if (totalRoundsCount > 0)
+                Text(
+                  '$totalRoundsCount ${totalRoundsCount == 1 ? 'round' : 'rounds'}',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: isDark
+                        ? Colors.white70
+                        : colorScheme.onSurfaceVariant,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (rankedEntries.isEmpty)
+            Text(
+              'No completed rounds yet.',
+              style: TextStyle(
+                fontSize: 12,
+                color: isDark ? Colors.white70 : colorScheme.onSurfaceVariant,
+              ),
+            )
+          else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 260),
+              child: SingleChildScrollView(
+                primary: false,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (var i = 0; i < rankedEntries.length; i++) ...[
+                      _RoundHistoryRow(
+                        rank: i == 0 ||
+                                rankedEntries[i].durationSeconds !=
+                                    rankedEntries[i - 1].durationSeconds
+                            ? (currentRank = i + 1)
+                            : currentRank,
+                        roundNumber: rankedEntries[i].roundNumber,
+                        hiderNames: rankedEntries[i].hiderTeamNames,
+                        durationText: JetLagGame.formatRoundDuration(
+                          rankedEntries[i].durationSeconds,
+                        ),
+                        isDark: isDark,
+                        accentColor: accentColor,
+                        isLive: rankedEntries[i].isLive,
+                      ),
+                      if (i < rankedEntries.length - 1)
+                        const SizedBox(height: 4),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RoundHistoryRow extends StatelessWidget {
+  const _RoundHistoryRow({
+    required this.rank,
+    required this.roundNumber,
+    required this.hiderNames,
+    required this.durationText,
+    required this.isDark,
+    required this.accentColor,
+    this.isLive = false,
+  });
+
+  final int rank;
+  final int roundNumber;
+  final List<String> hiderNames;
+  final String durationText;
+  final bool isDark;
+  final Color accentColor;
+  final bool isLive;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final teamText =
+        hiderNames.isEmpty ? 'No players listed' : hiderNames.join(', ');
+    final secondaryColor =
+        isDark ? Colors.white70 : colorScheme.onSurfaceVariant;
+    final primaryColor = isDark ? Colors.white : colorScheme.onSurface;
+    final isFirst = rank == 1;
+
+    final (icon: icon, color: rankColor, badge: badgeLabel) = rankMedalInfo(
+      rank,
+      isDark: isDark,
+      fallbackColor: secondaryColor,
+    );
+    final timeColor = isLive
+        ? accentColor
+        : (isFirst ? rankColor : primaryColor);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: isFirst ? rankColor.withValues(alpha: 0.12) : null,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: isFirst
+              ? rankColor.withValues(alpha: 0.35)
+              : Colors.transparent,
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          SizedBox(
+            width: 54,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: 16, color: rankColor),
+                    const SizedBox(width: 4),
+                    Text(
+                      badgeLabel,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 11,
+                        color: rankColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        'Round $roundNumber',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12,
+                          color: isLive ? accentColor : primaryColor,
+                        ),
+                      ),
+                    ),
+                    if (isLive) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: accentColor.withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(
+                            color: accentColor.withValues(alpha: 0.55),
+                          ),
+                        ),
+                        child: Text(
+                          'LIVE',
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
+                            color: accentColor,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  teamText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: secondaryColor,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Icon(Icons.timer_outlined, size: 13, color: timeColor),
+          const SizedBox(width: 4),
+          Text(
+            durationText,
+            style: TextStyle(
+              fontWeight: FontWeight.w700,
+              fontSize: 12,
+              color: timeColor,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -667,10 +1265,7 @@ class LobbyGroupGpsTile extends StatelessWidget {
     required this.title,
     required this.color,
     required this.reading,
-    required this.hideCoordinates,
     required this.isMyRole,
-    required this.showUseMock,
-    required this.showPickOnMap,
     required this.onSelectRole,
     required this.onUseMyGps,
     required this.onUseMockGps,
@@ -680,10 +1275,7 @@ class LobbyGroupGpsTile extends StatelessWidget {
   final String title;
   final Color color;
   final GroupGpsReading? reading;
-  final bool hideCoordinates;
   final bool isMyRole;
-  final bool showUseMock;
-  final bool showPickOnMap;
   final VoidCallback? onSelectRole;
   final VoidCallback onUseMyGps;
   final VoidCallback onUseMockGps;
@@ -694,8 +1286,6 @@ class LobbyGroupGpsTile extends StatelessWidget {
     final loc = reading?.location;
     final subtitle = loc == null
         ? 'No GPS fix yet'
-        : hideCoordinates
-        ? 'Hidden from Seekers'
         : '${loc.latitude.toStringAsFixed(5)}, ${loc.longitude.toStringAsFixed(5)}'
             '${reading!.updatedBy.isNotEmpty ? ' · ${reading!.updatedBy}' : ''}';
 
@@ -738,7 +1328,9 @@ class LobbyGroupGpsTile extends StatelessWidget {
                       subtitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 11),
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            fontSize: 11,
+                          ),
                     ),
                   ],
                 ),
@@ -785,18 +1377,16 @@ class LobbyGroupGpsTile extends StatelessWidget {
           Wrap(
             spacing: 4,
             children: [
-              if (showUseMock)
-                TextButton.icon(
-                  onPressed: onUseMockGps,
-                  icon: const Icon(Icons.bug_report, size: 14),
-                  label: const Text('Use Mock'),
-                ),
-              if (showPickOnMap)
-                TextButton.icon(
-                  onPressed: onPickOnMap,
-                  icon: const Icon(Icons.place, size: 14),
-                  label: const Text('Pick Map'),
-                ),
+              TextButton.icon(
+                onPressed: onUseMockGps,
+                icon: const Icon(Icons.bug_report, size: 14),
+                label: const Text('Use Mock'),
+              ),
+              TextButton.icon(
+                onPressed: onPickOnMap,
+                icon: const Icon(Icons.place, size: 14),
+                label: const Text('Pick Map'),
+              ),
               TextButton(
                 onPressed: onUseMyGps,
                 child: const Text('GPS'),

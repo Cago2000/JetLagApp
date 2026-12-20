@@ -41,8 +41,12 @@ class LobbyControlEvent {
     this.players,
     this.hidingStation,
     this.hidingEndsAtEpochMs,
+    this.roundStartedAtEpochMs,
+    this.roundHistory,
     this.debugModeEnabled,
     this.newRoomCode,
+    this.leftPlayerId,
+    this.newHostId,
   });
 
   final String action;
@@ -54,8 +58,12 @@ class LobbyControlEvent {
   final List<LobbyPlayer>? players;
   final GeoPoint? hidingStation;
   final int? hidingEndsAtEpochMs;
+  final int? roundStartedAtEpochMs;
+  final List<RoundRecord>? roundHistory;
   final bool? debugModeEnabled;
   final String? newRoomCode;
+  final String? leftPlayerId;
+  final String? newHostId;
 
   String get effectiveEventId =>
       eventId.isNotEmpty ? eventId : '$action:$roundNumber:$ts:$senderId';
@@ -73,9 +81,17 @@ class LobbyControlEvent {
         if (hidingStation != null) 'hidingStation': hidingStation!.toJson(),
         if (hidingEndsAtEpochMs != null)
           'hidingEndsAtEpochMs': hidingEndsAtEpochMs,
+        if (roundStartedAtEpochMs != null)
+          'roundStartedAtEpochMs': roundStartedAtEpochMs,
+        if (roundHistory != null)
+          'roundHistory': roundHistory!.map((r) => r.toJson()).toList(),
         if (debugModeEnabled != null) 'debugModeEnabled': debugModeEnabled,
         if (newRoomCode != null && newRoomCode!.isNotEmpty)
           'newRoomCode': newRoomCode,
+        if (leftPlayerId != null && leftPlayerId!.isNotEmpty)
+          'leftPlayerId': leftPlayerId,
+        if (newHostId != null && newHostId!.isNotEmpty)
+          'newHostId': newHostId,
       };
 
   static LobbyControlEvent? fromJson(
@@ -104,6 +120,14 @@ class LobbyControlEvent {
         : null;
     final roundNum = (json['roundNumber'] as num?)?.toInt() ?? 1;
     final hidingEndsAt = (json['hidingEndsAtEpochMs'] as num?)?.toInt();
+    final roundStartedAt = (json['roundStartedAtEpochMs'] as num?)?.toInt();
+    final rawHistory = json['roundHistory'];
+    final roundHistory = rawHistory is List<dynamic>
+        ? rawHistory
+            .whereType<Map<String, dynamic>>()
+            .map(RoundRecord.fromJson)
+            .toList()
+        : null;
     final debugMode = json['debugModeEnabled'] as bool?;
     return LobbyControlEvent(
       action: action,
@@ -115,8 +139,12 @@ class LobbyControlEvent {
       players: players,
       hidingStation: hidingStation,
       hidingEndsAtEpochMs: hidingEndsAt,
+      roundStartedAtEpochMs: roundStartedAt,
+      roundHistory: roundHistory,
       debugModeEnabled: debugMode,
       newRoomCode: json['newRoomCode'] as String?,
+      leftPlayerId: json['leftPlayerId'] as String?,
+      newHostId: json['newHostId'] as String?,
     );
   }
 }
@@ -131,6 +159,9 @@ class LobbyPollResult {
     this.sharedQuestionsUpdatedAtMs,
     this.sharedQuestionsClientId,
     this.sharedQuestionsBatchId,
+    this.sharedCardsUpdatedAtMs,
+    this.sharedCardsClientId,
+    this.sharedCardsBatchId,
     this.playerUpdates,
     this.controlEvent,
     this.controlEvents,
@@ -151,6 +182,9 @@ class LobbyPollResult {
         sharedQuestionsUpdatedAtMs = null,
         sharedQuestionsClientId = null,
         sharedQuestionsBatchId = null,
+        sharedCardsUpdatedAtMs = null,
+        sharedCardsClientId = null,
+        sharedCardsBatchId = null,
         playerUpdates = null,
         controlEvent = null,
         controlEvents = null,
@@ -164,6 +198,9 @@ class LobbyPollResult {
   final int? sharedQuestionsUpdatedAtMs;
   final String? sharedQuestionsClientId;
   final String? sharedQuestionsBatchId;
+  final int? sharedCardsUpdatedAtMs;
+  final String? sharedCardsClientId;
+  final String? sharedCardsBatchId;
   final List<LobbyPlayer>? playerUpdates;
   final LobbyControlEvent? controlEvent;
   final List<LobbyControlEvent>? controlEvents;
@@ -180,6 +217,7 @@ class LobbyPollResult {
 class LobbySyncService {
   LobbySyncService({
     http.Client? client,
+    this.streamClientFactory,
     GameTransferService? transferService,
   })  : _client = client ?? http.Client(),
         _hasCustomClient = client != null,
@@ -187,17 +225,30 @@ class LobbySyncService {
 
   final http.Client _client;
   final bool _hasCustomClient;
+  final http.Client Function()? streamClientFactory;
   final GameTransferService _transferService;
   final Map<String, Map<String, dynamic>> _attachmentCache = {};
 
   /// Whether opening a dedicated live SSE socket is supported (disabled when
-  /// tests inject a custom mock `http.Client`).
-  bool get supportsRealtimeStream => !_hasCustomClient;
+  /// tests inject a custom mock `http.Client` without a `streamClientFactory`).
+  bool get supportsRealtimeStream =>
+      !_hasCustomClient || streamClientFactory != null;
+
+  /// Length of generated room codes. Codes are the only thing protecting a
+  /// room on the shared database, so they must be unguessable (~50 bits).
+  static const int roomCodeLength = 10;
+
+  /// Characters used in generated room codes (no 0/O/1/I to avoid mix-ups).
+  static const String roomCodeAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
   static String generateRoomCode() {
     final rng = math.Random.secure();
-    final digits = 1000 + rng.nextInt(9000);
-    return '$digits';
+    return String.fromCharCodes(
+      List.generate(
+        roomCodeLength,
+        (_) => roomCodeAlphabet.codeUnitAt(rng.nextInt(roomCodeAlphabet.length)),
+      ),
+    );
   }
 
   /// Normalizes a user-entered or legacy room code, stripping any old `JET-` prefix.
@@ -261,11 +312,14 @@ class LobbySyncService {
     final controller = StreamController<void>();
     http.Client? streamClient;
     StreamSubscription<String>? lineSub;
+    Timer? idleWatchdog;
     var closed = false;
 
     void closeAll() {
       if (closed) return;
       closed = true;
+      idleWatchdog?.cancel();
+      idleWatchdog = null;
       lineSub?.cancel();
       streamClient?.close();
       if (!controller.isClosed) {
@@ -273,9 +327,14 @@ class LobbySyncService {
       }
     }
 
+    void resetWatchdog() {
+      idleWatchdog?.cancel();
+      idleWatchdog = Timer(const Duration(seconds: 50), closeAll);
+    }
+
     Future<void>(() async {
       try {
-        streamClient = http.Client();
+        streamClient = streamClientFactory?.call() ?? http.Client();
         final uri = _firebaseRoomUri(relayBaseUrl, roomCode);
         final req = http.Request('GET', uri)
           ..headers['Accept'] = 'text/event-stream'
@@ -287,6 +346,7 @@ class LobbySyncService {
           closeAll();
           return;
         }
+        resetWatchdog();
         String currentEvent = '';
         lineSub = response.stream
             .transform(utf8.decoder)
@@ -294,6 +354,7 @@ class LobbySyncService {
             .listen(
           (line) {
             if (closed) return;
+            resetWatchdog();
             if (line.startsWith('event:')) {
               currentEvent = line.substring(6).trim();
             } else if (line.startsWith('data:')) {
@@ -459,6 +520,7 @@ class LobbySyncService {
     List<HiderCard> cards = const [],
     String clientId = '',
     String batchId = '',
+    int? roundNumber,
     String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,
   }) async {
     if (roomCode.trim().isEmpty) {
@@ -468,10 +530,11 @@ class LobbySyncService {
       final payload = jsonEncode({
         'kind': 'questions_sync',
         'ts': DateTime.now().millisecondsSinceEpoch,
+        'roundNumber': ?roundNumber,
         if (clientId.isNotEmpty) 'clientId': clientId,
         if (batchId.isNotEmpty) 'batchId': batchId,
         'questions': questions.map((q) => q.toJson()).toList(),
-        'cards': cards.map((c) => c.toJson()).toList(),
+        if (cards.isNotEmpty) 'cards': cards.map((c) => c.toJson()).toList(),
       });
 
       final res = isFirebaseUrl(relayBaseUrl)
@@ -511,6 +574,64 @@ class LobbySyncService {
     }
   }
 
+  Future<LobbyPublishResult> publishCards({
+    required String roomCode,
+    required List<HiderCard> cards,
+    String clientId = '',
+    String batchId = '',
+    int? roundNumber,
+    String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,
+  }) async {
+    if (roomCode.trim().isEmpty) {
+      return const LobbyPublishResult.failure('Enter a lobby room code first.');
+    }
+    try {
+      final payload = jsonEncode({
+        'kind': 'cards_sync',
+        'ts': DateTime.now().millisecondsSinceEpoch,
+        'roundNumber': ?roundNumber,
+        if (clientId.isNotEmpty) 'clientId': clientId,
+        if (batchId.isNotEmpty) 'batchId': batchId,
+        'cards': cards.map((c) => c.toJson()).toList(),
+      });
+
+      final res = isFirebaseUrl(relayBaseUrl)
+          ? await _client
+              .put(
+                _firebaseRoomUri(relayBaseUrl, roomCode, subpath: 'cards'),
+                headers: const {
+                  'Content-Type': 'application/json; charset=UTF-8',
+                },
+                body: payload,
+              )
+              .timeout(const Duration(seconds: 12))
+          : await _client
+              .post(
+                _topicUri(relayBaseUrl, roomCode),
+                headers: const {'Content-Type': 'text/plain; charset=UTF-8'},
+                body: payload,
+              )
+              .timeout(const Duration(seconds: 12));
+
+      if (res.statusCode == 429) {
+        final retry = _parseRetryAfterSeconds(res);
+        return LobbyPublishResult.failure(
+          'Lobby relay rate limit (HTTP 429). Retrying in ${retry}s.',
+          isRateLimited: true,
+          retryAfterSeconds: retry,
+        );
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        return LobbyPublishResult.failure(
+          'Lobby cards publish returned HTTP ${res.statusCode}.',
+        );
+      }
+      return const LobbyPublishResult.success();
+    } catch (e) {
+      return LobbyPublishResult.failure('Lobby cards publish failed: $e');
+    }
+  }
+
   Future<LobbyPublishResult> publishPlayerPresence({
     required String roomCode,
     required LobbyPlayer player,
@@ -520,11 +641,14 @@ class LobbySyncService {
       return const LobbyPublishResult.failure('Enter a lobby room code first.');
     }
     try {
-      final nowMs = DateTime.now().millisecondsSinceEpoch;
-      final updatedPlayer = player.copyWith(updatedAtEpochMs: nowMs);
+      final rawNowMs = DateTime.now().millisecondsSinceEpoch;
+      final effectiveUpdatedMs =
+          player.updatedAtEpochMs > rawNowMs ? player.updatedAtEpochMs : rawNowMs;
+      final updatedPlayer =
+          player.copyWith(updatedAtEpochMs: effectiveUpdatedMs);
       final payload = jsonEncode({
         'kind': 'player_presence',
-        'ts': nowMs,
+        'ts': effectiveUpdatedMs,
         'player': updatedPlayer.toJson(),
       });
 
@@ -616,6 +740,15 @@ class LobbySyncService {
                 .timeout(const Duration(seconds: 6)),
             _client
                 .delete(
+                  _firebaseRoomUri(
+                    relayBaseUrl,
+                    roomCode,
+                    subpath: 'cards',
+                  ),
+                )
+                .timeout(const Duration(seconds: 6)),
+            _client
+                .delete(
                   _firebaseRoomUri(relayBaseUrl, roomCode, subpath: 'players'),
                 )
                 .timeout(const Duration(seconds: 6)),
@@ -641,6 +774,70 @@ class LobbySyncService {
       return const LobbyPublishResult.success();
     } catch (e) {
       return LobbyPublishResult.failure('Lobby control publish failed: $e');
+    }
+  }
+
+  /// Removes a player's presence entry from the Firebase room on leave.
+  Future<LobbyPublishResult> removePlayerPresence({
+    required String roomCode,
+    required String playerId,
+    String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,
+  }) async {
+    if (roomCode.trim().isEmpty ||
+        playerId.trim().isEmpty ||
+        !isFirebaseUrl(relayBaseUrl)) {
+      return const LobbyPublishResult.success();
+    }
+    try {
+      final res = await _client
+          .delete(
+            _firebaseRoomUri(
+              relayBaseUrl,
+              roomCode,
+              subpath: 'players/${_safeFirebaseKey(playerId)}',
+            ),
+          )
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        return const LobbyPublishResult.success();
+      }
+      return LobbyPublishResult.failure(
+        'Leave presence delete returned HTTP ${res.statusCode}.',
+      );
+    } catch (e) {
+      return LobbyPublishResult.failure('Leave presence delete failed: $e');
+    }
+  }
+
+  /// Deletes the entire `/rooms/<topic>.json` node from Firebase Realtime
+  /// Database once a hosted game has ended.
+  Future<LobbyPublishResult> deleteFirebaseRoom({
+    required String roomCode,
+    String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,
+  }) async {
+    if (roomCode.trim().isEmpty || !isFirebaseUrl(relayBaseUrl)) {
+      return const LobbyPublishResult.success();
+    }
+    try {
+      final res = await _client
+          .delete(_firebaseRoomUri(relayBaseUrl, roomCode))
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode == 429) {
+        final retry = _parseRetryAfterSeconds(res);
+        return LobbyPublishResult.failure(
+          'Firebase delete rate-limited (HTTP 429). Retrying in ${retry}s.',
+          isRateLimited: true,
+          retryAfterSeconds: retry,
+        );
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        return LobbyPublishResult.failure(
+          'Firebase room delete returned HTTP ${res.statusCode}.',
+        );
+      }
+      return const LobbyPublishResult.success();
+    } catch (e) {
+      return LobbyPublishResult.failure('Firebase room delete failed: $e');
     }
   }
 
@@ -691,6 +888,9 @@ class LobbySyncService {
       var latestQuestionsTs = -1;
       String? latestQuestionsClientId;
       String? latestQuestionsBatchId;
+      var latestCardsTs = -1;
+      String? latestCardsClientId;
+      String? latestCardsBatchId;
       final latestPlayersById = <String, LobbyPlayer>{};
       final controlEvents = <LobbyControlEvent>[];
       int? latestServerEventTime;
@@ -748,17 +948,29 @@ class LobbySyncService {
               }
               latestQuestionsTs = ts;
               latestQuestions = parsed;
+              latestQuestionsClientId = msg['clientId'] as String?;
+              latestQuestionsBatchId = msg['batchId'] as String?;
               final rawCards = msg['cards'];
-              if (rawCards is List<dynamic>) {
+              if (rawCards is List<dynamic> && ts >= latestCardsTs) {
                 latestCards = [
                   for (final c in rawCards)
                     if (c is Map<String, dynamic>) HiderCard.fromJson(c),
                 ];
-              } else {
-                latestCards = null;
+                latestCardsTs = ts;
+                latestCardsClientId = msg['clientId'] as String?;
+                latestCardsBatchId = msg['batchId'] as String?;
               }
-              latestQuestionsClientId = msg['clientId'] as String?;
-              latestQuestionsBatchId = msg['batchId'] as String?;
+            }
+          } else if (kind == 'cards_sync') {
+            final rawCards = msg['cards'];
+            if (rawCards is List<dynamic> && ts >= latestCardsTs) {
+              latestCards = [
+                for (final c in rawCards)
+                  if (c is Map<String, dynamic>) HiderCard.fromJson(c),
+              ];
+              latestCardsTs = ts;
+              latestCardsClientId = msg['clientId'] as String?;
+              latestCardsBatchId = msg['batchId'] as String?;
             }
           } else if (kind == 'player_presence') {
             final rawPlayer = msg['player'];
@@ -783,7 +995,18 @@ class LobbySyncService {
                 latestQuestionsTs = -1;
                 latestQuestionsClientId = null;
                 latestQuestionsBatchId = null;
+                latestCardsTs = -1;
+                latestCardsClientId = null;
+                latestCardsBatchId = null;
                 latestPlayersById.clear();
+              } else if (parsed.action == 'player_left') {
+                final leftId = parsed.leftPlayerId ?? parsed.senderId;
+                if (leftId.isNotEmpty) {
+                  final prev = latestPlayersById[leftId];
+                  if (prev != null && prev.updatedAtEpochMs <= parsed.ts) {
+                    latestPlayersById.remove(leftId);
+                  }
+                }
               }
             }
           }
@@ -802,6 +1025,9 @@ class LobbySyncService {
             latestQuestionsTs >= 0 ? latestQuestionsTs : null,
         sharedQuestionsClientId: latestQuestionsClientId,
         sharedQuestionsBatchId: latestQuestionsBatchId,
+        sharedCardsUpdatedAtMs: latestCardsTs >= 0 ? latestCardsTs : null,
+        sharedCardsClientId: latestCardsClientId,
+        sharedCardsBatchId: latestCardsBatchId,
         playerUpdates: latestPlayersById.isEmpty
             ? null
             : latestPlayersById.values.toList(),
@@ -902,6 +1128,7 @@ class LobbySyncService {
 
       final controlEvents = <LobbyControlEvent>[];
       var latestRoundOverTs = -1;
+      var latestRoundOverRound = 0;
       final controlsNode = root['controls'];
       if (controlsNode is Map<String, dynamic>) {
         for (final val in controlsNode.values) {
@@ -912,6 +1139,7 @@ class LobbySyncService {
               if (parsed.action == 'round_over' &&
                   parsed.ts > latestRoundOverTs) {
                 latestRoundOverTs = parsed.ts;
+                latestRoundOverRound = parsed.roundNumber;
               }
             }
           }
@@ -919,32 +1147,75 @@ class LobbySyncService {
         controlEvents.sort((a, b) => a.ts.compareTo(b.ts));
       }
 
+      bool isNodeForCurrentRound(Map<String, dynamic> node, int nodeTs) {
+        final nodeRound = (node['roundNumber'] as num?)?.toInt();
+        if (nodeRound != null && latestRoundOverRound > 0) {
+          return nodeRound >= latestRoundOverRound;
+        }
+        return nodeTs >= latestRoundOverTs;
+      }
+
       List<TrackedQuestion>? sharedQuestions;
       List<HiderCard>? sharedCards;
       int? sharedQuestionsUpdatedAtMs;
       String? sharedQuestionsClientId;
       String? sharedQuestionsBatchId;
+      int? sharedCardsUpdatedAtMs;
+      String? sharedCardsClientId;
+      String? sharedCardsBatchId;
       final qNode = root['questions'];
       if (qNode is Map<String, dynamic>) {
         final qTs = (qNode['ts'] as num?)?.toInt() ?? 0;
-        if (qTs >= latestRoundOverTs) {
+        if (isNodeForCurrentRound(qNode, qTs)) {
           final rawList = qNode['questions'];
-          if (rawList is List<dynamic>) {
-            sharedQuestions = [
-              for (final item in rawList)
-                if (item is Map<String, dynamic>)
-                  TrackedQuestion.fromJson(item),
-            ];
+          // Firebase RTDB strips empty arrays (`[]`), so a valid sync envelope
+          // without a 'questions' field represents an intentionally cleared [].
+          final hasQuestionsEnvelope = qNode['kind'] == 'questions_sync' ||
+              qNode['batchId'] != null ||
+              qTs > 0;
+          if (rawList is List<dynamic> || hasQuestionsEnvelope) {
+            sharedQuestions = rawList is List<dynamic>
+                ? [
+                    for (final item in rawList)
+                      if (item is Map<String, dynamic>)
+                        TrackedQuestion.fromJson(item),
+                  ]
+                : const <TrackedQuestion>[];
             sharedQuestionsUpdatedAtMs = qTs;
+            sharedQuestionsClientId = qNode['clientId'] as String?;
+            sharedQuestionsBatchId = qNode['batchId'] as String?;
             final rawCards = qNode['cards'];
             if (rawCards is List<dynamic>) {
               sharedCards = [
                 for (final c in rawCards)
                   if (c is Map<String, dynamic>) HiderCard.fromJson(c),
               ];
+              sharedCardsUpdatedAtMs = qTs;
+              sharedCardsClientId = qNode['clientId'] as String?;
+              sharedCardsBatchId = qNode['batchId'] as String?;
             }
-            sharedQuestionsClientId = qNode['clientId'] as String?;
-            sharedQuestionsBatchId = qNode['batchId'] as String?;
+          }
+        }
+      }
+
+      final cNode = root['cards'];
+      if (cNode is Map<String, dynamic>) {
+        final cTs = (cNode['ts'] as num?)?.toInt() ?? 0;
+        if (isNodeForCurrentRound(cNode, cTs)) {
+          final rawCards = cNode['cards'];
+          final hasCardsEnvelope = cNode['kind'] == 'cards_sync' ||
+              cNode['batchId'] != null ||
+              cTs > 0;
+          if (rawCards is List<dynamic> || hasCardsEnvelope) {
+            sharedCards = rawCards is List<dynamic>
+                ? [
+                    for (final c in rawCards)
+                      if (c is Map<String, dynamic>) HiderCard.fromJson(c),
+                  ]
+                : const <HiderCard>[];
+            sharedCardsUpdatedAtMs = cTs;
+            sharedCardsClientId = cNode['clientId'] as String?;
+            sharedCardsBatchId = cNode['batchId'] as String?;
           }
         }
       }
@@ -972,6 +1243,9 @@ class LobbySyncService {
         sharedQuestionsUpdatedAtMs: sharedQuestionsUpdatedAtMs,
         sharedQuestionsClientId: sharedQuestionsClientId,
         sharedQuestionsBatchId: sharedQuestionsBatchId,
+        sharedCardsUpdatedAtMs: sharedCardsUpdatedAtMs,
+        sharedCardsClientId: sharedCardsClientId,
+        sharedCardsBatchId: sharedCardsBatchId,
         playerUpdates: players.isEmpty ? null : players,
         controlEvent: controlEvents.isEmpty ? null : controlEvents.last,
         controlEvents: controlEvents.isEmpty ? null : controlEvents,

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'geo_models.dart';
 import 'lobby_models.dart';
 import 'question_models.dart';
@@ -11,9 +13,21 @@ enum GamePhase {
   lobby('Lobby'),
   hiding('Hiding Period'),
   selectingZone('Selecting Zone'),
-  playing('Playing');
+  playing('Playing'),
+  endingRound('Round Over'),
+  gameOver('Game Over');
 
   const GamePhase(this.label);
+  final String label;
+}
+
+/// App-wide appearance mode selectable in Settings.
+enum AppThemeMode {
+  jetLag('JetLag'),
+  light('Light Mode'),
+  dark('Dark Mode');
+
+  const AppThemeMode(this.label);
   final String label;
 }
 
@@ -35,6 +49,7 @@ class HiderCard {
     this.bonusMinutes = 0,
     this.isInHand = true,
     this.isPlayed = false,
+    this.blocksQuestions = false,
     this.clearedByRole,
     this.clearedAtEpochMs,
   });
@@ -46,12 +61,34 @@ class HiderCard {
   final int bonusMinutes;
   final bool isInHand;
   final bool isPlayed;
+  final bool blocksQuestions;
   final String? clearedByRole;
   final int? clearedAtEpochMs;
+
+  /// Returns `true` when [text] describes a curse that forbids asking
+  /// questions until the curse is cleared.
+  static bool descriptionBlocksQuestions(String text) {
+    final lower = text.toLowerCase();
+    return lower.contains('before asking') ||
+        lower.contains('cannot ask') ||
+        lower.contains("can't ask") ||
+        lower.contains('cant ask') ||
+        lower.contains('unable to ask') ||
+        lower.contains('may not ask') ||
+        lower.contains('must not ask') ||
+        lower.contains('blocked from asking') ||
+        lower.contains('no questions');
+  }
+
+  /// Whether this curse prevents Seekers from asking questions while active.
+  bool get effectiveBlocksQuestions =>
+      type == DeckCardType.curse &&
+      (blocksQuestions || descriptionBlocksQuestions(description));
 
   HiderCard copyWith({
     bool? isInHand,
     bool? isPlayed,
+    bool? blocksQuestions,
     String? clearedByRole,
     int? clearedAtEpochMs,
   }) =>
@@ -63,6 +100,7 @@ class HiderCard {
         bonusMinutes: bonusMinutes,
         isInHand: isInHand ?? this.isInHand,
         isPlayed: isPlayed ?? this.isPlayed,
+        blocksQuestions: blocksQuestions ?? this.blocksQuestions,
         clearedByRole: clearedByRole ?? this.clearedByRole,
         clearedAtEpochMs: clearedAtEpochMs ?? this.clearedAtEpochMs,
       );
@@ -75,6 +113,7 @@ class HiderCard {
         'bonusMinutes': bonusMinutes,
         'isInHand': isInHand,
         'isPlayed': isPlayed,
+        if (blocksQuestions) 'blocksQuestions': true,
         if (clearedByRole != null) 'clearedByRole': clearedByRole,
         if (clearedAtEpochMs != null) 'clearedAtEpochMs': clearedAtEpochMs,
       };
@@ -90,6 +129,7 @@ class HiderCard {
         bonusMinutes: json['bonusMinutes'] as int? ?? 0,
         isInHand: json['isInHand'] as bool? ?? true,
         isPlayed: json['isPlayed'] as bool? ?? false,
+        blocksQuestions: json['blocksQuestions'] as bool? ?? false,
         clearedByRole: json['clearedByRole'] as String?,
         clearedAtEpochMs: json['clearedAtEpochMs'] as int?,
       );
@@ -163,6 +203,8 @@ class JetLagGame {
     required this.cards,
     this.runLastStartedAtEpochMs,
     this.hidingStation,
+    this.endgameStation,
+    this.endgameBeforeQuestionIds = const {},
     this.stationSourceMode = StationSourceMode.api,
     this.apiStations = const [],
     this.customStations = const [],
@@ -173,14 +215,22 @@ class JetLagGame {
     this.phase = GamePhase.setup,
     this.roundNumber = 1,
     this.selectedRegions = const [],
+    this.cities = const [],
     this.districts = const [],
     this.waterFeatures = const [],
     this.elevationGrid,
     this.cachedLandmarks = const {},
-    this.lobby = const GameLobbyState(),
+      this.lobby = const GameLobbyState(),
     this.customHidingPeriodMinutes = 60,
     this.customHidingZoneRadiusMeters = 500,
     this.disabledQuestionKeys = const {},
+    this.customQuestionCosts = const {},
+    this.expertModeEnabled = false,
+    this.undoQuestionHistory = const [],
+    this.redoQuestionHistory = const [],
+    this.roundHistory = const [],
+    this.vetoTokens = 0,
+    this.randomizeTokens = 0,
   });
 
   final String id;
@@ -190,9 +240,16 @@ class JetLagGame {
   final int customHidingPeriodMinutes;
   final double customHidingZoneRadiusMeters;
   final Set<String> disabledQuestionKeys;
+  final Map<String, QuestionCostOverride> customQuestionCosts;
+  final bool expertModeEnabled;
   final PlayerRole role;
   final List<GeoPoint> gameAreaPoints;
   final List<TrackedQuestion> questions;
+  final List<List<TrackedQuestion>> undoQuestionHistory;
+  final List<List<TrackedQuestion>> redoQuestionHistory;
+  final List<RoundRecord> roundHistory;
+  final int vetoTokens;
+  final int randomizeTokens;
   final CountdownTimerState hidingTimer;
   final CountdownTimerState questionTimer;
   final int runElapsedSeconds;
@@ -200,6 +257,8 @@ class JetLagGame {
   final int? runLastStartedAtEpochMs;
   final List<HiderCard> cards;
   final GeoPoint? hidingStation;
+  final GeoPoint? endgameStation;
+  final Set<String> endgameBeforeQuestionIds;
   final StationSourceMode stationSourceMode;
   final List<TrainStation> apiStations;
   final List<TrainStation> customStations;
@@ -210,6 +269,7 @@ class JetLagGame {
   final GamePhase phase;
   final int roundNumber;
   final List<SelectedRegion> selectedRegions;
+  final List<DistrictBoundary> cities;
   final List<DistrictBoundary> districts;
   final List<WaterFeature> waterFeatures;
   final ElevationGrid? elevationGrid;
@@ -224,11 +284,61 @@ class JetLagGame {
       ? (customHidingZoneRadiusMeters < 50 ? 50 : customHidingZoneRadiusMeters)
       : size.hidingZoneRadiusMeters;
 
-  bool isQuestionKeyEnabled(String key) => QuestionCatalog.isKeyEnabledForSize(
-        key,
-        size,
-        disabledKeys: disabledQuestionKeys,
-      );
+  int effectiveBaseDrawCount(QuestionType type) {
+    if (size != GameSize.custom) return type.baseDrawCount;
+    final custom = customQuestionCosts[type.name];
+    if (custom == null) return type.baseDrawCount;
+    return custom.drawCount.clamp(1, 50);
+  }
+
+  int effectiveBaseKeepCount(QuestionType type) {
+    final draw = effectiveBaseDrawCount(type);
+    if (size != GameSize.custom) return type.baseKeepCount;
+    final custom = customQuestionCosts[type.name];
+    if (custom == null) return type.baseKeepCount;
+    return custom.keepCount.clamp(0, draw);
+  }
+
+  String effectiveCardDrawRule(QuestionType type, {int multiplier = 1}) {
+    final m = multiplier < 1 ? 1 : multiplier;
+    return 'Draw ${effectiveBaseDrawCount(type) * m}, Keep ${effectiveBaseKeepCount(type) * m}';
+  }
+
+  /// `true` when only a single city boundary is selected (so `Matching -> City`
+  /// is not meaningful and stays hidden from Custom Questions & Question sheet).
+  bool get isSingleCityRegion =>
+      selectedRegions.length == 1 && selectedRegions.first.isCityPlace;
+
+  /// `true` when the active play region can support the `Matching -> City`
+  /// question (multiple cities or an aggregate non-city region).
+  bool get supportsCityMatchingQuestion => !isSingleCityRegion;
+
+  bool isCatalogItemAvailableForRegion(QuestionCatalogItem item) =>
+      supportsCityMatchingQuestion ||
+      item.key != TrackedQuestion.cityMatchingCostKey();
+
+  List<QuestionCatalogItem> get availableCatalogItems => [
+        for (final item in QuestionCatalog.items)
+          if (isCatalogItemAvailableForRegion(item)) item,
+      ];
+
+  List<QuestionCatalogItem> availableCatalogItemsForType(QuestionType type) =>
+      [
+        for (final item in QuestionCatalog.itemsForType(type))
+          if (isCatalogItemAvailableForRegion(item)) item,
+      ];
+
+  bool isQuestionKeyEnabled(String key) {
+    if (!supportsCityMatchingQuestion &&
+        key == TrackedQuestion.cityMatchingCostKey()) {
+      return false;
+    }
+    return QuestionCatalog.isKeyEnabledForSize(
+      key,
+      size,
+      disabledKeys: disabledQuestionKeys,
+    );
+  }
 
   List<double> get enabledRadarPresetsMeters => [
         for (final d in QuestionCatalog.allRadarDistancesMeters)
@@ -250,14 +360,66 @@ class JetLagGame {
             c,
       ];
 
+  bool hasDataForMeasuringCategory(MeasuringCategory category) =>
+      switch (category) {
+        MeasuringCategory.railStation => activeStations.isNotEmpty ||
+            landmarksForCategory(MeasuringCategory.railStation).isNotEmpty,
+        MeasuringCategory.border => hasGameArea,
+        MeasuringCategory.coastlineOrWater => waterFeatures.isNotEmpty,
+        MeasuringCategory.seaLevel => hasElevationGrid || hasGameArea,
+        _ => landmarksForCategory(category).isNotEmpty,
+      };
+
+  List<MeasuringCategory> get availableMeasuringCategories => [
+        for (final c in enabledMeasuringCategories)
+          if (hasDataForMeasuringCategory(c)) c,
+      ];
+
   List<MeasuringCategory> get enabledMatchingLandmarkCategories => [
         for (final c in QuestionCatalog.matchingLandmarkCategories)
           if (isQuestionKeyEnabled(TrackedQuestion.landmarkMatchingCostKey(c)))
             c,
       ];
 
+  bool hasDataForMatchingLandmarkCategory(MeasuringCategory category) =>
+      category == MeasuringCategory.railStation
+          ? (activeStations.length >= 2 ||
+              landmarksForCategory(category).length >= 2)
+          : landmarksForCategory(category).length >= 2;
+
+  List<MeasuringCategory> get availableMatchingLandmarkCategories => [
+        for (final c in enabledMatchingLandmarkCategories)
+          if (hasDataForMatchingLandmarkCategory(c)) c,
+      ];
+
   bool get isDistrictMatchingEnabled =>
       isQuestionKeyEnabled(TrackedQuestion.districtMatchingCostKey());
+
+  bool get hasDistrictMatchingData =>
+      isDistrictMatchingEnabled && districts.length >= 2;
+
+  /// Constituent city boundaries for City matching and `[City]-[District]` pin labels.
+  /// Prefers Overpass-loaded cities inside regions; falls back to multiple city
+  /// boundaries when the user added 2+ city regions directly in Step 2.
+  List<DistrictBoundary> get effectiveCitiesForMatching {
+    if (cities.length >= 2) return cities;
+    final cityRegions = [
+      for (final r in selectedRegions)
+        if (r.isCityPlace && r.points.length >= 3)
+          DistrictBoundary(id: r.id, name: r.name, points: r.points),
+    ];
+    if (cityRegions.length >= 2) return cityRegions;
+    if (cities.isNotEmpty && selectedRegions.any((r) => !r.isCityPlace)) {
+      return cities;
+    }
+    return const [];
+  }
+
+  bool get isCityMatchingEnabled =>
+      isQuestionKeyEnabled(TrackedQuestion.cityMatchingCostKey());
+
+  bool get hasCityMatchingData =>
+      isCityMatchingEnabled && effectiveCitiesForMatching.length >= 2;
 
   bool get isCommercialAirportMatchingEnabled => isQuestionKeyEnabled(
         TrackedQuestion.landmarkMatchingCostKey(
@@ -265,12 +427,29 @@ class JetLagGame {
         ),
       );
 
+  bool get hasCommercialAirportMatchingData =>
+      isCommercialAirportMatchingEnabled &&
+      landmarksForCategory(MeasuringCategory.commercialAirport).length >= 2;
+
   bool get isStationNameLengthMatchingEnabled =>
       isQuestionKeyEnabled(TrackedQuestion.stationNameLengthMatchingCostKey());
+
+  bool get hasStationNameLengthMatchingData =>
+      isStationNameLengthMatchingEnabled &&
+      {
+        for (final s in activeStations)
+          MatchingQuestion.stationNameLength(s.name),
+      }.length >=
+          2;
 
   List<TentacleCategory> get enabledTentacleCategories => [
         for (final c in TentacleCategory.values)
           if (isQuestionKeyEnabled(TrackedQuestion.tentacleCostKey(c))) c,
+      ];
+
+  List<TentacleCategory> get availableTentacleCategories => [
+        for (final c in enabledTentacleCategories)
+          if (landmarksForCategory(c.landmarkCategory).isNotEmpty) c,
       ];
 
   List<PhotoCategory> get enabledPhotoCategories => [
@@ -282,10 +461,10 @@ class JetLagGame {
   int get effectivePhotoTimeLimitMinutes => size == GameSize.large ? 20 : 10;
 
   bool hasAnyEnabledQuestion(QuestionType type) =>
-      QuestionCatalog.itemsForType(type)
+      availableCatalogItemsForType(type)
           .any((item) => isQuestionKeyEnabled(item.key));
 
-  int get enabledQuestionCount => QuestionCatalog.items
+  int get enabledQuestionCount => availableCatalogItems
       .where((item) => isQuestionKeyEnabled(item.key))
       .length;
 
@@ -303,11 +482,6 @@ class JetLagGame {
       ];
 
   bool get hasElevationGrid => elevationGrid != null && elevationGrid!.isValid;
-
-  int get totalCachedLandmarkCount =>
-      cachedLandmarks.values.fold(0, (sum, list) => sum + list.length) +
-      waterFeatures.length +
-      (hasElevationGrid ? 1 : 0);
 
   factory JetLagGame.createDefault({
     required String id,
@@ -351,12 +525,28 @@ class JetLagGame {
   }
 
   int effectiveRunElapsedSeconds([DateTime? now]) {
-    if (!runTimerRunning || runLastStartedAtEpochMs == null) {
-      return runElapsedSeconds;
+    final base = runElapsedSeconds < 0 ? 0 : runElapsedSeconds;
+    if (!runTimerRunning || runLastStartedAtEpochMs == null) return base;
+    final nowMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    final delta = ((nowMs - runLastStartedAtEpochMs!) / 1000).floor();
+    return delta > 0 ? base + delta : base;
+  }
+
+  static String formatRoundDuration(
+    int totalSeconds, {
+    bool alwaysIncludeHours = false,
+  }) {
+    final clamped = totalSeconds < 0 ? 0 : totalSeconds;
+    final hours = clamped ~/ 3600;
+    final mins = (clamped % 3600) ~/ 60;
+    final secs = clamped % 60;
+    final hStr = hours.toString().padLeft(2, '0');
+    final mStr = mins.toString().padLeft(2, '0');
+    final sStr = secs.toString().padLeft(2, '0');
+    if (alwaysIncludeHours || hours > 0) {
+      return '${alwaysIncludeHours ? hStr : '$hours'}:$mStr:$sStr';
     }
-    final currentMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
-    final delta = ((currentMs - runLastStartedAtEpochMs!) / 1000).floor();
-    return runElapsedSeconds + (delta < 0 ? 0 : delta);
+    return '$mStr:$sStr';
   }
 
   int get totalBonusMinutes => cards
@@ -366,6 +556,9 @@ class JetLagGame {
   List<HiderCard> get activeCurses => cards
       .where((c) => c.type == DeckCardType.curse && !c.isPlayed)
       .toList();
+
+  bool get hasQuestionBlockingCurse =>
+      activeCurses.any((c) => c.effectiveBlocksQuestions);
 
   List<TrainStation> get activeStations => switch (stationSourceMode) {
         StationSourceMode.api => apiStations,
@@ -394,15 +587,23 @@ class JetLagGame {
       ];
 
   JetLagGame copyWith({
+    String? id,
     String? name,
     DateTime? updatedAt,
     GameSize? size,
     int? customHidingPeriodMinutes,
     double? customHidingZoneRadiusMeters,
     Set<String>? disabledQuestionKeys,
+    Map<String, QuestionCostOverride>? customQuestionCosts,
+    bool? expertModeEnabled,
     PlayerRole? role,
     List<GeoPoint>? gameAreaPoints,
     List<TrackedQuestion>? questions,
+    List<List<TrackedQuestion>>? undoQuestionHistory,
+    List<List<TrackedQuestion>>? redoQuestionHistory,
+    List<RoundRecord>? roundHistory,
+    int? vetoTokens,
+    int? randomizeTokens,
     CountdownTimerState? hidingTimer,
     CountdownTimerState? questionTimer,
     int? runElapsedSeconds,
@@ -412,6 +613,9 @@ class JetLagGame {
     List<HiderCard>? cards,
     GeoPoint? hidingStation,
     bool clearHidingStation = false,
+    GeoPoint? endgameStation,
+    bool clearEndgame = false,
+    Set<String>? endgameBeforeQuestionIds,
     StationSourceMode? stationSourceMode,
     List<TrainStation>? apiStations,
     List<TrainStation>? customStations,
@@ -423,6 +627,7 @@ class JetLagGame {
     GamePhase? phase,
     int? roundNumber,
     List<SelectedRegion>? selectedRegions,
+    List<DistrictBoundary>? cities,
     List<DistrictBoundary>? districts,
     List<WaterFeature>? waterFeatures,
     ElevationGrid? elevationGrid,
@@ -431,7 +636,7 @@ class JetLagGame {
     GameLobbyState? lobby,
   }) =>
       JetLagGame(
-        id: id,
+        id: id ?? this.id,
         name: name ?? this.name,
         updatedAt: updatedAt ?? this.updatedAt,
         size: size ?? this.size,
@@ -440,9 +645,16 @@ class JetLagGame {
         customHidingZoneRadiusMeters:
             customHidingZoneRadiusMeters ?? this.customHidingZoneRadiusMeters,
         disabledQuestionKeys: disabledQuestionKeys ?? this.disabledQuestionKeys,
+        customQuestionCosts: customQuestionCosts ?? this.customQuestionCosts,
+        expertModeEnabled: expertModeEnabled ?? this.expertModeEnabled,
         role: role ?? this.role,
         gameAreaPoints: gameAreaPoints ?? this.gameAreaPoints,
         questions: questions ?? this.questions,
+        undoQuestionHistory: undoQuestionHistory ?? this.undoQuestionHistory,
+        redoQuestionHistory: redoQuestionHistory ?? this.redoQuestionHistory,
+        roundHistory: roundHistory ?? this.roundHistory,
+        vetoTokens: vetoTokens ?? this.vetoTokens,
+        randomizeTokens: randomizeTokens ?? this.randomizeTokens,
         hidingTimer: hidingTimer ?? this.hidingTimer,
         questionTimer: questionTimer ?? this.questionTimer,
         runElapsedSeconds: runElapsedSeconds ?? this.runElapsedSeconds,
@@ -454,6 +666,10 @@ class JetLagGame {
         hidingStation: clearHidingStation
             ? null
             : (hidingStation ?? this.hidingStation),
+        endgameStation:
+            clearEndgame ? null : (endgameStation ?? this.endgameStation),
+        endgameBeforeQuestionIds:
+            endgameBeforeQuestionIds ?? this.endgameBeforeQuestionIds,
         stationSourceMode: stationSourceMode ?? this.stationSourceMode,
         apiStations: apiStations ?? this.apiStations,
         customStations: customStations ?? this.customStations,
@@ -467,6 +683,7 @@ class JetLagGame {
         phase: phase ?? this.phase,
         roundNumber: roundNumber ?? this.roundNumber,
         selectedRegions: selectedRegions ?? this.selectedRegions,
+        cities: cities ?? this.cities,
         districts: districts ?? this.districts,
         waterFeatures: waterFeatures ?? this.waterFeatures,
         elevationGrid: clearElevationGrid
@@ -485,9 +702,26 @@ class JetLagGame {
         'customHidingZoneRadiusMeters': customHidingZoneRadiusMeters,
         if (disabledQuestionKeys.isNotEmpty)
           'disabledQuestionKeys': disabledQuestionKeys.toList(),
+        if (customQuestionCosts.isNotEmpty)
+          'customQuestionCosts': customQuestionCosts.map(
+            (k, v) => MapEntry(k, v.toJson()),
+          ),
+        if (expertModeEnabled) 'expertModeEnabled': true,
         'role': role.name,
         'gameAreaPoints': gameAreaPoints.map((p) => p.toJson()).toList(),
         'questions': questions.map((q) => q.toJson()).toList(),
+        if (undoQuestionHistory.isNotEmpty)
+          'undoQuestionHistory': undoQuestionHistory
+              .map((snap) => snap.map((q) => q.toJson()).toList())
+              .toList(),
+        if (redoQuestionHistory.isNotEmpty)
+          'redoQuestionHistory': redoQuestionHistory
+              .map((snap) => snap.map((q) => q.toJson()).toList())
+              .toList(),
+        if (roundHistory.isNotEmpty)
+          'roundHistory': roundHistory.map((r) => r.toJson()).toList(),
+        if (vetoTokens > 0) 'vetoTokens': vetoTokens,
+        if (randomizeTokens > 0) 'randomizeTokens': randomizeTokens,
         'hidingTimer': hidingTimer.toJson(),
         'questionTimer': questionTimer.toJson(),
         'runElapsedSeconds': runElapsedSeconds,
@@ -495,6 +729,9 @@ class JetLagGame {
         'runLastStartedAtEpochMs': runLastStartedAtEpochMs,
         'cards': cards.map((c) => c.toJson()).toList(),
         'hidingStation': hidingStation?.toJson(),
+        if (endgameStation != null) 'endgameStation': endgameStation!.toJson(),
+        if (endgameBeforeQuestionIds.isNotEmpty)
+          'endgameBeforeQuestionIds': endgameBeforeQuestionIds.toList(),
         'stationSourceMode': stationSourceMode.name,
         'apiStations': apiStations.map((s) => s.toJson()).toList(),
         'customStations': customStations.map((s) => s.toJson()).toList(),
@@ -505,6 +742,8 @@ class JetLagGame {
         'phase': phase.name,
         'roundNumber': roundNumber,
         'selectedRegions': selectedRegions.map((r) => r.toJson()).toList(),
+        if (cities.isNotEmpty)
+          'cities': cities.map((c) => c.toJson()).toList(),
         'districts': districts.map((d) => d.toJson()).toList(),
         if (waterFeatures.isNotEmpty)
           'waterFeatures': waterFeatures.map((w) => w.toJson()).toList(),
@@ -560,6 +799,10 @@ class JetLagGame {
           (json['disabledQuestionKeys'] as List<dynamic>? ?? const [])
               .map((e) => e.toString())
               .toSet(),
+      customQuestionCosts: _parseCustomQuestionCosts(
+        json['customQuestionCosts'],
+      ),
+      expertModeEnabled: json['expertModeEnabled'] as bool? ?? false,
       role: PlayerRole.values.firstWhere(
         (r) => r.name == json['role'],
         orElse: () => PlayerRole.seeker,
@@ -568,6 +811,15 @@ class JetLagGame {
       questions: (json['questions'] as List<dynamic>? ?? const [])
           .map((e) => TrackedQuestion.fromJson(e as Map<String, dynamic>))
           .toList(),
+      undoQuestionHistory: _parseQuestionHistory(json['undoQuestionHistory']),
+      redoQuestionHistory: _parseQuestionHistory(json['redoQuestionHistory']),
+      roundHistory: (json['roundHistory'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(RoundRecord.fromJson)
+          .toList(),
+      vetoTokens: ((json['vetoTokens'] as num?)?.toInt() ?? 0).clamp(0, 99),
+      randomizeTokens:
+          ((json['randomizeTokens'] as num?)?.toInt() ?? 0).clamp(0, 99),
       hidingTimer: json['hidingTimer'] != null
           ? CountdownTimerState.fromJson(
               json['hidingTimer'] as Map<String, dynamic>,
@@ -595,6 +847,13 @@ class JetLagGame {
       hidingStation: json['hidingStation'] != null
           ? GeoPoint.fromJson(json['hidingStation'] as Map<String, dynamic>)
           : null,
+      endgameStation: json['endgameStation'] != null
+          ? GeoPoint.fromJson(json['endgameStation'] as Map<String, dynamic>)
+          : null,
+      endgameBeforeQuestionIds:
+          (json['endgameBeforeQuestionIds'] as List<dynamic>? ?? const [])
+              .map((e) => e.toString())
+              .toSet(),
       stationSourceMode: StationSourceMode.values.firstWhere(
         (m) => m.name == json['stationSourceMode'],
         orElse: () => StationSourceMode.api,
@@ -614,6 +873,9 @@ class JetLagGame {
       phase: parsedPhase,
       roundNumber: rawRound < 1 ? 1 : rawRound,
       selectedRegions: regions,
+      cities: (json['cities'] as List<dynamic>? ?? const [])
+          .map((e) => DistrictBoundary.fromJson(e as Map<String, dynamic>))
+          .toList(),
       districts: (json['districts'] as List<dynamic>? ?? const [])
           .map((e) => DistrictBoundary.fromJson(e as Map<String, dynamic>))
           .toList(),
@@ -631,6 +893,62 @@ class JetLagGame {
           : const GameLobbyState(),
     );
   }
+  static List<List<TrackedQuestion>> _parseQuestionHistory(dynamic raw) {
+    if (raw is! List<dynamic>) return const [];
+    return [
+      for (final snap in raw)
+        if (snap is List<dynamic>)
+          [
+            for (final item in snap)
+              if (item is Map<String, dynamic>) TrackedQuestion.fromJson(item),
+          ],
+    ];
+  }
+
+  static Map<String, QuestionCostOverride> _parseCustomQuestionCosts(
+    dynamic raw,
+  ) {
+    if (raw is! Map<String, dynamic>) return const {};
+    return {
+      for (final entry in raw.entries)
+        if (entry.value is Map<String, dynamic>)
+          entry.key: QuestionCostOverride.fromJson(
+            entry.value as Map<String, dynamic>,
+          ),
+    };
+  }
+}
+
+/// Completed round summary recording the Hider team and round duration.
+class RoundRecord {
+  const RoundRecord({
+    required this.roundNumber,
+    required this.hiderTeamNames,
+    required this.durationSeconds,
+  });
+
+  final int roundNumber;
+  final List<String> hiderTeamNames;
+  final int durationSeconds;
+
+  Map<String, dynamic> toJson() => {
+        'roundNumber': roundNumber,
+        'hiderTeamNames': hiderTeamNames,
+        'durationSeconds': durationSeconds,
+      };
+
+  factory RoundRecord.fromJson(Map<String, dynamic> json) => RoundRecord(
+        roundNumber:
+            ((json['roundNumber'] as num?)?.toInt() ?? 1).clamp(1, 999),
+        hiderTeamNames: (json['hiderTeamNames'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList(),
+        durationSeconds: math.max(
+          0,
+          (json['durationSeconds'] as num?)?.toInt() ?? 0,
+        ),
+      );
 }
 
 /// Catalog of standard cards inspired by Jet Lag: Hide & Seek / lifack.ch.
@@ -714,12 +1032,14 @@ class CardCatalog {
       name: 'Curse of the Bird Guide',
       type: DeckCardType.curse,
       description: 'Seekers must film and identify a bird before asking their next question.',
+      blocksQuestions: true,
     ),
     HiderCard(
       id: 'curse_hangman',
       name: 'Curse of the Hidden Hangman',
       type: DeckCardType.curse,
       description: 'Seekers must win a game of Hangman before asking another question.',
+      blocksQuestions: true,
     ),
   ];
 }

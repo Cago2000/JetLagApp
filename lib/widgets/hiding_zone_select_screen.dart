@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
@@ -8,7 +10,10 @@ import '../models/station_models.dart';
 import '../state/game_controller.dart';
 import 'debug_menu_sheet.dart';
 import 'lobby_sheet.dart';
+import 'map_hud_widgets.dart';
+import 'map_overlays_builder.dart';
 import 'map_tracker_tab.dart';
+import 'question_sheets/question_sheet_common.dart';
 
 /// Post-start step where the first player in the Hider Team list selects the
 /// round's Hiding Station / Zone before active gameplay begins.
@@ -29,8 +34,6 @@ class HidingZoneSelectScreen extends StatefulWidget {
 }
 
 class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
-  static const GeoPoint _defaultCenter = GeoPoint(47.3769, 8.5417);
-
   final MapController _mapController = MapController();
   String? _selectedStationId;
   bool _mapReady = false;
@@ -46,6 +49,13 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
           .firstOrNull;
       _selectedStationId = matched?.id;
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          widget.controller.currentLocation == null &&
+          !widget.controller.useMockGps) {
+        unawaited(widget.controller.fetchCurrentLocation());
+      }
+    });
   }
 
   @override
@@ -66,7 +76,7 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
     if (game.allRegionBoundaryPoints.isNotEmpty) {
       return game.allRegionBoundaryPoints.first;
     }
-    return _defaultCenter;
+    return GeoMath.defaultCenter;
   }
 
   void _fitRegionIfReady() {
@@ -126,78 +136,74 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
         final selectedStation = _resolveSelectedStation(stations);
         final radiusMeters = game.effectiveHidingZoneRadiusMeters;
         final radiusLabel = GeoMath.formatMeters(radiusMeters);
+        final isJetLag = controller.themeMode == AppThemeMode.jetLag;
 
-        return Scaffold(
-          appBar: AppBar(
-            leading: widget.onReturnToMainMenu != null
-                ? IconButton(
-                    tooltip: 'Main Menu',
-                    onPressed: widget.onReturnToMainMenu,
-                    icon: const Icon(Icons.home_outlined),
-                  )
-                : null,
-            title: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  isPicker ? 'Select Hiding Zone' : 'Waiting for Hiding Zone',
-                  style: const TextStyle(fontSize: 18),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                Text(
-                  'Round ${game.roundNumber} • ${game.name}',
-                  style: Theme.of(context).textTheme.bodySmall,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+        Widget buildScreen(BuildContext pageCtx) {
+          final pageTheme = Theme.of(pageCtx);
+          return Scaffold(
+            appBar: AppBar(
+              leading: widget.onReturnToMainMenu != null
+                  ? IconButton(
+                      tooltip: 'Main Menu',
+                      onPressed: widget.onReturnToMainMenu,
+                      icon: const Icon(Icons.home_outlined),
+                    )
+                  : null,
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    isPicker ? 'Select Hiding Zone' : 'Waiting for Hiding Zone',
+                    style: const TextStyle(fontSize: 18),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    'Round ${game.roundNumber} • ${game.name}',
+                    style: pageTheme.textTheme.bodySmall?.copyWith(
+                      color: pageTheme.appBarTheme.foregroundColor
+                          ?.withValues(alpha: 0.82),
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+              actions: [
+                if (controller.isDebugModeEnabled)
+                  IconButton(
+                    tooltip: 'Debug Menu',
+                    onPressed: () => showDebugMenuSheet(pageCtx, controller),
+                    icon: Badge(
+                      isLabelVisible: controller.debugRevealHiderToSeeker ||
+                          controller.debugDisableQuestionWait ||
+                          controller.useMockGps,
+                      backgroundColor: Colors.amber.shade800,
+                      child: const Icon(Icons.bug_report),
+                    ),
+                  ),
+                IconButton(
+                  tooltip: 'Lobby & Group GPS',
+                  onPressed: () => showLobbySheet(pageCtx, controller),
+                  icon: const Icon(Icons.groups),
                 ),
               ],
             ),
-            actions: [
-              if (controller.isDebugModeEnabled)
-                IconButton(
-                  tooltip: 'Debug Menu',
-                  onPressed: () => showDebugMenuSheet(context, controller),
-                  icon: Badge(
-                    isLabelVisible: controller.debugRevealHiderToSeeker ||
-                        controller.debugDisableQuestionWait ||
-                        controller.useMockGps,
-                    backgroundColor: Colors.amber.shade800,
-                    child: const Icon(Icons.bug_report),
+            body: isPicker
+                ? _buildPickerBody(
+                    pageCtx,
+                    game: game,
+                    stations: stations,
+                    selectedStation: selectedStation,
+                    radiusMeters: radiusMeters,
+                    radiusLabel: radiusLabel,
+                  )
+                : _buildWaitingBody(
+                    pageCtx,
+                    game: game,
+                    leadName: leadName,
                   ),
-                ),
-              IconButton(
-                tooltip: 'Lobby & Group GPS',
-                onPressed: () => showLobbySheet(context, controller),
-                icon: const Icon(Icons.groups),
-              ),
-            ],
-          ),
-          body: isPicker
-              ? _buildPickerBody(
-                  context,
-                  game: game,
-                  stations: stations,
-                  selectedStation: selectedStation,
-                  radiusMeters: radiusMeters,
-                  radiusLabel: radiusLabel,
-                )
-              : _buildWaitingBody(
-                  context,
-                  game: game,
-                  leadName: leadName,
-                ),
-          bottomNavigationBar: SafeArea(
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.surface,
-                border: Border(
-                  top: BorderSide(
-                    color: Theme.of(context).colorScheme.outlineVariant,
-                  ),
-                ),
-              ),
+            bottomNavigationBar: BottomBarSurface(
               child: isPicker
                   ? Column(
                       mainAxisSize: MainAxisSize.min,
@@ -207,15 +213,14 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
                           selectedStation == null
                               ? 'Select one of the train stations to set your $radiusLabel hiding zone.'
                               : 'Hiding station: ${selectedStation.name} ($radiusLabel radius). Seekers will not see your selection.',
-                          style: Theme.of(context).textTheme.bodySmall,
+                          style: pageTheme.textTheme.bodySmall,
                           textAlign: TextAlign.center,
                         ),
                         const SizedBox(height: 8),
                         FilledButton.icon(
-                          onPressed:
-                              (selectedStation == null || _isConfirming)
-                                  ? null
-                                  : () => _confirmZone(selectedStation),
+                          onPressed: (selectedStation == null || _isConfirming)
+                              ? null
+                              : () => _confirmZone(selectedStation),
                           icon: _isConfirming
                               ? const SizedBox(
                                   width: 16,
@@ -235,7 +240,7 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
                       children: [
                         Text(
                           'Game starts automatically once $leadName confirms the Hiding Zone.',
-                          style: Theme.of(context).textTheme.bodySmall,
+                          style: pageTheme.textTheme.bodySmall,
                           textAlign: TextAlign.center,
                         ),
                         const SizedBox(height: 8),
@@ -260,8 +265,12 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
                       ],
                     ),
             ),
-          ),
-        );
+          );
+        }
+
+        return isJetLag
+            ? JetLagDarkBlueScope(child: Builder(builder: buildScreen))
+            : buildScreen(context);
       },
     );
   }
@@ -275,15 +284,21 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
     required String radiusLabel,
   }) {
     final center = _initialCenter(selectedStation);
+    final isJetLagTheme =
+        widget.controller.themeMode == AppThemeMode.jetLag;
+    final hasMultipleCities = game.selectedRegions.length > 1;
     final polygons = <Polygon>[
       for (final poly in game.effectiveRegionPolygons)
         Polygon(
           points: poly.map((p) => LatLng(p.latitude, p.longitude)).toList(),
           color: Colors.teal.withValues(alpha: 0.12),
-          borderColor: Colors.teal.shade700,
-          borderStrokeWidth: 2.5,
+          borderColor: hasMultipleCities
+              ? Colors.transparent
+              : singleCityBorderColor(isJetLagTheme: isJetLagTheme),
+          borderStrokeWidth: hasMultipleCities ? 0 : 2.5,
         ),
     ];
+    final polylines = buildMultiCityBorderPolylines(game.selectedRegions);
 
     final circles = <CircleMarker>[
       if (selectedStation != null)
@@ -300,6 +315,12 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
         ),
     ];
 
+    final liveGps = widget.controller.currentLocation ??
+        game.lobby.hiderGroupGps?.location;
+    final liveGpsColor = widget.controller.useMockGps
+        ? Colors.amber.shade700
+        : Colors.green.shade700;
+
     final markers = <Marker>[
       for (final s in stations)
         Marker(
@@ -315,7 +336,7 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
                 decoration: BoxDecoration(
                   color: selectedStation?.id == s.id
                       ? Colors.blue.shade700
-                      : Colors.teal.shade700,
+                      : stationPinColor(s, game.selectedRegions),
                   shape: BoxShape.circle,
                   border: Border.all(
                     color: Colors.white,
@@ -331,21 +352,58 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
             ),
           ),
         ),
+      if (liveGps != null)
+        Marker(
+          point: LatLng(liveGps.latitude, liveGps.longitude),
+          width: 44,
+          height: 44,
+          child: Tooltip(
+            key: const Key('hiding_zone_live_gps_pin'),
+            message: 'Your Position',
+            child: Center(
+              child: Container(
+                width: 24,
+                height: 24,
+                decoration: BoxDecoration(
+                  color: liveGpsColor,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.white, width: 3),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Colors.black26,
+                      blurRadius: 4,
+                      offset: Offset(0, 1),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
     ];
 
     final infoCard = Card(
       margin: EdgeInsets.zero,
-      color: Colors.green.withValues(alpha: 0.08),
+      color: isJetLagTheme
+          ? const Color(0xFF202F40)
+          : Colors.green.withValues(alpha: 0.08),
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Row(
           children: [
-            Icon(Icons.shield_outlined, color: Colors.green.shade700),
+            Icon(
+              Icons.shield_outlined,
+              color: isJetLagTheme
+                  ? Colors.green.shade300
+                  : Colors.green.shade700,
+            ),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
                 'You are the 1st Hider in the team list. Pick one of the train stations for this round\'s $radiusLabel Hiding Zone — teams are now locked.',
-                style: Theme.of(context).textTheme.bodySmall,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: isJetLagTheme ? Colors.white : null,
+                    ),
               ),
             ),
           ],
@@ -355,45 +413,89 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
 
     final mapPreview = ClipRRect(
       borderRadius: BorderRadius.circular(12),
-      child: widget.mapBuilder != null
-          ? widget.mapBuilder!(
-              context,
-              mapController: _mapController,
-              initialCenter: LatLng(
-                center.latitude,
-                center.longitude,
-              ),
-              polygons: polygons,
-              polylines: const [],
-              circles: circles,
-              markers: markers,
-              onCameraCenterChanged: (_) {},
-              onTap: (_) {},
-            )
-          : FlutterMap(
-              mapController: _mapController,
-              options: MapOptions(
-                initialCenter: LatLng(
-                  center.latitude,
-                  center.longitude,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          widget.mapBuilder != null
+              ? widget.mapBuilder!(
+                  context,
+                  mapController: _mapController,
+                  initialCenter: LatLng(
+                    center.latitude,
+                    center.longitude,
+                  ),
+                  polygons: polygons,
+                  polylines: polylines,
+                  circles: circles,
+                  markers: markers,
+                  onCameraCenterChanged: (_) {},
+                  onTap: (_) {},
+                )
+              : FlutterMap(
+                  mapController: _mapController,
+                  options: MapOptions(
+                    initialCenter: LatLng(
+                      center.latitude,
+                      center.longitude,
+                    ),
+                    initialZoom: 12.0,
+                    onMapReady: () {
+                      _mapReady = true;
+                      _fitRegionIfReady();
+                    },
+                  ),
+                  children: [
+                    TileLayer(
+                      urlTemplate:
+                          'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                      userAgentPackageName: 'com.example.jetlag_app',
+                    ),
+                    PolygonLayer(polygons: polygons),
+                    PolylineLayer(polylines: polylines),
+                    CircleLayer(circles: circles),
+                    MarkerLayer(markers: markers),
+                  ],
                 ),
-                initialZoom: 12.0,
-                onMapReady: () {
-                  _mapReady = true;
-                  _fitRegionIfReady();
+          Positioned(
+            top: 8,
+            right: 8,
+            child: Material(
+              color: isJetLagTheme
+                  ? const Color(0xFF202F40).withValues(alpha: 0.9)
+                  : Theme.of(context).colorScheme.surface.withValues(alpha: 0.9),
+              shape: const CircleBorder(),
+              elevation: 2,
+              child: IconButton(
+                tooltip: 'Center on GPS',
+                visualDensity: VisualDensity.compact,
+                icon: widget.controller.isLocating
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Icon(
+                        Icons.my_location,
+                        size: 18,
+                        color: isJetLagTheme
+                            ? Colors.white
+                            : Theme.of(context).colorScheme.primary,
+                      ),
+                onPressed: () async {
+                  final pos = await widget.controller.fetchCurrentLocation() ??
+                      liveGps;
+                  if (pos != null && mounted && _mapReady) {
+                    _mapController.move(
+                      LatLng(pos.latitude, pos.longitude),
+                      14.0,
+                    );
+                  }
                 },
               ),
-              children: [
-                TileLayer(
-                  urlTemplate:
-                      'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                  userAgentPackageName: 'com.example.jetlag_app',
-                ),
-                PolygonLayer(polygons: polygons),
-                CircleLayer(circles: circles),
-                MarkerLayer(markers: markers),
-              ],
             ),
+          ),
+        ],
+      ),
     );
 
     final stationCard = Card(
@@ -411,32 +513,21 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
             ),
             const SizedBox(height: 10),
             if (stations.isNotEmpty) ...[
-              DropdownButtonFormField<String>(
+              QuestionOptionPickerField<TrainStation?>(
                 key: ValueKey(
                   'zone_station_${stations.length}_${selectedStation?.id}',
                 ),
-                isExpanded: true,
-                initialValue: selectedStation?.id,
-                decoration: const InputDecoration(
-                  labelText: 'Pick a train station',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-                items: [
-                  for (final s in stations)
-                    DropdownMenuItem(
-                      value: s.id,
-                      child: Text(
-                        s.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                ],
-                onChanged: (id) {
-                  if (id == null) return;
-                  final chosen =
-                      stations.where((s) => s.id == id).firstOrNull;
+                labelText: 'Pick a train station',
+                sheetTitle: 'Pick a train station',
+                sheetIcon: Icons.train,
+                value: selectedStation,
+                isEmpty: selectedStation == null,
+                items: stations,
+                displayLabel: selectedStation?.name ?? '',
+                itemLabelBuilder: (s) => s?.name ?? '',
+                filled: isJetLagTheme,
+                fillColor: isJetLagTheme ? const Color(0xFF283A4E) : null,
+                onSelected: (chosen) {
                   if (chosen != null) _selectStation(chosen);
                 },
               ),
@@ -451,7 +542,9 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
                             .textTheme
                             .bodySmall
                             ?.copyWith(
-                              color: Colors.blue.shade700,
+                              color: isJetLagTheme
+                                  ? Colors.lightBlue.shade200
+                                  : Colors.blue.shade700,
                               fontWeight: FontWeight.w600,
                             ),
                       ),
@@ -522,54 +615,66 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
     required JetLagGame game,
     required String leadName,
   }) {
-    final theme = Theme.of(context);
-    final isSeeker = game.role == PlayerRole.seeker;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
-      children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              children: [
-                Icon(
-                  Icons.hourglass_top,
-                  size: 48,
-                  color: theme.colorScheme.primary,
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  'Waiting for $leadName to Select Zone',
-                  style: theme.textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w800,
+    final isJetLag = widget.controller.themeMode == AppThemeMode.jetLag;
+    Widget buildBody(BuildContext bodyCtx) {
+      final theme = Theme.of(bodyCtx);
+      final isSeeker = game.role == PlayerRole.seeker;
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                children: [
+                  Icon(
+                    Icons.hourglass_top,
+                    size: 48,
+                    color: isJetLag
+                        ? Colors.white
+                        : theme.colorScheme.primary,
                   ),
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  isSeeker
-                      ? 'Teams are now locked for Round ${game.roundNumber}. The map will open automatically once the Hider team locks in their hiding zone.'
-                      : 'Teams are now locked for Round ${game.roundNumber}. Your Lead Hider ($leadName) is choosing the team\'s hiding station.',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+                  const SizedBox(height: 12),
+                  Text(
+                    'Waiting for $leadName to Select Zone',
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                    textAlign: TextAlign.center,
                   ),
-                  textAlign: TextAlign.center,
-                ),
-              ],
+                  const SizedBox(height: 8),
+                  Text(
+                    isSeeker
+                        ? 'Teams are now locked for Round ${game.roundNumber}. The map will open automatically once the Hider team locks in their hiding zone.'
+                        : 'Teams are now locked for Round ${game.roundNumber}. Your Lead Hider ($leadName) is choosing the team\'s hiding station.',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 14),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: LobbyTeamRosterSection(
-              controller: widget.controller,
-              allowRoleSwitch: false,
+          const SizedBox(height: 14),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: LobbyTeamRosterSection(
+                controller: widget.controller,
+                allowRoleSwitch: false,
+              ),
             ),
           ),
-        ),
-      ],
-    );
+        ],
+      );
+    }
+
+    return isJetLag
+        ? Theme(
+            data: jetLagDarkBlueTheme(context),
+            child: Builder(builder: buildBody),
+          )
+        : buildBody(context);
   }
 }

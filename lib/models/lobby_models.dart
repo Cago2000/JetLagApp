@@ -115,6 +115,8 @@ class GameLobbyState {
     this.autoAnswerEnabled = true,
     this.hideHiderPinFromSeeker = true,
     this.debugModeEnabled = false,
+    this.gpsSharingEnabled = false,
+    this.gpsSharingOptedOut = false,
     this.seekerGroupGps,
     this.hiderGroupGps,
     this.players = const [],
@@ -134,6 +136,8 @@ class GameLobbyState {
   final bool autoAnswerEnabled;
   final bool hideHiderPinFromSeeker;
   final bool debugModeEnabled;
+  final bool gpsSharingEnabled;
+  final bool gpsSharingOptedOut;
   final GroupGpsReading? seekerGroupGps;
   final GroupGpsReading? hiderGroupGps;
   final List<LobbyPlayer> players;
@@ -150,6 +154,23 @@ class GameLobbyState {
 
   bool isLeadHider(String playerId) =>
       playerId.isNotEmpty && leadHider?.id == playerId;
+
+  /// Elects the next host deterministically from [players] by selecting the
+  /// player who has been in the lobby the longest (earliest positive
+  /// [LobbyPlayer.joinedAtEpochMs], with deterministic ID tie-breaking).
+  static LobbyPlayer? electHostPlayer(List<LobbyPlayer> players) {
+    final candidates = players.where((p) => p.id.isNotEmpty).toList();
+    if (candidates.isEmpty) return null;
+    candidates.sort((a, b) {
+      final aHasTs = a.joinedAtEpochMs > 0;
+      final bHasTs = b.joinedAtEpochMs > 0;
+      if (aHasTs != bHasTs) return aHasTs ? -1 : 1;
+      final joinedCmp = a.joinedAtEpochMs.compareTo(b.joinedAtEpochMs);
+      if (joinedCmp != 0) return joinedCmp;
+      return a.id.compareTo(b.id);
+    });
+    return candidates.first;
+  }
 
   /// Rotates teams round-robin while preserving the current Hider team size.
   /// Previous Hiders move to the back of the queue and the next players in
@@ -179,12 +200,6 @@ class GameLobbyState {
     ];
   }
 
-  bool get canAutoAnswer =>
-      enabled &&
-      autoAnswerEnabled &&
-      seekerGroupGps != null &&
-      hiderGroupGps != null;
-
   GameLobbyState copyWith({
     bool? enabled,
     bool? isHost,
@@ -196,6 +211,8 @@ class GameLobbyState {
     bool? autoAnswerEnabled,
     bool? hideHiderPinFromSeeker,
     bool? debugModeEnabled,
+    bool? gpsSharingEnabled,
+    bool? gpsSharingOptedOut,
     GroupGpsReading? seekerGroupGps,
     bool clearSeekerGps = false,
     GroupGpsReading? hiderGroupGps,
@@ -214,6 +231,8 @@ class GameLobbyState {
         hideHiderPinFromSeeker:
             hideHiderPinFromSeeker ?? this.hideHiderPinFromSeeker,
         debugModeEnabled: debugModeEnabled ?? this.debugModeEnabled,
+        gpsSharingEnabled: gpsSharingEnabled ?? this.gpsSharingEnabled,
+        gpsSharingOptedOut: gpsSharingOptedOut ?? this.gpsSharingOptedOut,
         seekerGroupGps:
             clearSeekerGps ? null : (seekerGroupGps ?? this.seekerGroupGps),
         hiderGroupGps:
@@ -232,6 +251,8 @@ class GameLobbyState {
         'autoAnswerEnabled': autoAnswerEnabled,
         'hideHiderPinFromSeeker': hideHiderPinFromSeeker,
         'debugModeEnabled': debugModeEnabled,
+        if (gpsSharingEnabled) 'gpsSharingEnabled': true,
+        if (gpsSharingOptedOut) 'gpsSharingOptedOut': true,
         'seekerGroupGps': seekerGroupGps?.toJson(),
         'hiderGroupGps': hiderGroupGps?.toJson(),
         'players': players.map((p) => p.toJson()).toList(),
@@ -255,6 +276,8 @@ class GameLobbyState {
         hideHiderPinFromSeeker:
             json['hideHiderPinFromSeeker'] as bool? ?? true,
         debugModeEnabled: json['debugModeEnabled'] as bool? ?? false,
+        gpsSharingEnabled: json['gpsSharingEnabled'] as bool? ?? false,
+        gpsSharingOptedOut: json['gpsSharingOptedOut'] as bool? ?? false,
         seekerGroupGps: json['seekerGroupGps'] != null
             ? GroupGpsReading.fromJson(
                 json['seekerGroupGps'] as Map<String, dynamic>,

@@ -32,9 +32,6 @@ dependencies:
     sdk: flutter
   material_ui: ^1.1.0
 
-  # The following adds the Cupertino Icons font to your application.
-  # Use with the CupertinoIcons class for iOS style icons.
-  cupertino_icons: ^1.0.8
   geolocator: ^14.2.0
   shared_preferences: ^2.5.6
   dts: ^0.2.1
@@ -45,6 +42,10 @@ dependencies:
   path_provider: ^2.1.5
   path: ^1.9.1
   flutter_local_notifications: ^23.0.4
+  qr_flutter: ^4.1.0
+  app_links: ^7.2.2
+  screen_brightness: ^2.1.12
+  share_plus: ^13.3.1
 
 dev_dependencies:
   flutter_test:
@@ -67,6 +68,9 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  assets:
+    - assets/images/jetlag_emblem.png
 
   # To add assets to your application, add an assets section, like this:
   # assets:

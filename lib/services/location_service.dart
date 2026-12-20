@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 
 import '../models/geo_models.dart';
+import 'background_lobby_service.dart';
 
 /// Result of attempting to retrieve the device's GPS coordinates.
 class LocationResult {
@@ -40,6 +41,16 @@ class LocationService {
     return permission;
   }
 
+  /// Returns `true` when system location services are enabled and location
+  /// permission is already granted without showing a system prompt.
+  Future<bool> hasLocationPermission() async {
+    try {
+      return (await _ensurePermission(requestIfDenied: false)) != null;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<LocationResult> getCurrentLocation() async {
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
@@ -75,6 +86,22 @@ class LocationService {
     } catch (e) {
       return LocationResult.failure('Could not read GPS location: $e');
     }
+  }
+
+  /// Reads GPS without prompting for permissions (safe for closed-app /
+  /// headless background sync), falling back to Android's native foreground
+  /// service LocationManager if Geolocator fails without an attached Activity.
+  Future<LocationResult> getBackgroundLocation() async {
+    if (!await hasLocationPermission()) {
+      return const LocationResult.failure('Location permission denied.');
+    }
+    final res = await getCurrentLocation();
+    if (res.isSuccess) return res;
+    final nativePoint = await BackgroundLobbyService.getBackgroundLocation();
+    if (nativePoint != null) {
+      return LocationResult.success(nativePoint);
+    }
+    return res;
   }
 
   /// Starts a continuous GPS stream during an active live game.

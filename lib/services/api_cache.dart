@@ -13,6 +13,7 @@ abstract class ApiCacheStore {
   Future<Uint8List?> read(String name);
   Future<void> write(String name, Uint8List data);
   Future<void> delete(String name);
+  Future<void> clearAll();
   Future<void> prune({required int maxBytes});
 }
 
@@ -36,13 +37,12 @@ class CachedApiResponse {
 /// available the cache works purely in memory.
 class ApiCache {
   ApiCache({
-    ApiCacheStore? store,
+    this._store,
     this.ttl = const Duration(days: 30),
     this.maxMemoryBytes = 24 * 1024 * 1024,
     this.maxDiskBytes = 150 * 1024 * 1024,
     DateTime Function()? now,
-  })  : _store = store,
-        _now = now ?? DateTime.now;
+  }) : _now = now ?? DateTime.now;
 
   /// App-wide cache shared by all default-constructed API services.
   static final ApiCache shared = ApiCache(store: createApiCacheStore());
@@ -104,6 +104,12 @@ class ApiCache {
   }
 
   bool _isFresh(CachedApiResponse e) => _now().difference(e.storedAt) < ttl;
+
+  Future<void> clearAll() async {
+    _memory.clear();
+    _memoryBytes = 0;
+    await _store?.clearAll();
+  }
 
   void _remember(String key, CachedApiResponse entry) {
     final old = _memory.remove(key);

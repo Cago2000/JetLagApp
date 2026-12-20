@@ -216,6 +216,45 @@ enum QuestionType {
   }
 }
 
+/// Custom base Draw/Keep counts configured for a [QuestionType] in Custom games.
+class QuestionCostOverride {
+  const QuestionCostOverride({
+    required this.drawCount,
+    required this.keepCount,
+  });
+
+  final int drawCount;
+  final int keepCount;
+
+  QuestionCostOverride copyWith({int? drawCount, int? keepCount}) =>
+      QuestionCostOverride(
+        drawCount: drawCount ?? this.drawCount,
+        keepCount: keepCount ?? this.keepCount,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'drawCount': drawCount,
+        'keepCount': keepCount,
+      };
+
+  factory QuestionCostOverride.fromJson(Map<String, dynamic> json) {
+    final rawDraw = (json['drawCount'] as num?)?.toInt() ?? 1;
+    final draw = rawDraw.clamp(1, 50);
+    final rawKeep = (json['keepCount'] as num?)?.toInt() ?? 1;
+    final keep = rawKeep.clamp(0, draw);
+    return QuestionCostOverride(drawCount: draw, keepCount: keep);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is QuestionCostOverride &&
+      other.drawCount == drawCount &&
+      other.keepCount == keepCount;
+
+  @override
+  int get hashCode => Object.hash(drawCount, keepCount);
+}
+
 /// Photo question categories from the Jet Lag: Hide + Seek Investigation Book (lifack.ch).
 ///
 /// Small games include 6 core photo prompts (10 min limit). Medium adds 8 zone
@@ -566,7 +605,14 @@ class QuestionCatalog {
       minGameSize: GameSize.small,
     ),
 
-    // Matching — District
+    // Matching — District & City
+    QuestionCatalogItem(
+      key: TrackedQuestion.cityMatchingCostKey(),
+      type: QuestionType.matching,
+      label: 'City',
+      groupLabel: 'Administrative',
+      minGameSize: GameSize.small,
+    ),
     QuestionCatalogItem(
       key: TrackedQuestion.districtMatchingCostKey(),
       type: QuestionType.matching,
@@ -655,6 +701,9 @@ sealed class TrackedQuestion {
     this.answerAvailableAtEpochMs,
     this.isAwaitingHiderGps = false,
     this.questionKey,
+    this.isVetoed = false,
+    this.isRandomizedReplaced = false,
+    this.isRandomizedReplacement = false,
   });
 
   final String id;
@@ -674,8 +723,29 @@ sealed class TrackedQuestion {
   /// (e.g. `radar:custom`, `radar:400`, `thermometer:custom`).
   final String? questionKey;
 
+  /// `true` when the Hider played a Veto card on this question (no answer
+  /// revealed, excluded from map elimination, still counts for repeat 2x cost).
+  final bool isVetoed;
+
+  /// `true` when this question was replaced via a Randomize Question card.
+  final bool isRandomizedReplaced;
+
+  /// `true` when this question was created as a Randomize replacement and
+  /// therefore cannot be vetoed or randomized again.
+  final bool isRandomizedReplacement;
+
+  Map<String, dynamic> get baseStatusJsonFields => {
+        if (isVetoed) 'isVetoed': true,
+        if (isRandomizedReplaced) 'isRandomizedReplaced': true,
+        if (isRandomizedReplacement) 'isRandomizedReplacement': true,
+      };
+
   QuestionType get type;
   String get title;
+
+  /// Title formatted for popups and push notifications (with distance/context
+  /// in parentheses when applicable).
+  String get popupTitle => title;
   String get answerLabel;
   String get positiveAnswerLabel;
   String get negativeAnswerLabel;
@@ -708,6 +778,8 @@ sealed class TrackedQuestion {
 
   static String districtMatchingCostKey() => 'matching:district';
 
+  static String cityMatchingCostKey() => 'matching:city';
+
   static String stationNameLengthMatchingCostKey() =>
       'matching:stationNameLength';
 
@@ -718,14 +790,36 @@ sealed class TrackedQuestion {
       'photo:${category.name}';
 
   bool get isWaitingForAnswer =>
-      isAwaitingHiderGps ||
-      (answerAvailableAtEpochMs != null &&
-          DateTime.now().millisecondsSinceEpoch < answerAvailableAtEpochMs!);
+      !isVetoed &&
+      !isRandomizedReplaced &&
+      (isAwaitingHiderGps ||
+          (answerAvailableAtEpochMs != null &&
+              DateTime.now().millisecondsSinceEpoch <
+                  answerAvailableAtEpochMs!));
 
   bool get isHeldForMissingGps =>
-      isAwaitingHiderGps && answerWaitRemainingSeconds <= 0;
+      !isVetoed &&
+      !isRandomizedReplaced &&
+      isAwaitingHiderGps &&
+      answerWaitRemainingSeconds <= 0;
 
-  bool get isAnswerRevealed => !isWaitingForAnswer;
+  bool get isAnswerRevealed =>
+      !isWaitingForAnswer && !isVetoed && !isRandomizedReplaced;
+
+  /// Returns `true` when this question is a Radar (Outside), Thermometer
+  /// (Colder), or Matching (No) question whose answer is negative, doubling
+  /// its card draw/keep cost in Expert Mode.
+  bool get isExpertNegativeAnswer =>
+      (type == QuestionType.radar ||
+          type == QuestionType.thermometer ||
+          type == QuestionType.matching) &&
+      !currentOutcome;
+
+  bool get canBeVetoedOrRandomized =>
+      isWaitingForAnswer &&
+      !isVetoed &&
+      !isRandomizedReplaced &&
+      !isRandomizedReplacement;
 
   int get answerWaitRemainingSeconds {
     final target = answerAvailableAtEpochMs;
@@ -742,6 +836,9 @@ sealed class TrackedQuestion {
     int? answerAvailableAtEpochMs,
     bool clearAnswerWait = false,
     bool? isAwaitingHiderGps,
+    bool? isVetoed,
+    bool? isRandomizedReplaced,
+    bool? isRandomizedReplacement,
   });
 
   Map<String, dynamic> toJson();
@@ -773,6 +870,9 @@ class RadarQuestion extends TrackedQuestion {
     super.answerAvailableAtEpochMs,
     super.isAwaitingHiderGps,
     super.questionKey,
+    super.isVetoed,
+    super.isRandomizedReplaced,
+    super.isRandomizedReplacement,
   });
 
   final GeoPoint center;
@@ -786,6 +886,9 @@ class RadarQuestion extends TrackedQuestion {
 
   @override
   String get title => 'Radar ${GeoMath.formatMeters(radiusMeters)}';
+
+  @override
+  String get popupTitle => 'Radar (${GeoMath.formatMeters(radiusMeters)})';
 
   @override
   String get answerLabel => isHit ? positiveAnswerLabel : negativeAnswerLabel;
@@ -816,6 +919,9 @@ class RadarQuestion extends TrackedQuestion {
     int? answerAvailableAtEpochMs,
     bool clearAnswerWait = false,
     bool? isAwaitingHiderGps,
+    bool? isVetoed,
+    bool? isRandomizedReplaced,
+    bool? isRandomizedReplacement,
   }) =>
       RadarQuestion(
         id: id,
@@ -830,6 +936,10 @@ class RadarQuestion extends TrackedQuestion {
             : (answerAvailableAtEpochMs ?? this.answerAvailableAtEpochMs),
         isAwaitingHiderGps: isAwaitingHiderGps ?? this.isAwaitingHiderGps,
         questionKey: questionKey,
+        isVetoed: isVetoed ?? this.isVetoed,
+        isRandomizedReplaced: isRandomizedReplaced ?? this.isRandomizedReplaced,
+        isRandomizedReplacement:
+            isRandomizedReplacement ?? this.isRandomizedReplacement,
       );
 
   @override
@@ -845,6 +955,7 @@ class RadarQuestion extends TrackedQuestion {
         'answerAvailableAtEpochMs': answerAvailableAtEpochMs,
         'isAwaitingHiderGps': isAwaitingHiderGps,
         if (questionKey != null) 'questionKey': questionKey,
+        ...baseStatusJsonFields,
       };
 
   factory RadarQuestion.fromJson(Map<String, dynamic> json) => RadarQuestion(
@@ -859,6 +970,10 @@ class RadarQuestion extends TrackedQuestion {
             (json['answerAvailableAtEpochMs'] as num?)?.toInt(),
         isAwaitingHiderGps: json['isAwaitingHiderGps'] as bool? ?? false,
         questionKey: json['questionKey'] as String?,
+        isVetoed: json['isVetoed'] as bool? ?? false,
+        isRandomizedReplaced: json['isRandomizedReplaced'] as bool? ?? false,
+        isRandomizedReplacement:
+            json['isRandomizedReplacement'] as bool? ?? false,
       );
 }
 
@@ -876,6 +991,9 @@ class ThermometerQuestion extends TrackedQuestion {
     super.answerAvailableAtEpochMs,
     super.isAwaitingHiderGps,
     super.questionKey,
+    super.isVetoed,
+    super.isRandomizedReplaced,
+    super.isRandomizedReplacement,
   });
 
   final GeoPoint start;
@@ -895,6 +1013,10 @@ class ThermometerQuestion extends TrackedQuestion {
   @override
   String get title =>
       'Thermometer ${GeoMath.formatMeters(targetDistanceMeters ?? actualDistanceMeters)}';
+
+  @override
+  String get popupTitle =>
+      'Thermometer (${GeoMath.formatMeters(targetDistanceMeters ?? actualDistanceMeters)})';
 
   @override
   String get answerLabel => isHotter ? positiveAnswerLabel : negativeAnswerLabel;
@@ -925,6 +1047,9 @@ class ThermometerQuestion extends TrackedQuestion {
     int? answerAvailableAtEpochMs,
     bool clearAnswerWait = false,
     bool? isAwaitingHiderGps,
+    bool? isVetoed,
+    bool? isRandomizedReplaced,
+    bool? isRandomizedReplacement,
   }) =>
       ThermometerQuestion(
         id: id,
@@ -940,6 +1065,10 @@ class ThermometerQuestion extends TrackedQuestion {
             : (answerAvailableAtEpochMs ?? this.answerAvailableAtEpochMs),
         isAwaitingHiderGps: isAwaitingHiderGps ?? this.isAwaitingHiderGps,
         questionKey: questionKey,
+        isVetoed: isVetoed ?? this.isVetoed,
+        isRandomizedReplaced: isRandomizedReplaced ?? this.isRandomizedReplaced,
+        isRandomizedReplacement:
+            isRandomizedReplacement ?? this.isRandomizedReplacement,
       );
 
   @override
@@ -956,6 +1085,7 @@ class ThermometerQuestion extends TrackedQuestion {
         'answerAvailableAtEpochMs': answerAvailableAtEpochMs,
         'isAwaitingHiderGps': isAwaitingHiderGps,
         if (questionKey != null) 'questionKey': questionKey,
+        ...baseStatusJsonFields,
       };
 
   factory ThermometerQuestion.fromJson(Map<String, dynamic> json) =>
@@ -973,6 +1103,10 @@ class ThermometerQuestion extends TrackedQuestion {
             (json['answerAvailableAtEpochMs'] as num?)?.toInt(),
         isAwaitingHiderGps: json['isAwaitingHiderGps'] as bool? ?? false,
         questionKey: json['questionKey'] as String?,
+        isVetoed: json['isVetoed'] as bool? ?? false,
+        isRandomizedReplaced: json['isRandomizedReplaced'] as bool? ?? false,
+        isRandomizedReplacement:
+            json['isRandomizedReplacement'] as bool? ?? false,
       );
 }
 
@@ -995,6 +1129,9 @@ class MeasuringQuestion extends TrackedQuestion {
     super.notes,
     super.answerAvailableAtEpochMs,
     super.isAwaitingHiderGps,
+    super.isVetoed,
+    super.isRandomizedReplaced,
+    super.isRandomizedReplacement,
   });
 
   final GeoPoint seekerPosition;
@@ -1113,6 +1250,9 @@ class MeasuringQuestion extends TrackedQuestion {
     int? answerAvailableAtEpochMs,
     bool clearAnswerWait = false,
     bool? isAwaitingHiderGps,
+    bool? isVetoed,
+    bool? isRandomizedReplaced,
+    bool? isRandomizedReplacement,
   }) =>
       MeasuringQuestion(
         id: id,
@@ -1133,6 +1273,10 @@ class MeasuringQuestion extends TrackedQuestion {
             ? null
             : (answerAvailableAtEpochMs ?? this.answerAvailableAtEpochMs),
         isAwaitingHiderGps: isAwaitingHiderGps ?? this.isAwaitingHiderGps,
+        isVetoed: isVetoed ?? this.isVetoed,
+        isRandomizedReplaced: isRandomizedReplaced ?? this.isRandomizedReplaced,
+        isRandomizedReplacement:
+            isRandomizedReplacement ?? this.isRandomizedReplacement,
       );
 
   @override
@@ -1165,6 +1309,7 @@ class MeasuringQuestion extends TrackedQuestion {
         'notes': notes,
         'answerAvailableAtEpochMs': answerAvailableAtEpochMs,
         'isAwaitingHiderGps': isAwaitingHiderGps,
+        ...baseStatusJsonFields,
       };
 
   factory MeasuringQuestion.fromJson(Map<String, dynamic> json) =>
@@ -1217,6 +1362,10 @@ class MeasuringQuestion extends TrackedQuestion {
         answerAvailableAtEpochMs:
             (json['answerAvailableAtEpochMs'] as num?)?.toInt(),
         isAwaitingHiderGps: json['isAwaitingHiderGps'] as bool? ?? false,
+        isVetoed: json['isVetoed'] as bool? ?? false,
+        isRandomizedReplaced: json['isRandomizedReplaced'] as bool? ?? false,
+        isRandomizedReplacement:
+            json['isRandomizedReplacement'] as bool? ?? false,
       );
 }
 
@@ -1235,10 +1384,14 @@ class MatchingQuestion extends TrackedQuestion {
     this.districtPolygon = const [],
     this.landmarkNames = const [],
     this.isStationNameLength = false,
+    this.isCityMatch = false,
     super.notes,
     super.answerAvailableAtEpochMs,
     super.isAwaitingHiderGps,
     super.questionKey,
+    super.isVetoed,
+    super.isRandomizedReplaced,
+    super.isRandomizedReplacement,
   });
 
   final GeoPoint seekerPosition;
@@ -1249,16 +1402,25 @@ class MatchingQuestion extends TrackedQuestion {
   final List<GeoPoint> districtPolygon;
   final List<String> landmarkNames;
   final bool isStationNameLength;
+  final bool isCityMatch;
 
-  /// `true` = Yes (same nearest landmark/district/station name length as seeker); `false` = No.
+  /// `true` = Yes (same nearest landmark/district/city/station name length as seeker); `false` = No.
   final bool isSame;
 
   /// Character count of a station name per Jet Lag / lifack.ch rules
   /// (counts all characters in the trimmed name, including spaces and hyphens).
   static int stationNameLength(String name) => name.trim().runes.length;
 
+  bool get isCityBoundaryMatch =>
+      isCityMatch &&
+      (districtPolygon.length >= 3 || districtName.trim().isNotEmpty);
+
   bool get isDistrictMatch =>
-      districtPolygon.length >= 3 || districtName.trim().isNotEmpty;
+      !isCityMatch &&
+      (districtPolygon.length >= 3 || districtName.trim().isNotEmpty);
+
+  bool get isAdministrativeBoundaryMatch =>
+      isDistrictMatch || isCityBoundaryMatch;
 
   String get categoryDisplay =>
       category == MeasuringCategory.custom && customLabel.trim().isNotEmpty
@@ -1302,14 +1464,24 @@ class MatchingQuestion extends TrackedQuestion {
 
   @override
   String get title {
-    if (isDistrictMatch) return 'Matching: District';
+    if (isCityBoundaryMatch) {
+      final c = districtName.trim();
+      return c.isNotEmpty ? 'Matching: City ($c)' : 'Matching: City';
+    }
+    if (isDistrictMatch) {
+      final d = districtName.trim();
+      return d.isNotEmpty ? 'Matching: District ($d)' : 'Matching: District';
+    }
     if (isStationNameLength) {
       final len = targetStationNameLength;
       return len != null
           ? 'Matching: Station Name Length ($len)'
           : 'Matching: Station Name Length';
     }
-    return 'Matching: $categoryDisplay';
+    final nearest = seekerNearestLandmarkName?.trim() ?? '';
+    return nearest.isNotEmpty
+        ? 'Matching: $categoryDisplay ($nearest)'
+        : 'Matching: $categoryDisplay';
   }
 
   @override
@@ -1326,6 +1498,9 @@ class MatchingQuestion extends TrackedQuestion {
 
   @override
   String get summary {
+    if (isCityBoundaryMatch) {
+      return 'City${districtName.trim().isNotEmpty ? ' ($districtName)' : ''} -> ${isSame ? 'Same' : 'Different'}';
+    }
     if (isDistrictMatch) {
       return 'District${districtName.trim().isNotEmpty ? ' ($districtName)' : ''} -> ${isSame ? 'Same' : 'Different'}';
     }
@@ -1343,11 +1518,13 @@ class MatchingQuestion extends TrackedQuestion {
   @override
   String get costKey => (questionKey != null && questionKey!.isNotEmpty)
       ? questionKey!
-      : (isDistrictMatch
-          ? TrackedQuestion.districtMatchingCostKey()
-          : isStationNameLength
-              ? TrackedQuestion.stationNameLengthMatchingCostKey()
-              : TrackedQuestion.landmarkMatchingCostKey(category));
+      : (isCityBoundaryMatch
+          ? TrackedQuestion.cityMatchingCostKey()
+          : isDistrictMatch
+              ? TrackedQuestion.districtMatchingCostKey()
+              : isStationNameLength
+                  ? TrackedQuestion.stationNameLengthMatchingCostKey()
+                  : TrackedQuestion.landmarkMatchingCostKey(category));
 
   @override
   MatchingQuestion copyWith({
@@ -1357,6 +1534,9 @@ class MatchingQuestion extends TrackedQuestion {
     int? answerAvailableAtEpochMs,
     bool clearAnswerWait = false,
     bool? isAwaitingHiderGps,
+    bool? isVetoed,
+    bool? isRandomizedReplaced,
+    bool? isRandomizedReplacement,
   }) =>
       MatchingQuestion(
         id: id,
@@ -1371,12 +1551,17 @@ class MatchingQuestion extends TrackedQuestion {
         districtPolygon: districtPolygon,
         landmarkNames: landmarkNames,
         isStationNameLength: isStationNameLength,
+        isCityMatch: isCityMatch,
         notes: notes ?? this.notes,
         answerAvailableAtEpochMs: clearAnswerWait
             ? null
             : (answerAvailableAtEpochMs ?? this.answerAvailableAtEpochMs),
         isAwaitingHiderGps: isAwaitingHiderGps ?? this.isAwaitingHiderGps,
         questionKey: questionKey,
+        isVetoed: isVetoed ?? this.isVetoed,
+        isRandomizedReplaced: isRandomizedReplaced ?? this.isRandomizedReplaced,
+        isRandomizedReplacement:
+            isRandomizedReplacement ?? this.isRandomizedReplacement,
       );
 
   @override
@@ -1393,11 +1578,13 @@ class MatchingQuestion extends TrackedQuestion {
         'districtPolygon': districtPolygon.map((p) => p.toJson()).toList(),
         if (landmarkNames.isNotEmpty) 'landmarkNames': landmarkNames,
         if (isStationNameLength) 'isStationNameLength': isStationNameLength,
+        if (isCityMatch) 'isCityMatch': true,
         'isSame': isSame,
         'notes': notes,
         'answerAvailableAtEpochMs': answerAvailableAtEpochMs,
         'isAwaitingHiderGps': isAwaitingHiderGps,
         if (questionKey != null) 'questionKey': questionKey,
+        ...baseStatusJsonFields,
       };
 
   factory MatchingQuestion.fromJson(Map<String, dynamic> json) =>
@@ -1423,12 +1610,17 @@ class MatchingQuestion extends TrackedQuestion {
             .map((e) => e.toString())
             .toList(),
         isStationNameLength: json['isStationNameLength'] as bool? ?? false,
+        isCityMatch: json['isCityMatch'] as bool? ?? false,
         isSame: json['isSame'] as bool,
         notes: json['notes'] as String? ?? '',
         answerAvailableAtEpochMs:
             (json['answerAvailableAtEpochMs'] as num?)?.toInt(),
         isAwaitingHiderGps: json['isAwaitingHiderGps'] as bool? ?? false,
         questionKey: json['questionKey'] as String?,
+        isVetoed: json['isVetoed'] as bool? ?? false,
+        isRandomizedReplaced: json['isRandomizedReplaced'] as bool? ?? false,
+        isRandomizedReplacement:
+            json['isRandomizedReplacement'] as bool? ?? false,
       );
 }
 
@@ -1451,6 +1643,9 @@ class TentacleQuestion extends TrackedQuestion {
     super.answerAvailableAtEpochMs,
     super.isAwaitingHiderGps,
     super.questionKey,
+    super.isVetoed,
+    super.isRandomizedReplaced,
+    super.isRandomizedReplacement,
   });
 
   final GeoPoint seekerPosition;
@@ -1517,6 +1712,9 @@ class TentacleQuestion extends TrackedQuestion {
     int? answerAvailableAtEpochMs,
     bool clearAnswerWait = false,
     bool? isAwaitingHiderGps,
+    bool? isVetoed,
+    bool? isRandomizedReplaced,
+    bool? isRandomizedReplacement,
   }) {
     int? nextMatched = this.matchedCandidateIndex;
     if (clearMatchedCandidate) {
@@ -1546,6 +1744,10 @@ class TentacleQuestion extends TrackedQuestion {
           : (answerAvailableAtEpochMs ?? this.answerAvailableAtEpochMs),
       isAwaitingHiderGps: isAwaitingHiderGps ?? this.isAwaitingHiderGps,
       questionKey: questionKey,
+      isVetoed: isVetoed ?? this.isVetoed,
+      isRandomizedReplaced: isRandomizedReplaced ?? this.isRandomizedReplaced,
+      isRandomizedReplacement:
+          isRandomizedReplacement ?? this.isRandomizedReplacement,
     );
   }
 
@@ -1566,6 +1768,7 @@ class TentacleQuestion extends TrackedQuestion {
         'answerAvailableAtEpochMs': answerAvailableAtEpochMs,
         'isAwaitingHiderGps': isAwaitingHiderGps,
         if (questionKey != null) 'questionKey': questionKey,
+        ...baseStatusJsonFields,
       };
 
   factory TentacleQuestion.fromJson(Map<String, dynamic> json) =>
@@ -1594,6 +1797,10 @@ class TentacleQuestion extends TrackedQuestion {
             (json['answerAvailableAtEpochMs'] as num?)?.toInt(),
         isAwaitingHiderGps: json['isAwaitingHiderGps'] as bool? ?? false,
         questionKey: json['questionKey'] as String?,
+        isVetoed: json['isVetoed'] as bool? ?? false,
+        isRandomizedReplaced: json['isRandomizedReplaced'] as bool? ?? false,
+        isRandomizedReplacement:
+            json['isRandomizedReplacement'] as bool? ?? false,
       );
 }
 
@@ -1610,18 +1817,25 @@ class PhotoQuestion extends TrackedQuestion {
     required this.category,
     this.timeLimitMinutes = 10,
     this.isAnswered = false,
+    this.cannotSend = false,
     super.notes,
     super.answerAvailableAtEpochMs,
     super.isAwaitingHiderGps = false,
     super.questionKey,
+    super.isVetoed,
+    super.isRandomizedReplaced,
+    super.isRandomizedReplacement,
   });
 
   final PhotoCategory category;
   final int timeLimitMinutes;
 
   /// `true` when the Hider marked the photo as answered early; `false` when
-  /// still waiting or when the photo timer ran out without being cleared.
+  /// still waiting, marked cannot send, or when the timer ran out.
   final bool isAnswered;
+
+  /// `true` when the Hider indicated they cannot send this photo.
+  final bool cannotSend;
 
   @override
   QuestionType get type => QuestionType.photo;
@@ -1632,7 +1846,9 @@ class PhotoQuestion extends TrackedQuestion {
   @override
   String get answerLabel => isWaitingForAnswer
       ? 'Waiting for photo in chat'
-      : (isAnswered ? positiveAnswerLabel : negativeAnswerLabel);
+      : (isAnswered
+          ? positiveAnswerLabel
+          : (cannotSend ? 'Cannot send photo' : negativeAnswerLabel));
 
   @override
   String get positiveAnswerLabel => 'Photo sent';
@@ -1656,9 +1872,13 @@ class PhotoQuestion extends TrackedQuestion {
     bool? isActive,
     String? notes,
     bool? positiveOutcome,
+    bool? cannotSend,
     int? answerAvailableAtEpochMs,
     bool clearAnswerWait = false,
     bool? isAwaitingHiderGps,
+    bool? isVetoed,
+    bool? isRandomizedReplaced,
+    bool? isRandomizedReplacement,
   }) =>
       PhotoQuestion(
         id: id,
@@ -1666,13 +1886,18 @@ class PhotoQuestion extends TrackedQuestion {
         isActive: isActive ?? this.isActive,
         category: category,
         timeLimitMinutes: timeLimitMinutes,
-        isAnswered: positiveOutcome ?? isAnswered,
+        isAnswered: cannotSend == true ? false : (positiveOutcome ?? isAnswered),
+        cannotSend: cannotSend ?? (positiveOutcome == true ? false : this.cannotSend),
         notes: notes ?? this.notes,
         answerAvailableAtEpochMs: clearAnswerWait
             ? null
             : (answerAvailableAtEpochMs ?? this.answerAvailableAtEpochMs),
         isAwaitingHiderGps: false,
         questionKey: questionKey,
+        isVetoed: isVetoed ?? this.isVetoed,
+        isRandomizedReplaced: isRandomizedReplaced ?? this.isRandomizedReplaced,
+        isRandomizedReplacement:
+            isRandomizedReplacement ?? this.isRandomizedReplacement,
       );
 
   @override
@@ -1684,10 +1909,12 @@ class PhotoQuestion extends TrackedQuestion {
         'category': category.name,
         'timeLimitMinutes': timeLimitMinutes,
         'isAnswered': isAnswered,
+        if (cannotSend) 'cannotSend': true,
         'notes': notes,
         'answerAvailableAtEpochMs': answerAvailableAtEpochMs,
         'isAwaitingHiderGps': false,
         if (questionKey != null) 'questionKey': questionKey,
+        ...baseStatusJsonFields,
       };
 
   factory PhotoQuestion.fromJson(Map<String, dynamic> json) => PhotoQuestion(
@@ -1700,10 +1927,15 @@ class PhotoQuestion extends TrackedQuestion {
         ),
         timeLimitMinutes: (json['timeLimitMinutes'] as num?)?.toInt() ?? 10,
         isAnswered: json['isAnswered'] as bool? ?? false,
+        cannotSend: json['cannotSend'] as bool? ?? false,
         notes: json['notes'] as String? ?? '',
         answerAvailableAtEpochMs:
             (json['answerAvailableAtEpochMs'] as num?)?.toInt(),
         isAwaitingHiderGps: false,
         questionKey: json['questionKey'] as String?,
+        isVetoed: json['isVetoed'] as bool? ?? false,
+        isRandomizedReplaced: json['isRandomizedReplaced'] as bool? ?? false,
+        isRandomizedReplacement:
+            json['isRandomizedReplacement'] as bool? ?? false,
       );
 }

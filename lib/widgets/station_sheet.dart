@@ -5,6 +5,7 @@ import '../models/geo_models.dart';
 import '../models/station_models.dart';
 import '../state/game_controller.dart';
 import 'gps_info_popup.dart';
+import 'map_hud_widgets.dart';
 
 /// Opens the Train Stations management bottom sheet (API region fetch & custom GPS list).
 Future<void> showStationsSheet(
@@ -13,10 +14,9 @@ Future<void> showStationsSheet(
   required GeoPoint fallbackCenter,
   void Function(GeoPoint point)? onFocusPoint,
 }) {
-  return showModalBottomSheet<void>(
+  return showThemedBottomSheet<void>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
+    cardColor: JetLagPalette.navyElevated,
     builder: (ctx) => _StationsSheet(
       controller: controller,
       fallbackCenter: fallbackCenter,
@@ -37,25 +37,26 @@ Future<void> showStationDetailSheet(
   final radiusLabel = GeoMath.formatMeters(
     controller.activeGame.effectiveHidingZoneRadiusMeters,
   );
+  final isEndgameHere = controller.activeGame.endgameStation != null &&
+      GeoMath.haversineMeters(
+            controller.activeGame.endgameStation!,
+            station.location,
+          ) <
+          1.0;
 
-  return showModalBottomSheet<void>(
+  return showThemedBottomSheet<void>(
     context: context,
-    useSafeArea: true,
+    cardColor: JetLagPalette.navyElevated,
     builder: (ctx) {
-      final mq = MediaQuery.of(ctx);
-      final systemBottom =
-          mq.viewInsets.bottom > 0 ? 0.0 : mq.viewPadding.bottom;
-      return Padding(
-        padding: EdgeInsets.fromLTRB(
-          16,
-          16,
-          16,
-          mq.viewInsets.bottom + systemBottom + 16,
-        ),
-        child: Column(
+      final isJetLag = isJetLagHudTheme(Theme.of(ctx));
+      Widget buildDetail(BuildContext sheetCtx) {
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+          child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          const SheetDragHandle(),
           Row(
             children: [
               CircleAvatar(
@@ -72,8 +73,9 @@ Future<void> showStationDetailSheet(
               Expanded(
                 child: Text(
                   station.name,
-                  style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                  style: Theme.of(sheetCtx).textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w700,
+                        color: isJetLag ? Colors.white : null,
                       ),
                 ),
               ),
@@ -85,10 +87,11 @@ Future<void> showStationDetailSheet(
                     isValid ? 'Valid' : 'Eliminated',
                     maxLines: 1,
                     softWrap: false,
+                    style: isJetLag ? const TextStyle(color: Colors.white) : null,
                   ),
                   backgroundColor: isValid
-                      ? Colors.teal.withValues(alpha: 0.14)
-                      : Colors.red.withValues(alpha: 0.14),
+                      ? Colors.teal.withValues(alpha: isJetLag ? 0.34 : 0.14)
+                      : Colors.red.withValues(alpha: isJetLag ? 0.34 : 0.14),
                 ),
             ],
           ),
@@ -96,18 +99,24 @@ Future<void> showStationDetailSheet(
             const SizedBox(height: 8),
             Text(
               'Station marker is outside the remaining area, but its $radiusLabel hiding zone still overlaps — still possible.',
-              style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
-                    color: Colors.teal.shade800,
+              style: Theme.of(sheetCtx).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(sheetCtx).brightness == Brightness.dark
+                        ? Colors.teal.shade200
+                        : Colors.teal.shade800,
                     fontWeight: FontWeight.w500,
                   ),
             ),
           ],
+          const SizedBox(height: 12),
           LocationInfoRows(
             controller: controller,
             position: station.location,
-            // Stations come from the loaded game area, so region/district
-            // data is already local — no online lookup needed.
-            reverseGeocode: false,
+            // Stations skip online lookup by default, except inside an
+            // overarching region (e.g. Ruhrgebiet) when constituent cities
+            // aren't preloaded yet so [City]-[District] never shows region.
+            reverseGeocode: controller.activeGame.selectedRegions
+                    .any((r) => !r.isCityPlace) &&
+                controller.localLocationInfo(station.location).city == null,
           ),
           const SizedBox(height: 14),
           if (controller.activeGame.role == PlayerRole.hider) ...[
@@ -124,8 +133,14 @@ Future<void> showStationDetailSheet(
                           'Current Hiding Zone ($radiusLabel)',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: Theme.of(ctx).textTheme.labelLarge?.copyWith(
-                                color: Colors.blue.shade800,
+                          style: Theme.of(sheetCtx)
+                              .textTheme
+                              .labelLarge
+                              ?.copyWith(
+                                color: Theme.of(sheetCtx).brightness ==
+                                        Brightness.dark
+                                    ? Colors.blue.shade200
+                                    : Colors.blue.shade800,
                               ),
                         ),
                       ),
@@ -168,6 +183,32 @@ Future<void> showStationDetailSheet(
               const SizedBox(height: 8),
             ],
           ],
+          if (controller.activeGame.role == PlayerRole.seeker && hasArea) ...[
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.deepOrange.shade700,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () async {
+                if (isEndgameHere) {
+                  await controller.clearEndgame();
+                } else {
+                  await controller.startEndgameAtStation(station.location);
+                }
+                if (ctx.mounted) Navigator.of(ctx).pop();
+              },
+              icon: Icon(isEndgameHere ? Icons.close : Icons.flag_circle),
+              label: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  isEndgameHere ? 'Exit endgame' : 'Start endgame',
+                  maxLines: 1,
+                  softWrap: false,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
           if (station.source == StationSource.custom &&
               !controller.isSetupLocked) ...[
             const SizedBox(height: 6),
@@ -179,18 +220,31 @@ Future<void> showStationDetailSheet(
                     await controller.removeCustomStation(station.id);
                     if (ctx.mounted) Navigator.of(ctx).pop();
                   },
-                  icon: const Icon(Icons.delete_outline, color: Colors.red),
-                  label: const Text(
+                  icon: Icon(
+                    Icons.delete_outline,
+                    color: Theme.of(sheetCtx).brightness == Brightness.dark
+                        ? Colors.red.shade300
+                        : Colors.red,
+                  ),
+                  label: Text(
                     'Remove',
-                    style: TextStyle(color: Colors.red),
+                    style: TextStyle(
+                      color: Theme.of(sheetCtx).brightness == Brightness.dark
+                          ? Colors.red.shade300
+                          : Colors.red,
+                    ),
                   ),
                 ),
               ],
             ),
           ],
-        ],
-      ),
-    );
+          const KeyboardInsetSpacer(extra: 20),
+          ],
+          ),
+        );
+      }
+
+      return Builder(builder: buildDetail);
     },
   );
 }
@@ -259,32 +313,50 @@ class _StationsSheetState extends State<_StationsSheet> {
           builder: (context, scrollController) => Column(
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                child: Row(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    const CircleAvatar(child: Icon(Icons.train)),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Train Stations',
-                            style: Theme.of(context).textTheme.titleLarge,
+                    const SheetDragHandle(),
+                    Row(
+                      children: [
+                        IconFrameBadge(
+                          icon: Icons.train,
+                          accentColor: Theme.of(context).brightness ==
+                                  Brightness.dark
+                              ? Colors.white
+                              : Theme.of(context).colorScheme.primary,
+                          size: 42,
+                          iconSize: 22,
+                          borderRadius: 12,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Train Stations',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .titleLarge
+                                    ?.copyWith(fontWeight: FontWeight.w800),
+                              ),
+                              Text(
+                                hasArea
+                                    ? '$validCount / ${allActive.length} stations in remaining area'
+                                    : '${allActive.length} stations loaded',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
                           ),
-                          Text(
-                            hasArea
-                                ? '$validCount / ${allActive.length} stations in remaining area'
-                                : '${allActive.length} stations loaded',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Close',
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.close),
+                        ),
+                        IconButton(
+                          tooltip: 'Close',
+                          onPressed: () => Navigator.of(context).pop(),
+                          icon: const Icon(Icons.close),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -292,7 +364,12 @@ class _StationsSheetState extends State<_StationsSheet> {
               Expanded(
                 child: ListView(
                   controller: scrollController,
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    4,
+                    16,
+                    20 + MediaQuery.viewPaddingOf(context).bottom,
+                  ),
                   children: [
                     if (!isLocked) ...[
                       Text(
@@ -504,9 +581,18 @@ class _StationsSheetState extends State<_StationsSheet> {
                     const Divider(height: 24),
                     TextField(
                       controller: _searchController,
+                      style: Theme.of(context).brightness == Brightness.dark
+                          ? const TextStyle(color: Colors.white)
+                          : null,
                       decoration: InputDecoration(
                         hintText: 'Search stations by name...',
                         prefixIcon: const Icon(Icons.search),
+                        filled:
+                            Theme.of(context).brightness == Brightness.dark,
+                        fillColor:
+                            Theme.of(context).brightness == Brightness.dark
+                                ? const Color(0xFF283A4E)
+                                : null,
                         suffixIcon: query.isEmpty
                             ? null
                             : IconButton(
@@ -611,7 +697,7 @@ Future<void> showBulkImportStationsDialog(
   BuildContext context,
   GameController controller,
 ) async {
-  final res = await showDialog<StationParseResult>(
+  final res = await showAppDialog<StationParseResult>(
     context: context,
     builder: (ctx) => _BulkImportDialog(controller: controller),
   );
@@ -635,7 +721,7 @@ Future<void> showAddSingleStationDialog(
   required GeoPoint fallbackCenter,
 }) async {
   final initial = controller.currentLocation ?? fallbackCenter;
-  await showDialog<void>(
+  await showAppDialog<void>(
     context: context,
     builder: (ctx) => _AddSingleStationDialog(
       controller: controller,

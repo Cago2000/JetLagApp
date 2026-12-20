@@ -365,6 +365,63 @@ BadLat, 95.0, 8.5
       expect(withMetro.map((s) => s.name), ['Main Rail', 'Metro Stop']);
     });
 
+    test('skips heritage / tourist railway halts and disused stations', () {
+      final json = {
+        'elements': [
+          {
+            'type': 'node',
+            'id': 1,
+            'lat': 47.3779,
+            'lon': 8.5402,
+            'tags': {
+              'name': 'Real Station',
+              'railway': 'halt',
+              'public_transport': 'station',
+            },
+          },
+          {
+            'type': 'node',
+            'id': 2,
+            'lat': 47.3790,
+            'lon': 8.5410,
+            'tags': {
+              'name': 'Heritage Halt',
+              'railway': 'halt',
+              'usage': 'tourism',
+            },
+          },
+          {
+            'type': 'node',
+            'id': 3,
+            'lat': 47.3785,
+            'lon': 8.5405,
+            'tags': {
+              'name': 'Preserved Halt',
+              'railway': 'halt',
+              'railway:preserved': 'yes',
+            },
+          },
+          {
+            'type': 'node',
+            'id': 4,
+            'lat': 47.3788,
+            'lon': 8.5408,
+            'tags': {
+              'name': 'Closed Station',
+              'railway': 'station',
+              'disused': 'yes',
+            },
+          },
+        ],
+      };
+
+      final stations = TrainStationService.parseOverpassResponse(
+        json,
+        gameAreaPoints: squareArea,
+      );
+      expect(stations.map((s) => s.name), ['Real Station']);
+    });
+
     test('fetchStationsInRegions queries multiple polygons and filters accurately',
         () async {
       // Distant polygons (Zurich & Bern) stay separate; nearby ones merge.

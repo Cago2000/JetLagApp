@@ -1,0 +1,2161 @@
+part of 'game_controller.dart';
+
+mixin _GameControllerLobby on _GameControllerBase {
+  // ---------------------------------------------------------------------------
+  // Lobby (2-Group GPS Tracking & Auto-Answer)
+  // ---------------------------------------------------------------------------
+
+  @override
+  void _resetLobbySyncStateForNewSession() {
+    _lastPollUnixSeconds = null;
+    _appliedControlEventIds.clear();
+    _lastAppliedControlTs = 0;
+    _leftPlayersAtMs.clear();
+    _lastSyncedQuestionsUpdatedAtMs = 0;
+    _appliedQuestionsBatchIds.clear();
+    _hasPendingQuestionsPublish = false;
+    _questionsPublishResyncNeeded = false;
+    _questionsRetryTimer?.cancel();
+    _awaitingInitialLobbyQuestionPull = false;
+    _lastSyncedCardsUpdatedAtMs = 0;
+    _appliedCardsBatchIds.clear();
+    _hasPendingCardsPublish = false;
+    _cardsPublishResyncNeeded = false;
+    _cardsRetryTimer?.cancel();
+    _pendingControlEvent = null;
+    _firebaseResyncPending = false;
+    _lastPublishedPresenceSignature = null;
+  }
+
+  @override
+  GameLobbyState _withLocalPlayerUpserted(
+    GameLobbyState lobby, {
+    PlayerRole? roleOverride,
+  }) {
+    if (!lobby.enabled) return lobby;
+    final id = lobby.localPlayerId.isNotEmpty
+        ? lobby.localPlayerId
+        : _lobbyClientId;
+    final role = roleOverride ?? _activeGame.role;
+    final rawNowMs = DateTime.now().millisecondsSinceEpoch;
+    final roomCode = LobbySyncService.normalizeRoomCode(lobby.roomCode);
+    final minJoinMs = (_lastLeftAtMsByRoom[roomCode] ?? 0) + 1;
+    final nowMs = rawNowMs >= minJoinMs ? rawNowMs : minJoinMs;
+    final existingIdx = lobby.players.indexWhere((p) => p.id == id);
+    final existing = existingIdx >= 0 ? lobby.players[existingIdx] : null;
+    final existingJoined = existing?.joinedAtEpochMs ?? 0;
+    final joinedAtMs = existingJoined > 0 ? existingJoined : nowMs;
+    final hasGps = currentLocation != null ||
+        (role == PlayerRole.hider
+            ? lobby.hiderGroupGps != null
+            : lobby.seekerGroupGps != null);
+    final updatedPlayer = LobbyPlayer(
+      id: id,
+      name: lobby.playerName.trim().isEmpty
+          ? (lobby.isHost ? 'Host' : 'Player')
+          : lobby.playerName.trim(),
+      role: role,
+      isHost: lobby.isHost,
+      joinedAtEpochMs: joinedAtMs,
+      updatedAtEpochMs: nowMs,
+      hasGps: hasGps,
+    );
+    final nextPlayers = List<LobbyPlayer>.from(lobby.players);
+    if (existingIdx >= 0) {
+      nextPlayers[existingIdx] = updatedPlayer;
+    } else {
+      nextPlayers.add(updatedPlayer);
+    }
+    return lobby.copyWith(
+      localPlayerId: id,
+      players: nextPlayers,
+    );
+  }
+
+  /// Ensures exactly one active player holds host status: honors [preferredHostId]
+  /// when present, resolves any split-brain ties deterministically, and otherwise
+  /// promotes the player who has been in the lobby the longest (or the first
+  /// player joining an empty lobby).
+  GameLobbyState _reconcileLobbyHost(
+    GameLobbyState lobby, {
+    String? preferredHostId,
+  }) {
+    if (!lobby.enabled || lobby.players.isEmpty) return lobby;
+    final validPlayers = lobby.players.where((p) => p.id.isNotEmpty).toList();
+    if (validPlayers.isEmpty) return lobby;
+
+    LobbyPlayer? chosenHost;
+    if (preferredHostId != null && preferredHostId.isNotEmpty) {
+      chosenHost =
+          validPlayers.where((p) => p.id == preferredHostId).firstOrNull;
+    }
+    if (chosenHost == null) {
+      final existingHosts = validPlayers.where((p) => p.isHost).toList();
+      if (existingHosts.length == 1) {
+        chosenHost = existingHosts.first;
+      } else if (existingHosts.length > 1) {
+        chosenHost = GameLobbyState.electHostPlayer(existingHosts);
+      } else {
+        chosenHost = GameLobbyState.electHostPlayer(validPlayers);
+      }
+    }
+    if (chosenHost == null) return lobby;
+
+    final targetHostId = chosenHost.id;
+    final nextIsHost = targetHostId == localPlayerId;
+    var playersChanged = false;
+    final updatedPlayers = <LobbyPlayer>[];
+    for (final p in lobby.players) {
+      final shouldBeHost = p.id == targetHostId;
+      if (p.isHost != shouldBeHost) {
+        playersChanged = true;
+        updatedPlayers.add(p.copyWith(isHost: shouldBeHost));
+      } else {
+        updatedPlayers.add(p);
+      }
+    }
+    if (!playersChanged && nextIsHost == lobby.isHost) return lobby;
+    return lobby.copyWith(
+      isHost: nextIsHost,
+      players: playersChanged ? updatedPlayers : null,
+    );
+  }
+
+  @override
+  List<LobbyPlayer> _mergePlayerUpdates(
+    List<LobbyPlayer> current,
+    List<LobbyPlayer> incoming, {
+    required bool sortDeterministically,
+  }) {
+    final result = List<LobbyPlayer>.from(current);
+    final newcomers = <LobbyPlayer>[];
+    for (final p in incoming) {
+      if (p.id.isEmpty || p.id == localPlayerId) continue;
+      final leftAt = _leftPlayersAtMs[p.id] ?? 0;
+      if (leftAt > 0) {
+        if (p.updatedAtEpochMs <= leftAt) continue;
+        _leftPlayersAtMs.remove(p.id);
+      }
+      final idx = result.indexWhere((existing) => existing.id == p.id);
+      if (idx >= 0) {
+        if (p.updatedAtEpochMs >= result[idx].updatedAtEpochMs) {
+          final currentJoined = result[idx].joinedAtEpochMs;
+          final nextJoined = currentJoined <= 0
+              ? p.joinedAtEpochMs
+              : (p.joinedAtEpochMs > currentJoined
+                  ? p.joinedAtEpochMs
+                  : currentJoined);
+          result[idx] = p.copyWith(joinedAtEpochMs: nextJoined);
+        }
+      } else {
+        newcomers.add(p);
+      }
+    }
+    int comparePlayers(LobbyPlayer a, LobbyPlayer b) {
+      final joinedCmp = a.joinedAtEpochMs.compareTo(b.joinedAtEpochMs);
+      if (joinedCmp != 0) return joinedCmp;
+      final hostCmp = (a.isHost ? 0 : 1).compareTo(b.isHost ? 0 : 1);
+      if (hostCmp != 0) return hostCmp;
+      return a.id.compareTo(b.id);
+    }
+
+    if (sortDeterministically) {
+      result.addAll(newcomers);
+      result.sort(comparePlayers);
+    } else {
+      newcomers.sort(comparePlayers);
+      result.addAll(newcomers);
+    }
+    return result;
+  }
+
+  @override
+  bool get _isLobbyBackedOff =>
+      _lobbyBackoffUntil != null && DateTime.now().isBefore(_lobbyBackoffUntil!);
+
+  @override
+  int _nextMonotonicControlTs() {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final next =
+        nowMs > _lastAppliedControlTs ? nowMs : _lastAppliedControlTs + 1;
+    _lastAppliedControlTs = next;
+    return next;
+  }
+
+  void _queuePendingControlEvent(LobbyControlEvent event) {
+    // Don't let a settings-only toggle overwrite a pending phase transition.
+    if (_pendingControlEvent != null &&
+        event.action == 'lobby_settings' &&
+        _pendingControlEvent!.action != 'lobby_settings') {
+      return;
+    }
+    _pendingControlEvent = event;
+  }
+
+  @override
+  Future<LobbyPublishResult> _publishOrQueueControlEvent(
+    LobbyControlEvent event,
+  ) async {
+    _appliedControlEventIds.add(event.effectiveEventId);
+    if (event.ts > _lastAppliedControlTs) {
+      _lastAppliedControlTs = event.ts;
+    }
+    final l = _activeGame.lobby;
+    if (!l.enabled || !l.liveSyncEnabled || l.roomCode.trim().isEmpty) {
+      return const LobbyPublishResult.success();
+    }
+    if (_isLobbyBackedOff) {
+      _queuePendingControlEvent(event);
+      final secsLeft =
+          _lobbyBackoffUntil!.difference(DateTime.now()).inSeconds + 1;
+      return LobbyPublishResult.failure(
+        'Lobby rate-limited (HTTP 429). Update queued — retrying in ${secsLeft}s.',
+        isRateLimited: true,
+        retryAfterSeconds: secsLeft,
+      );
+    }
+    final res = await _lobbySyncService.publishGameControl(
+      roomCode: l.roomCode,
+      relayBaseUrl: l.relayBaseUrl,
+      event: event,
+    );
+    if (_isDisposed) return res;
+    if (res.isSuccess) {
+      if (_pendingControlEvent?.effectiveEventId == event.effectiveEventId) {
+        _pendingControlEvent = null;
+      }
+    } else {
+      _queuePendingControlEvent(event);
+      if (res.isRateLimited) {
+        _applyLobbyRateLimit(res.retryAfterSeconds);
+      } else {
+        _lobbySyncError = res.errorMessage;
+      }
+      notifyListeners();
+    }
+    return res;
+  }
+
+  @override
+  Future<LobbyPublishResult> publishLobbyPresence({bool force = false}) async {
+    final l = _activeGame.lobby;
+    if (!l.enabled || l.roomCode.trim().isEmpty) {
+      _hasPendingPresencePublish = false;
+      return const LobbyPublishResult.failure(
+        'Enable Lobby & set a room code first.',
+      );
+    }
+    final syncedLobby = _withLocalPlayerUpserted(l);
+    final self = syncedLobby.players
+        .where((p) => p.id == syncedLobby.localPlayerId)
+        .firstOrNull;
+    if (self == null) {
+      _hasPendingPresencePublish = false;
+      return const LobbyPublishResult.success();
+    }
+
+    final sig = _presenceSignature(syncedLobby, self);
+    // Avoid redundant periodic presence POSTs when nothing has changed.
+    if (!force &&
+        !_hasPendingPresencePublish &&
+        _lastPublishedPresenceSignature == sig) {
+      return const LobbyPublishResult.success();
+    }
+
+    if (_isLobbyBackedOff) {
+      _hasPendingPresencePublish = true;
+      final secsLeft =
+          _lobbyBackoffUntil!.difference(DateTime.now()).inSeconds + 1;
+      return LobbyPublishResult.failure(
+        'Lobby rate-limited (HTTP 429). Retrying in ${secsLeft}s.',
+        isRateLimited: true,
+        retryAfterSeconds: secsLeft,
+      );
+    }
+
+    final res = await _lobbySyncService.publishPlayerPresence(
+      roomCode: syncedLobby.roomCode,
+      player: self,
+      relayBaseUrl: syncedLobby.relayBaseUrl,
+    );
+    if (_isDisposed) return res;
+    if (res.isSuccess) {
+      _lastPublishedPresenceSignature = sig;
+      _hasPendingPresencePublish = false;
+    } else {
+      _hasPendingPresencePublish = true;
+      if (res.isRateLimited) {
+        _applyLobbyRateLimit(res.retryAfterSeconds);
+        notifyListeners();
+      }
+    }
+    return res;
+  }
+
+  /// Host changes (or regenerates) the room code, notifies any
+  /// connected players on the previous room code so they follow automatically,
+  /// and automatically publishes the locked Game Setup & Host presence to the
+  /// new room code.
+  Future<LobbyPublishResult> changeHostRoomCode(String? newRoomCode) async {
+    if (!_activeGame.lobby.isHost) {
+      return const LobbyPublishResult.failure(
+        'Only the Host can change the room code.',
+      );
+    }
+    if (isRoomCodeLocked) {
+      return const LobbyPublishResult.failure(
+        'Room code cannot be changed after Round 1 has started.',
+      );
+    }
+    final oldCode = LobbySyncService.normalizeRoomCode(_activeGame.lobby.roomCode);
+    final trimmed = LobbySyncService.normalizeRoomCode(newRoomCode ?? '');
+    final nextCode =
+        trimmed.isNotEmpty ? trimmed : LobbySyncService.generateRoomCode();
+
+    if (oldCode.isNotEmpty &&
+        oldCode != nextCode &&
+        _activeGame.lobby.enabled &&
+        _activeGame.lobby.liveSyncEnabled &&
+        !_isLobbyBackedOff) {
+      final nowMs = _nextMonotonicControlTs();
+      final event = LobbyControlEvent(
+        action: 'room_code_changed',
+        phase: _activeGame.phase,
+        roundNumber: _activeGame.roundNumber,
+        ts: nowMs,
+        eventId: _uuid.v4(),
+        senderId: localPlayerId,
+        newRoomCode: nextCode,
+      );
+      _appliedControlEventIds.add(event.effectiveEventId);
+      await _lobbySyncService.publishGameControl(
+        roomCode: oldCode,
+        relayBaseUrl: _activeGame.lobby.relayBaseUrl,
+        event: event,
+      );
+      if (_isDisposed) return const LobbyPublishResult.failure('Disposed');
+    }
+
+    _lastPollUnixSeconds = null;
+    _lastPublishedPresenceSignature = null;
+    _hasPendingSetupPublish = true;
+    _hasPendingPresencePublish = true;
+    await updateLobbyConfig(
+      enabled: true,
+      isHost: true,
+      roomCode: nextCode,
+      liveSyncEnabled: true,
+    );
+    final res = await publishGameSetupToLobby();
+    if (res.isSuccess && !_isDisposed) {
+      await publishLobbyPresence(force: true);
+    }
+    return res;
+  }
+
+  /// Persists the preferred sync server URL (e.g. a Firebase Realtime Database
+  /// URL like `https://my-app-default-rtdb.europe-west1.firebasedatabase.app`)
+  /// and applies it immediately to the active game.
+  Future<void> setDefaultRelayBaseUrl(String rawUrl) async {
+    final trimmed = rawUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final effective =
+        trimmed.isEmpty ? GameLobbyState.defaultRelayBaseUrl : trimmed;
+    _defaultRelayBaseUrl = effective;
+    await _storage.saveDefaultRelayUrl(
+      effective == GameLobbyState.defaultRelayBaseUrl ? '' : effective,
+    );
+    await updateLobbyConfig(relayBaseUrl: effective);
+  }
+
+  Future<LobbyPublishResult> hostLobby({
+    String? roomCode,
+    bool publishSetup = true,
+  }) async {
+    final requested = LobbySyncService.normalizeRoomCode(roomCode ?? '');
+    final existing = LobbySyncService.normalizeRoomCode(_activeGame.lobby.roomCode);
+    final code = requested.isNotEmpty
+        ? requested
+        : (existing.isNotEmpty
+            ? existing
+            : LobbySyncService.generateRoomCode());
+    final effectiveRelay =
+        _activeGame.lobby.relayBaseUrl == GameLobbyState.defaultRelayBaseUrl &&
+                _defaultRelayBaseUrl != GameLobbyState.defaultRelayBaseUrl
+            ? _defaultRelayBaseUrl
+            : null;
+    await updateLobbyConfig(
+      enabled: true,
+      isHost: true,
+      roomCode: code,
+      relayBaseUrl: effectiveRelay,
+      liveSyncEnabled: true,
+    );
+    if (!publishSetup) {
+      return const LobbyPublishResult.success();
+    }
+    final res = await publishGameSetupToLobby();
+    if (res.isSuccess && !_isDisposed) {
+      await publishLobbyPresence(force: true);
+    }
+    return res;
+  }
+
+  Future<GameImportResult> joinLobbyAndPullSetup(
+    String roomCode, {
+    String? playerName,
+    PlayerRole? role,
+  }) async {
+    final clean = LobbySyncService.normalizeRoomCode(roomCode);
+    if (clean.isEmpty) {
+      return const GameImportResult.failure('Enter the host room code first.');
+    }
+    final effectiveRelay =
+        _activeGame.lobby.relayBaseUrl == GameLobbyState.defaultRelayBaseUrl &&
+                _defaultRelayBaseUrl != GameLobbyState.defaultRelayBaseUrl
+            ? _defaultRelayBaseUrl
+            : null;
+    if (role != null && role != _activeGame.role) {
+      await _updateActiveGame(_activeGame.copyWith(role: role));
+    }
+    if (_activeGame.phase == GamePhase.setup) {
+      _resetLobbySyncStateForNewSession();
+      await _updateActiveGame(
+        _activeGame.copyWith(
+          lobby: _activeGame.lobby.copyWith(
+            localPlayerId: _lobbyClientId,
+            players: const <LobbyPlayer>[],
+          ),
+        ),
+      );
+    }
+    await updateLobbyConfig(
+      enabled: true,
+      isHost: false,
+      roomCode: clean,
+      playerName: playerName,
+      relayBaseUrl: effectiveRelay,
+      liveSyncEnabled: true,
+    );
+    final res = await pullGameSetupFromLobby();
+    if (res.isSuccess && !_isDisposed) {
+      await publishLobbyPresence(force: true);
+    }
+    return res;
+  }
+
+  /// Returns `true` when [rawInput] resolves to the lobby room this device
+  /// is currently joined to as a non-host player.
+  bool isSameJoinedLobbyRoom(String rawInput) {
+    final parsed = LobbyInvite.tryParseString(rawInput);
+    final cleanCode =
+        LobbySyncService.normalizeRoomCode(parsed?.roomCode ?? rawInput);
+    final currentCode =
+        LobbySyncService.normalizeRoomCode(_activeGame.lobby.roomCode);
+    return _activeGame.lobby.enabled &&
+        !_activeGame.lobby.isHost &&
+        _activeGame.phase != GamePhase.setup &&
+        cleanCode.isNotEmpty &&
+        cleanCode == currentCode;
+  }
+
+  /// Joins a room from a raw room code or invite link string.
+  ///
+  /// When already connected as a non-host to that exact room, pulls & resyncs
+  /// setup/state in place without aborting or creating a temporary game.
+  /// When switching from another running game, keeps the previous game
+  /// stashed on disk until the new room pull succeeds.
+  Future<GameImportResult> joinLobbyFromCode(
+    String rawInput, {
+    String? relayBaseUrl,
+    String? playerName,
+    PlayerRole? role,
+  }) async {
+    final parsed = LobbyInvite.tryParseString(rawInput);
+    final cleanCode =
+        LobbySyncService.normalizeRoomCode(parsed?.roomCode ?? rawInput);
+    final effectiveRelay = relayBaseUrl ?? parsed?.relayBaseUrl;
+    if (isSameJoinedLobbyRoom(cleanCode)) {
+      if (effectiveRelay != null && effectiveRelay.trim().isNotEmpty) {
+        await updateLobbyConfig(relayBaseUrl: effectiveRelay);
+      }
+      return joinLobbyAndPullSetup(
+        cleanCode,
+        playerName: playerName,
+        role: role,
+      );
+    }
+
+    _lobbySessionEpoch++;
+    final hadRunningGame = isSetupLocked || phase != GamePhase.setup;
+    final previousGameId = hadRunningGame ? _activeGame.id : null;
+    String? tempGameId;
+    if (hadRunningGame && cleanCode.isNotEmpty) {
+      _stashedRunningGameId = previousGameId;
+      final cleanName = playerName?.trim();
+      final temp = JetLagGame.createDefault(
+        id: _uuid.v4(),
+        name: 'Joined Hide & Seek Game',
+        size: _activeGame.size,
+      ).copyWith(
+        role: role ?? _activeGame.role,
+        lobby: GameLobbyState(
+          enabled: true,
+          isHost: false,
+          playerName: (cleanName != null && cleanName.isNotEmpty)
+              ? cleanName
+              : _activeGame.lobby.playerName,
+          relayBaseUrl: effectiveRelay?.trim().isNotEmpty == true
+              ? effectiveRelay!.trim().replaceAll(RegExp(r'/+$'), '')
+              : _activeGame.lobby.relayBaseUrl,
+        ),
+      );
+      tempGameId = temp.id;
+      _draftJoinGameId = tempGameId;
+      _games = [temp, ..._games];
+      _activeGame = temp;
+      clearQuestionDrafts();
+      _recomputeRegion();
+      _syncTicker();
+      _syncLobbyTicker();
+      notifyListeners();
+    } else {
+      await updateLobbyConfig(
+        enabled: true,
+        isHost: false,
+        playerName: playerName,
+        relayBaseUrl: relayBaseUrl,
+      );
+    }
+
+    final res = await joinLobbyAndPullSetup(
+      cleanCode,
+      playerName: playerName,
+      role: role,
+    );
+    if (_isDisposed) return res;
+    if (res.isSuccess) {
+      if (tempGameId != null) {
+        _stashedRunningGameId = null;
+        _draftJoinGameId = null;
+        await _persist();
+      }
+      return res;
+    }
+
+    if (previousGameId != null && tempGameId != null) {
+      _stashedRunningGameId = null;
+      _draftJoinGameId = null;
+      _games = _games.where((g) => g.id != tempGameId).toList();
+      final restored = _games.where((g) => g.id == previousGameId).firstOrNull;
+      if (restored != null) {
+        _activeGame = restored;
+      }
+      clearQuestionDrafts();
+      _recomputeRegion();
+      _syncTicker();
+      _syncLobbyTicker();
+      _reconcilePendingQuestionNotifications(restoreMissingForHider: true);
+      await _persist();
+      notifyListeners();
+    }
+    return res;
+  }
+
+  /// Joins the lobby from a scanned/opened invite link. If a game is already
+  /// running, the join happens in a temporary game so the running game
+  /// is restored untouched when the join fails.
+  Future<GameImportResult> joinLobbyFromInvite(LobbyInvite invite) =>
+      joinLobbyFromCode(
+        invite.roomCode,
+        relayBaseUrl: invite.relayBaseUrl,
+      );
+
+  bool _isActiveLobbyGame(JetLagGame g) =>
+      g.lobby.enabled &&
+      g.lobby.liveSyncEnabled &&
+      LobbySyncService.normalizeRoomCode(g.lobby.roomCode).isNotEmpty &&
+      g.phase != GamePhase.setup &&
+      g.phase != GamePhase.gameOver;
+
+  /// All active live lobbies stored on this device, ordered newest first so
+  /// index 0 is the most recently updated lobby.
+  List<JetLagGame> get activeLobbyGames {
+    final active = _games.where(_isActiveLobbyGame).toList()
+      ..sort((a, b) {
+        final cmp = b.updatedAt.compareTo(a.updatedAt);
+        if (cmp != 0) return cmp;
+        if (a.id == _activeGame.id) return -1;
+        if (b.id == _activeGame.id) return 1;
+        return 0;
+      });
+    return List.unmodifiable(active);
+  }
+
+  /// The game offered by the Main Menu Resume card: the current game when
+  /// active, otherwise the most recent active lobby stored on this device.
+  JetLagGame? get resumableGame {
+    if (_activeGame.phase != GamePhase.setup &&
+        _activeGame.phase != GamePhase.gameOver) {
+      return _activeGame;
+    }
+    return activeLobbyGames.firstOrNull;
+  }
+
+  /// Activates [resumableGame] (for instance when returning to the most recent
+  /// saved active lobby while [_activeGame] holds an unstarted setup slot).
+  Future<void> activateResumableGame() async {
+    final target = resumableGame;
+    if (target == null || target.id == _activeGame.id) return;
+    final prevId = _activeGame.id;
+    final dropPlaceholder = _activeGame.phase == GamePhase.setup &&
+        !_activeGame.isSetupComplete &&
+        !_activeGame.lobby.enabled &&
+        _activeGame.questions.isEmpty;
+    _stashedRunningGameId = null;
+    _draftHostGameId = null;
+    _draftJoinGameId = null;
+    _resetLobbySyncStateForNewSession();
+    _activeGame = target;
+    if (dropPlaceholder) {
+      _games = _games.where((g) => g.id != prevId).toList();
+    }
+    _gpsSharingEnabled = _activeGame.lobby.gpsSharingEnabled;
+    _gpsSharingOptedOut = _activeGame.lobby.gpsSharingOptedOut;
+    _recomputeRegion();
+    _syncTicker();
+    _syncLobbyTicker();
+    _reconcilePendingQuestionNotifications(restoreMissingForHider: true);
+    await _persist();
+    notifyListeners();
+  }
+
+  Future<void> _publishLeaveForGame(JetLagGame target) async {
+    final l = target.lobby;
+    final roomCode = LobbySyncService.normalizeRoomCode(l.roomCode);
+    final wasLive = l.enabled && l.liveSyncEnabled && roomCode.isNotEmpty;
+    final myId = l.localPlayerId.trim().isNotEmpty
+        ? l.localPlayerId
+        : _lobbyClientId;
+    final nowMs = _nextMonotonicControlTs();
+    final remainingPlayers = l.players
+        .where((p) => p.id.isNotEmpty && p.id != myId)
+        .toList();
+    final nextHost = l.isHost
+        ? GameLobbyState.electHostPlayer(remainingPlayers)
+        : null;
+    if (roomCode.isNotEmpty) {
+      _lastLeftAtMsByRoom[roomCode] = nowMs;
+    }
+    if (!wasLive) return;
+    await Future.wait([
+      _lobbySyncService.removePlayerPresence(
+        roomCode: roomCode,
+        playerId: myId,
+        relayBaseUrl: l.relayBaseUrl,
+      ),
+      _lobbySyncService.publishGameControl(
+        roomCode: roomCode,
+        relayBaseUrl: l.relayBaseUrl,
+        event: LobbyControlEvent(
+          action: 'player_left',
+          phase: target.phase,
+          roundNumber: target.roundNumber,
+          ts: nowMs,
+          eventId: _uuid.v4(),
+          senderId: myId,
+          leftPlayerId: myId,
+          newHostId: nextHost?.id,
+        ),
+      ),
+    ]).timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => const <LobbyPublishResult>[],
+    );
+  }
+
+  /// Leaves any active lobby stored on this device by its [gameId].
+  /// If [gameId] is the currently open game, delegates to [leaveLobby];
+  /// otherwise notifies the room (removing presence and transferring host if
+  /// needed) and removes the lobby from saved local games.
+  Future<void> leaveLobbyByGameId(String gameId) async {
+    if (gameId == _activeGame.id) {
+      await leaveLobby();
+      return;
+    }
+    final target = _games.where((g) => g.id == gameId).firstOrNull;
+    if (target == null) return;
+    await _publishLeaveForGame(target);
+    _games = _games.where((g) => g.id != gameId).toList();
+    if (_stashedRunningGameId == gameId) {
+      _stashedRunningGameId = null;
+    }
+    await _persist();
+    notifyListeners();
+  }
+
+  /// Leaves the current joined/hosted lobby cleanly for this device, removing
+  /// local presence from Firebase, stopping background sync/GPS, and returning
+  /// to a clean unconfigured home state without affecting other players' game.
+  Future<void> leaveLobby() async {
+    _lobbySessionEpoch++;
+    final leavingGame = _activeGame;
+    final leftGameId = leavingGame.id;
+
+    _gpsSharingEnabled = false;
+    _gpsSharingOptedOut = true;
+    await _stopBackgroundLocationTracking();
+    _resetLobbySyncStateForNewSession();
+    _hasPendingSetupPublish = false;
+    _hasPendingPresencePublish = false;
+    _hiderPreviewPendingQuestionIds.clear();
+    _pendingClearedCurseAlerts.clear();
+    _pendingSeekerCurseAlerts.clear();
+    _pendingSeekerAnswerAlerts.clear();
+    _pendingHiderAnswerAlerts.clear();
+    _pendingSeekerVetoAlerts.clear();
+    _notifiedSeekerVetoIds.clear();
+    _dismissedVetoPopupIds.clear();
+    _pendingSeekerRandomizedAlerts.clear();
+    _notifiedSeekerRandomizedIds.clear();
+    _armedPushActionByQuestion.clear();
+    for (final id in _activePendingNotificationIds.keys.toList()) {
+      _cancelPendingQuestionNotification(id);
+    }
+    unawaited(_notificationService.cancelAll());
+    unawaited(BackgroundLobbyService.stop());
+
+    await _publishLeaveForGame(leavingGame);
+
+    final clean = JetLagGame.createDefault(
+      id: _uuid.v4(),
+      name: 'Game 1 (Medium)',
+      size: leavingGame.size,
+      customHidingPeriodMinutes: leavingGame.customHidingPeriodMinutes,
+      customHidingZoneRadiusMeters: leavingGame.customHidingZoneRadiusMeters,
+    ).copyWith(
+      lobby: GameLobbyState(relayBaseUrl: _defaultRelayBaseUrl),
+    );
+    _stashedRunningGameId = null;
+    _draftHostGameId = null;
+    _draftJoinGameId = null;
+    _games = [
+      clean,
+      for (final g in _games)
+        if (g.id != leftGameId) g,
+    ];
+    _activeGame = clean;
+    clearQuestionDrafts();
+    _recomputeRegion();
+    _syncTicker();
+    _syncLobbyTicker();
+    await _persist();
+    notifyListeners();
+  }
+
+  /// Whether joining another lobby would abort a game that is already running.
+  bool get wouldAbortGameOnJoin =>
+      (isSetupLocked || phase != GamePhase.setup) && phase != GamePhase.gameOver;
+
+  String _presenceSignature(GameLobbyState lobby, LobbyPlayer self) =>
+      '${lobby.roomCode}|${self.id}|${self.name}|${self.role.name}|${self.isHost}|${self.hasGps}';
+
+  void _markPresencePendingIfChanged(GameLobbyState nextLobby) {
+    final self = nextLobby.players
+        .where((p) => p.id == nextLobby.localPlayerId)
+        .firstOrNull;
+    if (self == null) return;
+    if (nextLobby.enabled &&
+        nextLobby.liveSyncEnabled &&
+        nextLobby.roomCode.trim().isNotEmpty &&
+        _presenceSignature(nextLobby, self) !=
+            _lastPublishedPresenceSignature) {
+      _hasPendingPresencePublish = true;
+    }
+  }
+
+  @override
+  Future<void> updateLobbyConfig({
+    bool? enabled,
+    bool? isHost,
+    String? roomCode,
+    String? playerName,
+    String? relayBaseUrl,
+    bool? liveSyncEnabled,
+    bool? autoAnswerEnabled,
+    bool? hideHiderPinFromSeeker,
+    bool? debugModeEnabled,
+  }) async {
+    final rawNext = _activeGame.lobby.copyWith(
+      enabled: enabled,
+      isHost: isHost,
+      roomCode: roomCode == null
+          ? null
+          : LobbySyncService.normalizeRoomCode(roomCode),
+      playerName: isPlayerNameLocked ? null : playerName,
+      relayBaseUrl: relayBaseUrl,
+      liveSyncEnabled: liveSyncEnabled,
+      autoAnswerEnabled: autoAnswerEnabled,
+      hideHiderPinFromSeeker: hideHiderPinFromSeeker,
+      debugModeEnabled: debugModeEnabled,
+    );
+    if (debugModeEnabled == false) {
+      _clearLocalDebugOverrides();
+    }
+    final nextLobby = _withLocalPlayerUpserted(rawNext);
+    _markPresencePendingIfChanged(nextLobby);
+    if (relayBaseUrl != null && relayBaseUrl.trim().isNotEmpty) {
+      final cleanRelay = relayBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+      if (cleanRelay != _defaultRelayBaseUrl) {
+        _defaultRelayBaseUrl = cleanRelay;
+        unawaited(
+          _storage.saveDefaultRelayUrl(
+            cleanRelay == GameLobbyState.defaultRelayBaseUrl ? '' : cleanRelay,
+          ),
+        );
+      }
+    }
+    await _updateActiveGame(_activeGame.copyWith(lobby: nextLobby));
+    _syncLobbyTicker();
+    notifyListeners();
+  }
+
+  void _clearLocalDebugOverrides() {
+    _debugRevealHiderToSeeker = false;
+    _debugDisableQuestionWait = false;
+    _useMockGps = false;
+  }
+
+  /// Host-only toggle for lobby Debug Mode. When enabled, all players in the
+  /// lobby gain access to the Debug Menu; synced to joined clients.
+  Future<LobbyPublishResult> setLobbyDebugMode(bool enabled) async {
+    if (!_activeGame.lobby.isHost) {
+      return const LobbyPublishResult.failure(
+        'Only the Host can toggle Debug Mode.',
+      );
+    }
+    if (!enabled) {
+      _clearLocalDebugOverrides();
+    }
+    final nextLobby = _withLocalPlayerUpserted(
+      _activeGame.lobby.copyWith(debugModeEnabled: enabled),
+    );
+    final nowMs = _nextMonotonicControlTs();
+    await _updateActiveGame(_activeGame.copyWith(lobby: nextLobby));
+    notifyListeners();
+
+    return _publishOrQueueControlEvent(
+      LobbyControlEvent(
+        action: 'lobby_settings',
+        phase: _activeGame.phase,
+        roundNumber: _activeGame.roundNumber,
+        ts: nowMs,
+        eventId: _uuid.v4(),
+        senderId: localPlayerId,
+        debugModeEnabled: enabled,
+      ),
+    );
+  }
+
+  @override
+  Future<LobbyPublishResult> _publishGroupLocationWithBackoff({
+    required GameLobbyState lobby,
+    required PlayerRole team,
+    required GeoPoint location,
+    required String playerName,
+  }) async {
+    if (_isLobbyBackedOff) {
+      final secsLeft =
+          _lobbyBackoffUntil!.difference(DateTime.now()).inSeconds + 1;
+      return LobbyPublishResult.failure(
+        'Lobby rate-limited (HTTP 429). Retrying in ${secsLeft}s.',
+        isRateLimited: true,
+        retryAfterSeconds: secsLeft,
+      );
+    }
+    final res = await _lobbySyncService.publishGroupLocation(
+      roomCode: lobby.roomCode,
+      team: team,
+      location: location,
+      playerName: playerName,
+      relayBaseUrl: lobby.relayBaseUrl,
+    );
+    if (_isDisposed) return res;
+    if (res.isSuccess) {
+      if (team == _activeGame.role) {
+        _recordPublishedLocation(lobby.roomCode, team, location);
+      }
+    } else if (res.isRateLimited) {
+      _applyLobbyRateLimit(res.retryAfterSeconds);
+      notifyListeners();
+    }
+    return res;
+  }
+
+  @override
+  Future<void> setGroupGpsManual({
+    required PlayerRole team,
+    required GeoPoint location,
+    String? sender,
+    bool publishIfLive = false,
+  }) async {
+    final reading = GroupGpsReading(
+      location: location,
+      updatedAt: DateTime.now(),
+      updatedBy: sender ?? '${team.label} Group',
+    );
+    final rawNext = team == PlayerRole.seeker
+        ? _activeGame.lobby.copyWith(seekerGroupGps: reading)
+        : _activeGame.lobby.copyWith(hiderGroupGps: reading);
+    final nextLobby = _withLocalPlayerUpserted(rawNext);
+    _markPresencePendingIfChanged(nextLobby);
+    final shouldRecomputePreview = team == PlayerRole.hider &&
+        _activeGame.role == PlayerRole.hider &&
+        _hiderPreviewPendingQuestionIds.isNotEmpty;
+    await _updateActiveGame(
+      _activeGame.copyWith(lobby: nextLobby),
+      recompute: shouldRecomputePreview,
+    );
+    if (team == PlayerRole.hider) {
+      await _resolveAwaitingGpsQuestionsIfPossible(
+        publishToLobby: publishIfLive,
+      );
+    }
+    if (publishIfLive &&
+        nextLobby.enabled &&
+        nextLobby.liveSyncEnabled &&
+        nextLobby.roomCode.trim().isNotEmpty &&
+        (team != _activeGame.role ||
+            _shouldPublishLocation(nextLobby.roomCode, team, location))) {
+      unawaited(
+        _publishGroupLocationWithBackoff(
+          lobby: nextLobby,
+          team: team,
+          location: location,
+          playerName: reading.updatedBy,
+        ),
+      );
+    }
+    notifyListeners();
+  }
+
+  /// Applies the controller's Mock GPS position directly to [team] for debug/testing.
+  Future<void> applyMockGpsToTeam(PlayerRole team) async {
+    if (!_useMockGps) {
+      final seed = _currentLocation ??
+          _activeGame.hidingStation ??
+          _activeGame.activeStations.firstOrNull?.location ??
+          (_activeGame.effectiveRegionPolygons.isNotEmpty &&
+                  _activeGame.effectiveRegionPolygons.first.isNotEmpty
+              ? _activeGame.effectiveRegionPolygons.first.first
+              : _mockGpsLocation);
+      _useMockGps = true;
+      _turnOffLiveGpsForMock();
+      _mockGpsLocation = seed;
+      _currentLocation = seed;
+      _locationError = null;
+    }
+    await setGroupGpsManual(
+      team: team,
+      location: _mockGpsLocation,
+      sender: 'Mock Debug',
+      publishIfLive: true,
+    );
+  }
+
+  @override
+  bool _shouldPublishLocation(String roomCode, PlayerRole team, GeoPoint point) {
+    final now = DateTime.now();
+    if (_lastPublishedRoomCode != roomCode ||
+        _lastPublishedTeam != team ||
+        _lastPublishedLocation == null ||
+        _lastPublishedAt == null) {
+      return true;
+    }
+    if (now.difference(_lastPublishedAt!) >= const Duration(seconds: 45)) {
+      return true;
+    }
+    return GeoMath.haversineMeters(_lastPublishedLocation!, point) >= 10.0;
+  }
+
+  void _recordPublishedLocation(
+    String roomCode,
+    PlayerRole team,
+    GeoPoint point,
+  ) {
+    _lastPublishedRoomCode = roomCode;
+    _lastPublishedTeam = team;
+    _lastPublishedLocation = point;
+    _lastPublishedAt = DateTime.now();
+  }
+
+  @override
+  void _applyLobbyRateLimit(int? serverRetrySeconds) {
+    _consecutiveLobby429s += 1;
+    final exp = (25 * (1 << (_consecutiveLobby429s - 1))).clamp(25, 120);
+    final delaySecs = (serverRetrySeconds != null && serverRetrySeconds > exp)
+        ? serverRetrySeconds
+        : exp;
+    _lobbyBackoffUntil = DateTime.now().add(Duration(seconds: delaySecs));
+    _lobbySyncError =
+        'Lobby rate-limited (HTTP 429). Retrying automatically in ${delaySecs}s.';
+  }
+
+  Future<LobbyPollResult> _pollLobbyRaw({
+    bool fetchLocationFirst = true,
+    bool forcePoll = false,
+    String? since,
+  }) async {
+    if (!_activeGame.lobby.enabled ||
+        _activeGame.lobby.roomCode.trim().isEmpty) {
+      return const LobbyPollResult.failure('Enable Lobby & set a room code first.');
+    }
+
+    final now = DateTime.now();
+    if (!forcePoll &&
+        _lobbyBackoffUntil != null &&
+        now.isBefore(_lobbyBackoffUntil!)) {
+      final secsLeft = _lobbyBackoffUntil!.difference(now).inSeconds + 1;
+      return LobbyPollResult.failure(
+        'Lobby rate-limited (HTTP 429). Retrying in ${secsLeft}s.',
+        isRateLimited: true,
+        retryAfterSeconds: secsLeft,
+      );
+    }
+
+    _isSyncingLobby = true;
+    _lobbySyncError = null;
+    if (forcePoll) {
+      _lobbyBackoffUntil = null;
+    }
+    _notifyWithoutOverlayInvalidation();
+
+    final flushFailure = await _flushPendingLobbyOutbound();
+    if (flushFailure != null) return flushFailure;
+
+    if (fetchLocationFirst) {
+      final locFailure = await _republishLocationForSync();
+      if (locFailure != null) return locFailure;
+    }
+
+    final overlapSince = _lastPollUnixSeconds != null
+        ? (_lastPollUnixSeconds! > 10 ? _lastPollUnixSeconds! - 10 : 0)
+            .toString()
+        : '30m';
+    _pollStartedQuestionsEpoch = _localQuestionsMutationEpoch;
+    final poll = await _lobbySyncService.pollRoom(
+      roomCode: _activeGame.lobby.roomCode,
+      relayBaseUrl: _activeGame.lobby.relayBaseUrl,
+      since: since ?? overlapSince,
+    );
+    if (_isDisposed) return poll;
+    _isSyncingLobby = false;
+    return poll;
+  }
+
+  @override
+  Future<LobbyPollResult> syncLobbyNow({
+    bool fetchLocationFirst = true,
+    bool forcePoll = false,
+    String? since,
+  }) async {
+    final sessionEpoch = _lobbySessionEpoch;
+    final poll = await _pollLobbyRaw(
+      fetchLocationFirst: fetchLocationFirst,
+      forcePoll: forcePoll,
+      since: since,
+    );
+    if (_isDisposed ||
+        sessionEpoch != _lobbySessionEpoch ||
+        !_activeGame.lobby.enabled) {
+      _isSyncingLobby = false;
+      return poll;
+    }
+
+    if (poll.isSuccess) {
+      await _applySuccessfulLobbyPoll(
+        poll,
+        ignoreStaleQuestions:
+            _localQuestionsMutationEpoch != _pollStartedQuestionsEpoch,
+      );
+      _awaitingInitialLobbyQuestionPull = false;
+    } else if (poll.isRateLimited) {
+      _awaitingInitialLobbyQuestionPull = false;
+      _applyLobbyRateLimit(poll.retryAfterSeconds);
+    } else {
+      _awaitingInitialLobbyQuestionPull = false;
+      _lobbySyncError = poll.errorMessage;
+    }
+
+    if (!_isDisposed &&
+        _activeGame.questions.any(
+          (q) =>
+              q.answerAvailableAtEpochMs != null &&
+              DateTime.now().millisecondsSinceEpoch >=
+                  q.answerAvailableAtEpochMs!,
+        )) {
+      await revealPendingQuestionAnswersNow();
+    }
+
+    notifyListeners();
+    if (_firebaseResyncPending &&
+        !_isDisposed &&
+        sessionEpoch == _lobbySessionEpoch &&
+        _activeGame.lobby.enabled &&
+        !_isSyncingLobby &&
+        !_isLobbyBackedOff) {
+      _firebaseResyncPending = false;
+      unawaited(syncLobbyNow(fetchLocationFirst: false));
+    }
+    return poll;
+  }
+
+  LobbyPollResult _abortSyncRateLimited(
+    String fallbackMessage, {
+    int? retryAfterSeconds,
+  }) {
+    _isSyncingLobby = false;
+    notifyListeners();
+    return LobbyPollResult.failure(
+      _lobbySyncError ?? fallbackMessage,
+      isRateLimited: true,
+      retryAfterSeconds: retryAfterSeconds,
+    );
+  }
+
+  Future<LobbyPollResult?> _flushPendingLobbyOutbound() async {
+    if (_hasPendingSetupPublish && _activeGame.lobby.isHost) {
+      final setupRes = await publishGameSetupToLobby();
+      if (_isDisposed) return const LobbyPollResult.failure('Disposed');
+      if (setupRes.isRateLimited) {
+        return _abortSyncRateLimited(
+          setupRes.errorMessage!,
+          retryAfterSeconds: setupRes.retryAfterSeconds,
+        );
+      }
+    }
+
+    if (_pendingControlEvent != null) {
+      final ctrlRes = await _publishOrQueueControlEvent(_pendingControlEvent!);
+      if (_isDisposed) return const LobbyPollResult.failure('Disposed');
+      if (ctrlRes.isRateLimited) {
+        return _abortSyncRateLimited(
+          ctrlRes.errorMessage!,
+          retryAfterSeconds: ctrlRes.retryAfterSeconds,
+        );
+      }
+    }
+
+    if (_hasPendingQuestionsPublish) {
+      await _publishQuestionsToLobby();
+      if (_isDisposed) return const LobbyPollResult.failure('Disposed');
+      if (_isLobbyBackedOff) {
+        return _abortSyncRateLimited(
+          'Lobby rate-limited (HTTP 429).',
+          retryAfterSeconds:
+              _lobbyBackoffUntil!.difference(DateTime.now()).inSeconds + 1,
+        );
+      }
+    }
+
+    if (_hasPendingCardsPublish) {
+      await _publishCardsToLobby();
+      if (_isDisposed) return const LobbyPollResult.failure('Disposed');
+      if (_isLobbyBackedOff) {
+        return _abortSyncRateLimited(
+          'Lobby rate-limited (HTTP 429).',
+          retryAfterSeconds:
+              _lobbyBackoffUntil!.difference(DateTime.now()).inSeconds + 1,
+        );
+      }
+    }
+
+    if (_activeGame.lobby.liveSyncEnabled &&
+        (_hasPendingPresencePublish ||
+            (_activeGame.phase == GamePhase.lobby &&
+                _lastPublishedPresenceSignature == null))) {
+      final pres = await publishLobbyPresence();
+      if (_isDisposed) return const LobbyPollResult.failure('Disposed');
+      if (pres.isRateLimited) {
+        return _abortSyncRateLimited(
+          pres.errorMessage!,
+          retryAfterSeconds: pres.retryAfterSeconds,
+        );
+      }
+    }
+
+    return null;
+  }
+
+  Future<LobbyPollResult?> _republishLocationForSync() async {
+    if (isHeadlessBackground && !_shouldRunBackgroundLocationTracking) {
+      return null;
+    }
+    _syncBackgroundLocationTracking();
+    final isStale = _lastLocationFetchedAt == null ||
+        DateTime.now().difference(_lastLocationFetchedAt!) >=
+            const Duration(seconds: 30);
+    final needsFreshFetch = !_useMockGps &&
+        (_currentLocation == null ||
+            (_shouldRunBackgroundLocationTracking && isStale));
+    final loc = needsFreshFetch
+        ? (await fetchCurrentLocation(silent: true) ?? currentLocation)
+        : (currentLocation ?? await fetchCurrentLocation(silent: true));
+    if (loc == null) return null;
+
+    await _recordOwnGroupLocation(loc, publishIfLive: false);
+    if (!_shouldPublishLocation(
+      _activeGame.lobby.roomCode,
+      _activeGame.role,
+      loc,
+    )) {
+      return null;
+    }
+
+    final pub = await _lobbySyncService.publishGroupLocation(
+      roomCode: _activeGame.lobby.roomCode,
+      team: _activeGame.role,
+      location: loc,
+      playerName: _activeGame.lobby.playerName,
+      relayBaseUrl: _activeGame.lobby.relayBaseUrl,
+    );
+    if (pub.isSuccess) {
+      _recordPublishedLocation(
+        _activeGame.lobby.roomCode,
+        _activeGame.role,
+        loc,
+      );
+      return null;
+    }
+    if (pub.isRateLimited) {
+      _isSyncingLobby = false;
+      _applyLobbyRateLimit(pub.retryAfterSeconds);
+      notifyListeners();
+      return LobbyPollResult.failure(
+        _lobbySyncError!,
+        isRateLimited: true,
+        retryAfterSeconds: pub.retryAfterSeconds,
+      );
+    }
+    return null;
+  }
+
+  Future<void> _applySuccessfulLobbyPoll(
+    LobbyPollResult poll, {
+    bool forceRecompute = false,
+    bool suppressHistoricalResolvedNotifications = false,
+    bool forceReplayOwnControls = false,
+    bool ignoreStaleQuestions = false,
+  }) async {
+    _consecutiveLobby429s = 0;
+    _lobbyBackoffUntil = null;
+    if (poll.latestServerEventTimeSeconds != null) {
+      _lastPollUnixSeconds = poll.latestServerEventTimeSeconds;
+    }
+
+    final prevLocalIsHost = _activeGame.lobby.isHost;
+    String? preferredHostId;
+    var nextLobby = _withLocalPlayerUpserted(_activeGame.lobby);
+    if (poll.seekerGps != null &&
+        (nextLobby.seekerGroupGps == null ||
+            !poll.seekerGps!.updatedAt
+                .isBefore(nextLobby.seekerGroupGps!.updatedAt))) {
+      nextLobby = nextLobby.copyWith(seekerGroupGps: poll.seekerGps);
+    }
+    if (poll.hiderGps != null &&
+        (nextLobby.hiderGroupGps == null ||
+            !poll.hiderGps!.updatedAt
+                .isBefore(nextLobby.hiderGroupGps!.updatedAt))) {
+      nextLobby = nextLobby.copyWith(hiderGroupGps: poll.hiderGps);
+    }
+    if (poll.playerUpdates != null && poll.playerUpdates!.isNotEmpty) {
+      nextLobby = nextLobby.copyWith(
+        players: _mergePlayerUpdates(
+          nextLobby.players,
+          poll.playerUpdates!,
+          sortDeterministically: _activeGame.roundNumber == 1 &&
+              _activeGame.phase == GamePhase.lobby,
+        ),
+      );
+    }
+
+    final hidingSeconds = _activeGame.effectiveHidingPeriodMinutes * 60;
+    var nextPhase = _activeGame.phase;
+    var nextRoundNumber = _activeGame.roundNumber;
+    var nextRole = _activeGame.role;
+    var nextSetupComplete = _activeGame.isSetupComplete;
+    var nextHidingStation = _activeGame.hidingStation;
+    var clearHidingStation = false;
+    var resetRoundLocalCollections = false;
+    var nextRoundHistory = _activeGame.roundHistory;
+    var nextQuestions = _activeGame.questions;
+    var nextCards = _activeGame.cards;
+    var questionsChanged = false;
+    int? nextRunElapsedSeconds;
+    bool? nextRunTimerRunning;
+    int? nextRunLastStartedAtEpochMs;
+    var clearRunStart = false;
+    CountdownTimerState? syncedHidingTimer;
+    CountdownTimerState? syncedQuestionTimer;
+
+    final incomingControls = poll.controlEvents ??
+        (poll.controlEvent != null
+            ? <LobbyControlEvent>[poll.controlEvent!]
+            : const <LobbyControlEvent>[]);
+    for (final control in incomingControls) {
+      final eventId = control.effectiveEventId;
+      if (_appliedControlEventIds.contains(eventId)) continue;
+      _appliedControlEventIds.add(eventId);
+      if (control.ts > _lastAppliedControlTs) {
+        _lastAppliedControlTs = control.ts;
+      }
+      // Events originated by this device during the current session were already
+      // applied locally; when joining/rejoining fresh, replay full history.
+      if (!forceReplayOwnControls &&
+          control.senderId.isNotEmpty &&
+          control.senderId == localPlayerId) {
+        continue;
+      }
+      if (control.debugModeEnabled != null) {
+        nextLobby = nextLobby.copyWith(
+          debugModeEnabled: control.debugModeEnabled!,
+        );
+        if (!control.debugModeEnabled!) {
+          _clearLocalDebugOverrides();
+        }
+      }
+      if (control.action == 'lobby_settings') continue;
+      if (control.action == 'player_left') {
+        final leftId = control.leftPlayerId ?? control.senderId;
+        if (leftId.isNotEmpty && leftId != localPlayerId) {
+          final prevLeftAt = _leftPlayersAtMs[leftId] ?? 0;
+          if (control.ts > prevLeftAt) {
+            _leftPlayersAtMs[leftId] = control.ts;
+          }
+          nextLobby = nextLobby.copyWith(
+            players: nextLobby.players
+                .where(
+                  (p) =>
+                      p.id != leftId || p.updatedAtEpochMs > control.ts,
+                )
+                .toList(),
+          );
+        }
+        if (preferredHostId == leftId) {
+          preferredHostId = null;
+        }
+        if (control.newHostId != null &&
+            control.newHostId!.isNotEmpty &&
+            control.newHostId != leftId) {
+          preferredHostId = control.newHostId;
+        }
+        continue;
+      }
+      if (control.action == 'room_code_changed') {
+        final migrated = control.newRoomCode?.trim().toUpperCase();
+        if (migrated != null &&
+            migrated.isNotEmpty &&
+            migrated != nextLobby.roomCode) {
+          nextLobby = nextLobby.copyWith(roomCode: migrated);
+          _lastPollUnixSeconds = null;
+          _lastPublishedPresenceSignature = null;
+          _hasPendingPresencePublish = true;
+        }
+        continue;
+      }
+      // Never allow historical events from earlier rounds/phases (e.g. a
+      // previous round's round_over from another device when this device's own
+      // newer start_game/zone_selected events were skipped after app restart)
+      // to rewind an active round back into Lobby.
+      if (!_isControlForwardTransition(
+        control,
+        currentRoundNumber: nextRoundNumber,
+        currentPhase: nextPhase,
+      )) {
+        continue;
+      }
+
+      if (control.action == 'round_over') {
+        nextPhase = control.phase;
+        nextRoundNumber = control.roundNumber;
+        if (control.phase != GamePhase.setup) {
+          nextSetupComplete = true;
+        }
+        // Round-over is the ONLY event that authoritatively rotates teams;
+        // preserve any newer players who joined in the next round.
+        if (control.players != null && control.players!.isNotEmpty) {
+          final localBeforeRoundOver = nextLobby.players
+              .where((p) => p.id == localPlayerId)
+              .firstOrNull;
+          final joinedAfterRoundOver = localBeforeRoundOver != null &&
+              localBeforeRoundOver.joinedAtEpochMs > control.ts;
+          final selfEntry = control.players!
+              .where((p) => p.id == localPlayerId)
+              .firstOrNull;
+          if (!joinedAfterRoundOver && selfEntry != null) {
+            nextRole = selfEntry.role;
+          }
+          final newerJoiners = [
+            for (final p in nextLobby.players)
+              if (p.id.isNotEmpty &&
+                  p.id != localPlayerId &&
+                  p.updatedAtEpochMs > control.ts)
+                p,
+          ];
+          final updatedPlayersForRound = _mergePlayerUpdates(
+            control.players!,
+            newerJoiners,
+            sortDeterministically: false,
+          );
+          nextLobby = _withLocalPlayerUpserted(
+            nextLobby.copyWith(players: updatedPlayersForRound),
+            roleOverride: nextRole,
+          );
+          if (joinedAfterRoundOver) {
+            nextLobby = nextLobby.copyWith(
+              players: [
+                for (final p in nextLobby.players)
+                  if (p.id == localPlayerId)
+                    p.copyWith(
+                      joinedAtEpochMs: localBeforeRoundOver.joinedAtEpochMs,
+                    )
+                  else
+                    p,
+              ],
+            );
+          }
+        }
+        if (control.roundHistory != null) {
+          nextRoundHistory = control.roundHistory!;
+        }
+        nextHidingStation = null;
+        clearHidingStation = true;
+        resetRoundLocalCollections = true;
+        nextQuestions = const <TrackedQuestion>[];
+        nextCards = const <HiderCard>[];
+        questionsChanged = true;
+        syncedHidingTimer = CountdownTimerState(
+          totalSeconds: hidingSeconds,
+          remainingSeconds: hidingSeconds,
+          isRunning: false,
+        );
+        syncedQuestionTimer = const CountdownTimerState(
+          totalSeconds: 300,
+          remainingSeconds: 300,
+          isRunning: false,
+        );
+        nextRunElapsedSeconds = 0;
+        nextRunTimerRunning = false;
+        nextRunLastStartedAtEpochMs = null;
+        clearRunStart = true;
+        _resetLocalRoundStateForSync(control.ts);
+      } else if (control.action == 'start_game') {
+        nextPhase = control.phase;
+        nextRoundNumber = control.roundNumber;
+        if (control.phase != GamePhase.setup) {
+          nextSetupComplete = true;
+        }
+        // Merge other players without ever overwriting local player's chosen role
+        // or dropping players that joined right before Start Game.
+        if (control.players != null && control.players!.isNotEmpty) {
+          nextLobby = nextLobby.copyWith(
+            players: _mergePlayerUpdates(
+              nextLobby.players,
+              control.players!,
+              sortDeterministically: false,
+            ),
+          );
+        }
+        if (control.roundHistory != null &&
+            control.roundHistory!.length >= nextRoundHistory.length) {
+          nextRoundHistory = control.roundHistory!;
+        }
+        nextHidingStation = null;
+        clearHidingStation = true;
+        final synced = _hidingTimerForStartEvent(control);
+        if (synced != null) {
+          syncedHidingTimer = synced;
+          if (synced.remainingSeconds <= 0) {
+            nextPhase = GamePhase.selectingZone;
+            final totalSecs = _activeGame.effectiveHidingPeriodMinutes * 60;
+            final endsAt =
+                control.hidingEndsAtEpochMs ?? (control.ts + totalSecs * 1000);
+            nextRunElapsedSeconds = 0;
+            nextRunTimerRunning = true;
+            nextRunLastStartedAtEpochMs = control.roundStartedAtEpochMs ?? endsAt;
+            clearRunStart = false;
+          } else {
+            nextRunElapsedSeconds = 0;
+            nextRunTimerRunning = false;
+            nextRunLastStartedAtEpochMs = null;
+            clearRunStart = true;
+          }
+        } else if (control.phase == GamePhase.selectingZone ||
+            control.phase == GamePhase.playing) {
+          nextRunElapsedSeconds = 0;
+          nextRunTimerRunning = true;
+          nextRunLastStartedAtEpochMs =
+              control.roundStartedAtEpochMs ?? control.ts;
+          clearRunStart = false;
+        }
+      } else if (control.action == 'hiding_timer_aborted') {
+        // Never overwrite teams/roles when skipping the hiding countdown.
+        nextPhase = GamePhase.selectingZone;
+        nextRoundNumber = control.roundNumber;
+        nextSetupComplete = true;
+        if (control.roundHistory != null &&
+            control.roundHistory!.length >= nextRoundHistory.length) {
+          nextRoundHistory = control.roundHistory!;
+        }
+        final totalSecs = _activeGame.effectiveHidingPeriodMinutes * 60;
+        syncedHidingTimer = CountdownTimerState(
+          totalSeconds: totalSecs,
+          remainingSeconds: 0,
+          isRunning: false,
+        );
+        nextRunElapsedSeconds = 0;
+        nextRunTimerRunning = true;
+        nextRunLastStartedAtEpochMs =
+            control.roundStartedAtEpochMs ?? control.ts;
+        clearRunStart = false;
+      } else if (control.action == 'zone_selected') {
+        // Never overwrite teams/roles when the Hiding Zone is confirmed.
+        nextPhase = GamePhase.playing;
+        nextRoundNumber = control.roundNumber;
+        nextSetupComplete = true;
+        if (control.roundHistory != null &&
+            control.roundHistory!.length >= nextRoundHistory.length) {
+          nextRoundHistory = control.roundHistory!;
+        }
+        final alreadyRunning =
+            nextRunTimerRunning ?? _activeGame.runTimerRunning;
+        if (!alreadyRunning) {
+          nextRunElapsedSeconds = 0;
+          nextRunTimerRunning = true;
+          nextRunLastStartedAtEpochMs =
+              control.roundStartedAtEpochMs ?? control.ts;
+          clearRunStart = false;
+        } else if (control.roundStartedAtEpochMs != null &&
+            nextRunLastStartedAtEpochMs == null &&
+            _activeGame.runLastStartedAtEpochMs == null) {
+          nextRunLastStartedAtEpochMs = control.roundStartedAtEpochMs;
+        }
+        // Keep the Hiding Zone strictly secret from Seekers.
+        if (nextRole == PlayerRole.hider && control.hidingStation != null) {
+          nextHidingStation = control.hidingStation;
+          clearHidingStation = false;
+        } else if (nextRole == PlayerRole.seeker) {
+          nextHidingStation = null;
+          clearHidingStation = true;
+        }
+      } else if (control.action == 'round_ending') {
+        if (control.roundNumber >= nextRoundNumber) {
+          final frozenElapsed = _activeGame.effectiveRunElapsedSeconds();
+          if (nextRunElapsedSeconds == null ||
+              frozenElapsed > nextRunElapsedSeconds) {
+            nextRunElapsedSeconds = frozenElapsed;
+          }
+          nextPhase = GamePhase.endingRound;
+          nextRoundNumber = control.roundNumber;
+          nextSetupComplete = true;
+          nextRunTimerRunning = false;
+          nextRunLastStartedAtEpochMs = null;
+          clearRunStart = true;
+          if (control.roundHistory != null &&
+              control.roundHistory!.length >= nextRoundHistory.length) {
+            nextRoundHistory = control.roundHistory!;
+          }
+          _resetDraftToolsForSync();
+        }
+      } else if (control.action == 'game_over') {
+        nextPhase = GamePhase.gameOver;
+        nextRoundNumber = control.roundNumber;
+        nextSetupComplete = true;
+        nextRunTimerRunning = false;
+        nextRunLastStartedAtEpochMs = null;
+        clearRunStart = true;
+        syncedHidingTimer = _activeGame.hidingTimer.copyWith(
+          isRunning: false,
+          clearStart: true,
+        );
+        syncedQuestionTimer = const CountdownTimerState(
+          totalSeconds: 300,
+          remainingSeconds: 300,
+          isRunning: false,
+        );
+        if (control.roundHistory != null &&
+            control.roundHistory!.length >= nextRoundHistory.length) {
+          nextRoundHistory = control.roundHistory!;
+        }
+        _hasPendingSetupPublish = false;
+        _hasPendingPresencePublish = false;
+        _hasPendingQuestionsPublish = false;
+        _hasPendingCardsPublish = false;
+        _cardsRetryTimer?.cancel();
+        _pendingControlEvent = null;
+        _resetLocalRoundStateForSync(control.ts);
+      } else {
+        nextPhase = control.phase;
+        nextRoundNumber = control.roundNumber;
+        if (control.phase != GamePhase.setup) {
+          nextSetupComplete = true;
+        }
+      }
+    }
+    nextLobby = _withLocalPlayerUpserted(nextLobby, roleOverride: nextRole);
+    nextLobby = _reconcileLobbyHost(
+      nextLobby,
+      preferredHostId: preferredHostId,
+    );
+    _markPresencePendingIfChanged(nextLobby);
+
+    final incomingQuestions = poll.sharedQuestions;
+    final incomingTs = poll.sharedQuestionsUpdatedAtMs ?? 0;
+    final incomingBatchId = poll.sharedQuestionsBatchId;
+    final fromSelf = poll.sharedQuestionsClientId != null &&
+        poll.sharedQuestionsClientId == _lobbyClientId;
+    final hasBatchId = incomingBatchId != null && incomingBatchId.isNotEmpty;
+    final isNewQuestionsUpdate = hasBatchId
+        ? !_appliedQuestionsBatchIds.contains(incomingBatchId)
+        : incomingTs > _lastSyncedQuestionsUpdatedAtMs;
+    if (!ignoreStaleQuestions &&
+        incomingQuestions != null &&
+        !fromSelf &&
+        !_hasPendingQuestionsPublish &&
+        isNewQuestionsUpdate) {
+      if (incomingTs > _lastSyncedQuestionsUpdatedAtMs) {
+        _lastSyncedQuestionsUpdatedAtMs = incomingTs;
+      }
+      if (hasBatchId) {
+        _appliedQuestionsBatchIds.add(incomingBatchId);
+      }
+      nextQuestions = incomingQuestions;
+      questionsChanged = true;
+    }
+
+    final incomingCards = poll.sharedCards;
+    final incomingCardsTs = poll.sharedCardsUpdatedAtMs ?? incomingTs;
+    final incomingCardsBatchId = poll.sharedCardsBatchId;
+    final cardsClientId =
+        poll.sharedCardsClientId ?? poll.sharedQuestionsClientId;
+    final cardsFromSelf =
+        cardsClientId != null && cardsClientId == _lobbyClientId;
+    final hasCardsBatchId =
+        incomingCardsBatchId != null && incomingCardsBatchId.isNotEmpty;
+    final isNewCardsUpdate = hasCardsBatchId
+        ? !_appliedCardsBatchIds.contains(incomingCardsBatchId)
+        : incomingCardsTs > _lastSyncedCardsUpdatedAtMs;
+    if (incomingCards != null &&
+        !cardsFromSelf &&
+        !_hasPendingCardsPublish &&
+        isNewCardsUpdate) {
+      if (incomingCardsTs > _lastSyncedCardsUpdatedAtMs) {
+        _lastSyncedCardsUpdatedAtMs = incomingCardsTs;
+      }
+      if (hasCardsBatchId) {
+        _appliedCardsBatchIds.add(incomingCardsBatchId);
+      }
+      _notifyIncomingCurseCards(incomingCards, role: nextRole);
+      nextCards = incomingCards;
+    }
+
+    if (questionsChanged && !resetRoundLocalCollections ||
+        (questionsChanged && nextQuestions.isNotEmpty)) {
+      final maxWait = nextQuestions.fold<int>(
+        0,
+        (m, q) =>
+            q.answerWaitRemainingSeconds > m ? q.answerWaitRemainingSeconds : m,
+      );
+      if (maxWait > 0 && !_debugDisableQuestionWait) {
+        syncedQuestionTimer = CountdownTimerState(
+          totalSeconds: 300,
+          remainingSeconds: maxWait,
+          isRunning: true,
+          lastStartedAtEpochMs: DateTime.now().millisecondsSinceEpoch,
+        );
+      } else {
+        syncedQuestionTimer = const CountdownTimerState(
+          totalSeconds: 300,
+          remainingSeconds: 300,
+          isRunning: false,
+        );
+      }
+    }
+
+    final prevQuestions = _activeGame.questions;
+    final prevPhase = _activeGame.phase;
+    final prevRoundNumber = _activeGame.roundNumber;
+    final phaseChanged = nextPhase != prevPhase;
+    _lastLobbySyncAt = DateTime.now();
+    final shouldRecomputeForPreview = _activeGame.role == PlayerRole.hider &&
+        _hiderPreviewPendingQuestionIds.isNotEmpty &&
+        poll.hiderGps != null;
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        role: nextRole,
+        isSetupComplete: nextSetupComplete,
+        phase: nextPhase,
+        roundNumber: nextRoundNumber,
+        hidingStation: nextHidingStation,
+        clearHidingStation: clearHidingStation,
+        clearEndgame: resetRoundLocalCollections,
+        endgameBeforeQuestionIds:
+            resetRoundLocalCollections ? const {} : null,
+        lobby: nextLobby,
+        questions: nextQuestions,
+        undoQuestionHistory: resetRoundLocalCollections ? const [] : null,
+        redoQuestionHistory: resetRoundLocalCollections ? const [] : null,
+        cards: nextCards,
+        hidingTimer: syncedHidingTimer,
+        questionTimer: syncedQuestionTimer,
+        runElapsedSeconds: nextRunElapsedSeconds,
+        runTimerRunning: nextRunTimerRunning,
+        runLastStartedAtEpochMs: nextRunLastStartedAtEpochMs,
+        clearRunStart: clearRunStart,
+        vetoTokens: resetRoundLocalCollections ? 0 : null,
+        randomizeTokens: resetRoundLocalCollections ? 0 : null,
+        roundHistory: nextRoundHistory,
+      ),
+      recompute: forceRecompute || questionsChanged || shouldRecomputeForPreview,
+    );
+    if (questionsChanged) {
+      if (suppressHistoricalResolvedNotifications) {
+        for (final q in nextQuestions) {
+          if (q.isAnswerRevealed) {
+            _notifiedSeekerAnswerIds.add(q.id);
+            _notifiedHiderAnswerIds.add(q.id);
+            _notifiedHiderQuestionIds.add(q.id);
+          }
+          if (q.isVetoed) {
+            _notifiedSeekerVetoIds.add(q.id);
+            _notifiedHiderQuestionIds.add(q.id);
+          }
+          if (q.isRandomizedReplacement) {
+            _notifiedSeekerRandomizedIds.add(q.id);
+          }
+        }
+      }
+      _notifyQuestionChanges(
+        previous: prevQuestions,
+        next: nextQuestions,
+        fromLobbySync: true,
+      );
+    } else {
+      _reconcilePendingQuestionNotifications();
+    }
+    if (phaseChanged) {
+      _notifyPhaseTransitionPush(
+        prevPhase: prevPhase,
+        nextPhase: nextPhase,
+        prevRoundNumber: prevRoundNumber,
+        nextRoundNumber: nextRoundNumber,
+        role: nextRole,
+      );
+    }
+    if (questionsChanged ||
+        syncedHidingTimer != null ||
+        nextRunTimerRunning == true ||
+        phaseChanged ||
+        forceRecompute) {
+      _syncTicker();
+    }
+    if (nextPhase == GamePhase.gameOver) {
+      _syncLobbyTicker();
+    }
+    if (nextLobby.enabled &&
+        nextLobby.liveSyncEnabled &&
+        !prevLocalIsHost &&
+        nextLobby.isHost &&
+        _hasPendingPresencePublish) {
+      unawaited(publishLobbyPresence(force: true));
+    }
+    _syncBackgroundLocationTracking();
+    _awaitingInitialLobbyQuestionPull = false;
+    await _resolveAwaitingGpsQuestionsIfPossible();
+    if (!_isDisposed &&
+        _activeGame.phase == GamePhase.endingRound &&
+        _activeGame.role != PlayerRole.hider &&
+        _activeGame.lobby.hiderPlayers.isEmpty &&
+        (_activeGame.lobby.isHost || _activeGame.lobby.players.length <= 1)) {
+      unawaited(endRoundAndPrepareNextRound(bonusMinutes: 0));
+    }
+  }
+
+  static GamePhase _effectiveTargetPhase(LobbyControlEvent control) =>
+      switch (control.action) {
+        'hiding_timer_aborted' => GamePhase.selectingZone,
+        'zone_selected' => GamePhase.playing,
+        'round_ending' => GamePhase.endingRound,
+        'game_over' => GamePhase.gameOver,
+        _ => control.phase,
+      };
+
+  static int _phaseStageOrder(GamePhase phase) => switch (phase) {
+        GamePhase.setup => 0,
+        GamePhase.lobby => 1,
+        GamePhase.hiding => 2,
+        GamePhase.selectingZone => 3,
+        GamePhase.playing => 4,
+        GamePhase.endingRound => 5,
+        GamePhase.gameOver => 99,
+      };
+
+  static bool _isControlForwardTransition(
+    LobbyControlEvent control, {
+    required int currentRoundNumber,
+    required GamePhase currentPhase,
+  }) {
+    if (currentPhase == GamePhase.gameOver) return false;
+    final targetPhase = _effectiveTargetPhase(control);
+    if (targetPhase == GamePhase.gameOver) return true;
+    if (control.roundNumber > currentRoundNumber) return true;
+    if (control.roundNumber < currentRoundNumber) return false;
+    return _phaseStageOrder(targetPhase) > _phaseStageOrder(currentPhase);
+  }
+
+  void _resetDraftToolsForSync() {
+    _draftRadarCenter = null;
+    _draftRadarEdge = null;
+    _draftRadarRadiusMeters = null;
+    _draftRadarIsCustom = false;
+    _draftThermoStart = null;
+    _draftThermoEnd = null;
+    _draftThermoStartLockedByGps = false;
+    _draftThermoTargetMeters = null;
+    _draftMeasuringSeeker = null;
+    _draftMeasuringLandmarks.clear();
+    _draftMeasuringLandmarkNames.clear();
+    _previewLandmarkCategory = null;
+    _draftMatchingMode = null;
+    _draftMatchingLandmarkCategory = null;
+    _draftPreviewDistrict = null;
+    _draftPreviewCity = null;
+    _draftPreviewTentacleCategory = null;
+    _draftQuestionNotes.clear();
+    _activeQuestionPreview = null;
+    _pendingSeekerReturnSheet = null;
+    _activeTool = MapPlacementTool.none;
+  }
+
+  void _resetLocalRoundStateForSync(int controlTs) {
+    _lastPublishedPresenceSignature = null;
+    _hasPendingPresencePublish = true;
+    if (controlTs > _lastSyncedQuestionsUpdatedAtMs) {
+      _lastSyncedQuestionsUpdatedAtMs = controlTs;
+    }
+    if (controlTs > _lastSyncedCardsUpdatedAtMs) {
+      _lastSyncedCardsUpdatedAtMs = controlTs;
+    }
+    _hasPendingCardsPublish = false;
+    _cardsRetryTimer?.cancel();
+    _hiderPreviewPendingQuestionIds.clear();
+    _pendingClearedCurseAlerts.clear();
+    _pendingSeekerCurseAlerts.clear();
+    _pendingSeekerAnswerAlerts.clear();
+    _pendingHiderAnswerAlerts.clear();
+    _pendingSeekerVetoAlerts.clear();
+    _notifiedSeekerVetoIds.clear();
+    _dismissedVetoPopupIds.clear();
+    _pendingSeekerRandomizedAlerts.clear();
+    _notifiedSeekerRandomizedIds.clear();
+    _armedPushActionByQuestion.clear();
+    _resetDraftToolsForSync();
+  }
+
+  CountdownTimerState? _hidingTimerForStartEvent(LobbyControlEvent control) {
+    if (control.phase != GamePhase.hiding) return null;
+    final totalSecs = _activeGame.effectiveHidingPeriodMinutes * 60;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final endsAt =
+        control.hidingEndsAtEpochMs ?? (control.ts + totalSecs * 1000);
+    final remSecs = ((endsAt - nowMs) / 1000).ceil().clamp(0, totalSecs);
+    return CountdownTimerState(
+      totalSeconds: totalSecs,
+      remainingSeconds: remSecs,
+      isRunning: remSecs > 0,
+      lastStartedAtEpochMs: remSecs > 0 ? nowMs : null,
+    );
+  }
+
+  void _notifyPhaseTransitionPush({
+    required GamePhase prevPhase,
+    required GamePhase nextPhase,
+    required int prevRoundNumber,
+    required int nextRoundNumber,
+    required PlayerRole role,
+  }) {
+    String title;
+    String body;
+    String payload = 'phase:${nextPhase.name}';
+    switch (nextPhase) {
+      case GamePhase.lobby:
+        if (nextRoundNumber <= prevRoundNumber) return;
+        title = 'Round $prevRoundNumber Complete';
+        body =
+            'Teams rotated (${role.label}). Ready for Round $nextRoundNumber in the Lobby!';
+        break;
+      case GamePhase.hiding:
+        title = 'Round $nextRoundNumber Started';
+        body = role == PlayerRole.hider
+            ? 'Go hide! ${_activeGame.effectiveHidingPeriodMinutes} min hiding timer is running.'
+            : 'Hiding period (${_activeGame.effectiveHidingPeriodMinutes} min) has started.';
+        break;
+      case GamePhase.selectingZone:
+        title = 'Hiding Time Ended';
+        body = role == PlayerRole.hider && isLeadHider
+            ? 'Pick your Hiding Zone now!'
+            : 'Waiting for Lead Hider to lock in the Hiding Zone.';
+        break;
+      case GamePhase.playing:
+        title = 'Seeking Started';
+        body = role == PlayerRole.hider
+            ? 'Your Hiding Zone is locked in — Seekers are on the move!'
+            : 'Hiding Zone locked in — start asking questions!';
+        break;
+      case GamePhase.endingRound:
+        title = 'Round $nextRoundNumber Ended';
+        body = role == PlayerRole.hider
+            ? 'Enter any time bonus minutes to finish the round.'
+            : 'Waiting for Hiders to enter their time bonus.';
+        break;
+      case GamePhase.gameOver:
+        title = 'Game Over';
+        body = 'Final standings and top 3 podium are ready!';
+        break;
+      case GamePhase.setup:
+        return;
+    }
+    unawaited(
+      _notificationService.showPush(
+        id: GameController.curseReceivedNotificationId(
+          'phase:$nextRoundNumber:${nextPhase.name}',
+        ),
+        title: title,
+        body: body,
+        ongoing: false,
+        autoCancel: true,
+        payload: payload,
+      ),
+    );
+  }
+
+  void _notifyIncomingCurseCards(
+    List<HiderCard> incomingCards, {
+    required PlayerRole role,
+  }) {
+    var seenChanged = false;
+    if (role == PlayerRole.hider) {
+      final prevClearedCurseIds = _activeGame.cards
+          .where(
+            (c) =>
+                c.type == DeckCardType.curse &&
+                c.isPlayed &&
+                c.clearedByRole == PlayerRole.seeker.name,
+          )
+          .map((c) => c.id)
+          .toSet();
+      for (final card in incomingCards) {
+        if (card.type == DeckCardType.curse &&
+            card.isPlayed &&
+            card.clearedByRole == PlayerRole.seeker.name &&
+            !prevClearedCurseIds.contains(card.id) &&
+            !_acknowledgedClearedCurseIds.contains(card.id) &&
+            !_pendingClearedCurseAlerts.any((a) => a.id == card.id)) {
+          _acknowledgedClearedCurseIds.add(card.id);
+          seenChanged = true;
+          _pendingClearedCurseAlerts.add(card);
+          unawaited(
+            _notificationService.showPush(
+              id: GameController.curseReceivedNotificationId(
+                'cleared:${card.id}',
+              ),
+              title: 'Curse Cleared',
+              body: 'Seekers cleared "${card.name}".',
+              ongoing: false,
+              autoCancel: false,
+              includeDismissAction: true,
+              payload: 'cleared:${card.id}',
+            ),
+          );
+        }
+      }
+      if (seenChanged) {
+        _persistSeenCurseIds();
+      }
+      return;
+    }
+    if (role != PlayerRole.seeker) return;
+
+    final prevActiveCurseIds = _activeGame.cards
+        .where((c) => c.type == DeckCardType.curse && !c.isPlayed)
+        .map((c) => c.id)
+        .toSet();
+    for (final card in incomingCards) {
+      if (card.type != DeckCardType.curse ||
+          card.isPlayed ||
+          prevActiveCurseIds.contains(card.id) ||
+          _notifiedSeekerCurseIds.contains(card.id)) {
+        continue;
+      }
+      _notifiedSeekerCurseIds.add(card.id);
+      seenChanged = true;
+      if (card.effectiveBlocksQuestions) {
+        _resetDraftToolsForSync();
+      }
+      if (!_pendingSeekerCurseAlerts.any((a) => a.id == card.id)) {
+        _pendingSeekerCurseAlerts.add(card);
+      }
+      final body = card.description.trim().isNotEmpty
+          ? card.description.trim()
+          : 'The Hider played a curse! Check the Curses tab.';
+      unawaited(
+        _notificationService.showPush(
+          id: GameController.curseReceivedNotificationId(card.id),
+          title: 'Curse Played: ${card.name}',
+          body: body,
+          ongoing: false,
+          autoCancel: false,
+          payload: 'curse:${card.id}',
+        ),
+      );
+    }
+    if (seenChanged) {
+      _persistSeenCurseIds();
+    }
+  }
+
+  @override
+  Future<LobbyPublishResult> publishGameSetupToLobby() async {
+    if (!_activeGame.lobby.enabled ||
+        _activeGame.lobby.roomCode.trim().isEmpty) {
+      _hasPendingSetupPublish = false;
+      return const LobbyPublishResult.failure(
+        'Enable Lobby & set a room code first.',
+      );
+    }
+    if (_isLobbyBackedOff) {
+      _hasPendingSetupPublish = true;
+      final secsLeft =
+          _lobbyBackoffUntil!.difference(DateTime.now()).inSeconds + 1;
+      return LobbyPublishResult.failure(
+        'Lobby rate-limited (HTTP 429). Retrying in ${secsLeft}s.',
+        isRateLimited: true,
+        retryAfterSeconds: secsLeft,
+      );
+    }
+    final wasSyncing = _isSyncingLobby;
+    _isSyncingLobby = true;
+    _lobbySyncError = null;
+    notifyListeners();
+
+    final res = await _lobbySyncService.publishGameSetup(
+      roomCode: _activeGame.lobby.roomCode,
+      game: _activeGame,
+      relayBaseUrl: _activeGame.lobby.relayBaseUrl,
+    );
+    if (_isDisposed) return res;
+    _isSyncingLobby = wasSyncing;
+    if (!res.isSuccess) {
+      _hasPendingSetupPublish = true;
+      if (res.isRateLimited) {
+        _applyLobbyRateLimit(res.retryAfterSeconds);
+      } else {
+        _lobbySyncError = res.errorMessage;
+      }
+    } else {
+      _hasPendingSetupPublish = false;
+      _lastLobbySyncAt = DateTime.now();
+    }
+    notifyListeners();
+    return res;
+  }
+
+  Future<GameImportResult> pullGameSetupFromLobby() async {
+    final poll = await _pollLobbyRaw(
+      fetchLocationFirst: false,
+      forcePoll: true,
+      since: '12h',
+    );
+    if (_isDisposed) {
+      return const GameImportResult.failure('Disposed');
+    }
+    if (!poll.isSuccess) {
+      if (poll.isRateLimited) {
+        _applyLobbyRateLimit(poll.retryAfterSeconds);
+      } else {
+        _lobbySyncError = poll.errorMessage;
+      }
+      notifyListeners();
+      return GameImportResult.failure(poll.errorMessage);
+    }
+    if (poll.sharedGameJson == null) {
+      notifyListeners();
+      return const GameImportResult.failure(
+        'No shared game setup found in this lobby yet.',
+      );
+    }
+    final decoded = _transferService.decodeGames(
+      poll.sharedGameJson!,
+      idGenerator: _uuid.v4,
+    );
+    if (!decoded.isSuccess) {
+      notifyListeners();
+      return decoded;
+    }
+
+    final shared = decoded.games.first;
+    final wasSetup = _activeGame.phase == GamePhase.setup;
+    final initialPhase = wasSetup ? GamePhase.lobby : _activeGame.phase;
+    final sharedHidingSeconds = shared.effectiveHidingPeriodMinutes * 60;
+    final mergedLobby = _withLocalPlayerUpserted(
+      _activeGame.lobby.copyWith(
+        autoAnswerEnabled: shared.lobby.autoAnswerEnabled,
+        hideHiderPinFromSeeker: shared.lobby.hideHiderPinFromSeeker,
+        debugModeEnabled: shared.lobby.debugModeEnabled,
+      ),
+    );
+    // Apply host's static setup configuration (size, hiding duration, stations,
+    // regions, landmarks) BEFORE replaying controlEvents so hiding/round timers
+    // and phase transitions use the authoritative setup and stay running.
+    _activeGame = shared.copyWith(
+      id: _activeGame.id,
+      role: _activeGame.role,
+      questions: _activeGame.questions,
+      undoQuestionHistory: _activeGame.undoQuestionHistory,
+      redoQuestionHistory: _activeGame.redoQuestionHistory,
+      cards: _activeGame.cards,
+      lobby: mergedLobby,
+      isSetupComplete: true,
+      phase: initialPhase,
+      roundNumber: _activeGame.roundNumber,
+      roundHistory: _activeGame.roundHistory,
+      hidingStation: _activeGame.hidingStation,
+      hidingTimer: wasSetup
+          ? CountdownTimerState(
+              totalSeconds: sharedHidingSeconds,
+              remainingSeconds: sharedHidingSeconds,
+              isRunning: false,
+            )
+          : _activeGame.hidingTimer,
+      questionTimer: _activeGame.questionTimer,
+      runElapsedSeconds: _activeGame.runElapsedSeconds,
+      runTimerRunning: _activeGame.runTimerRunning,
+      runLastStartedAtEpochMs: _activeGame.runLastStartedAtEpochMs,
+      vetoTokens: _activeGame.vetoTokens,
+      randomizeTokens: _activeGame.randomizeTokens,
+    );
+    _games = _games
+        .map((g) => g.id == _activeGame.id ? _activeGame : g)
+        .toList();
+
+    await _applySuccessfulLobbyPoll(
+      poll,
+      forceRecompute: true,
+      suppressHistoricalResolvedNotifications: wasSetup,
+      forceReplayOwnControls: wasSetup,
+    );
+    _syncTicker();
+    _syncLobbyTicker();
+    notifyListeners();
+    return GameImportResult.success([_activeGame]);
+  }
+}

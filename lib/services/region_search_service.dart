@@ -52,6 +52,7 @@ class RegionSearchService {
       Uri.parse('https://nominatim.openstreetmap.org/search');
   static const List<String> _overpassEndpoints = [
     'https://overpass-api.de/api/interpreter',
+    'https://overpass.private.coffee/api/interpreter',
     'https://maps.vk.com/osm/tools/overpass/api/interpreter',
   ];
 
@@ -308,56 +309,276 @@ class RegionSearchService {
     return (maxLat - minLat) * (maxLng - minLng);
   }
 
+  static String _citiesClauses(
+    ({double minLat, double minLng, double maxLat, double maxLng}) bbox,
+  ) {
+    final b = '${bbox.minLat},${bbox.minLng},${bbox.maxLat},${bbox.maxLng}';
+    return 'relation["boundary"="administrative"]["admin_level"="8"]["name"]($b);'
+        'relation["boundary"="administrative"]["place"="city"]["name"]($b);'
+        'relation["boundary"="administrative"]["place"="town"]["name"]($b);'
+        'relation["boundary"="administrative"]["place"="municipality"]["name"]($b);';
+  }
+
+  static String _districtsClauses(
+    ({double minLat, double minLng, double maxLat, double maxLng}) bbox,
+  ) {
+    final b = '${bbox.minLat},${bbox.minLng},${bbox.maxLat},${bbox.maxLng}';
+    return 'relation["boundary"="administrative"]["admin_level"="10"]["name"]($b);'
+        'relation["boundary"="administrative"]["admin_level"="9"]["name"]($b);'
+        'relation["place"="suburb"]["name"]($b);'
+        'relation["place"="quarter"]["name"]($b);'
+        'relation["place"="city_district"]["name"]($b);'
+        'relation["place"="borough"]["name"]($b);';
+  }
+
+  static bool _isLargeBbox(
+    ({double minLat, double minLng, double maxLat, double maxLng}) bbox,
+  ) =>
+      (bbox.maxLat - bbox.minLat) > 0.35 || (bbox.maxLng - bbox.minLng) > 0.45;
+
+  Future<(Map<String, dynamic>?, int elapsedMs)> _postOverpassJson(
+    String query,
+  ) async {
+    final totalSw = Stopwatch()..start();
+    const transientCodes = {429, 502, 503, 504};
+    var sawTransientBusy = false;
+
+    Future<Map<String, dynamic>?> tryAllEndpoints() async {
+      for (final endpoint in _overpassEndpoints) {
+        try {
+          final response = await _client
+              .post(
+                Uri.parse(endpoint),
+                headers: const {
+                  'Content-Type':
+                      'application/x-www-form-urlencoded; charset=UTF-8',
+                  'User-Agent': 'JetLagHideAndSeekTracker/1.0',
+                },
+                body: {'data': query},
+              )
+              .timeout(const Duration(seconds: 55));
+          if (transientCodes.contains(response.statusCode)) {
+            sawTransientBusy = true;
+            continue;
+          }
+          if (response.statusCode != 200) continue;
+
+          final text = utf8.decode(response.bodyBytes, allowMalformed: true);
+          if (!text.trimLeft().startsWith('{')) continue;
+
+          final decoded = jsonDecode(text);
+          if (decoded is! Map<String, dynamic>) continue;
+          if (decoded['remark'] is String &&
+              (decoded['remark'] as String).toLowerCase().contains('error')) {
+            sawTransientBusy = true;
+            continue;
+          }
+          return decoded;
+        } catch (_) {
+          // Try fallback Overpass mirror
+        }
+      }
+      return null;
+    }
+
+    final first = await tryAllEndpoints();
+    if (first != null) return (first, totalSw.elapsedMilliseconds);
+
+    // If real network endpoints were transiently busy (e.g. 502/429), pause briefly and retry once.
+    if (sawTransientBusy && totalSw.elapsedMilliseconds > 250) {
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      final retry = await tryAllEndpoints();
+      return (retry, totalSw.elapsedMilliseconds);
+    }
+    return (null, totalSw.elapsedMilliseconds);
+  }
+
+  /// Splits [items] spatially into compact clusters whose bounding boxes stay small enough
+  /// for fast Overpass district queries.
+  static List<List<DistrictBoundary>> _clusterBoundaries(
+    List<DistrictBoundary> items, {
+    int maxPerCluster = 6,
+    double maxLatSpan = 0.32,
+    double maxLngSpan = 0.42,
+  }) {
+    if (items.isEmpty) return const [];
+    final pts = [for (final c in items) ...c.points];
+    final bbox = MapGeometryEngine.boundingBox(pts);
+    if (items.length <= 1 ||
+        bbox == null ||
+        (items.length <= maxPerCluster &&
+            (bbox.maxLat - bbox.minLat) <= maxLatSpan &&
+            (bbox.maxLng - bbox.minLng) <= maxLngSpan)) {
+      return [items];
+    }
+
+    final splitByLng =
+        (bbox.maxLng - bbox.minLng) >= (bbox.maxLat - bbox.minLat);
+    final sorted = List<DistrictBoundary>.from(items)
+      ..sort((a, b) {
+        final ca = ringCentroid(a.points);
+        final cb = ringCentroid(b.points);
+        return splitByLng
+            ? ca.longitude.compareTo(cb.longitude)
+            : ca.latitude.compareTo(cb.latitude);
+      });
+    final mid = sorted.length ~/ 2;
+    return [
+      ..._clusterBoundaries(
+        sorted.sublist(0, mid),
+        maxPerCluster: maxPerCluster,
+        maxLatSpan: maxLatSpan,
+        maxLngSpan: maxLngSpan,
+      ),
+      ..._clusterBoundaries(
+        sorted.sublist(mid),
+        maxPerCluster: maxPerCluster,
+        maxLatSpan: maxLatSpan,
+        maxLngSpan: maxLngSpan,
+      ),
+    ];
+  }
+
+  static List<({double minLat, double minLng, double maxLat, double maxLng})>
+      _tileBboxForLargeRegion(
+    ({double minLat, double minLng, double maxLat, double maxLng}) bbox, {
+    double stepLat = 0.30,
+    double stepLng = 0.40,
+  }) {
+    final boxes =
+        <({double minLat, double minLng, double maxLat, double maxLng})>[];
+    for (var lat = bbox.minLat; lat < bbox.maxLat; lat += stepLat) {
+      final nLat = math.min(bbox.maxLat, lat + stepLat);
+      for (var lng = bbox.minLng; lng < bbox.maxLng; lng += stepLng) {
+        final nLng = math.min(bbox.maxLng, lng + stepLng);
+        boxes.add((minLat: lat, minLng: lng, maxLat: nLat, maxLng: nLng));
+      }
+    }
+    return boxes;
+  }
+
+  /// Fetches city districts (Stadtteile / suburbs / quarters) and constituent
+  /// cities/municipalities inside [regionPolygons] from the Overpass API.
+  /// For large regions (e.g. Ruhrgebiet), first loads constituent cities and
+  /// then fetches districts across compact city clusters to avoid Overpass timeouts.
+  Future<({List<DistrictBoundary> districts, List<DistrictBoundary> cities})>
+      fetchDistrictsAndCitiesInRegions(
+    List<List<GeoPoint>> regionPolygons, {
+    void Function(String status)? onProgress,
+  }) async {
+    final validPolys =
+        regionPolygons.where((p) => p.length >= 3).toList();
+    if (validPolys.isEmpty) {
+      return (
+        districts: const <DistrictBoundary>[],
+        cities: const <DistrictBoundary>[],
+      );
+    }
+
+    final allPts = [for (final poly in validPolys) ...poly];
+    final bbox = MapGeometryEngine.boundingBox(allPts);
+    if (bbox == null) {
+      return (
+        districts: const <DistrictBoundary>[],
+        cities: const <DistrictBoundary>[],
+      );
+    }
+
+    if (!_isLargeBbox(bbox)) {
+      final query = '[out:json][timeout:45];('
+          '${_districtsClauses(bbox)}'
+          '${_citiesClauses(bbox)}'
+          ');out geom qt;';
+      final (decoded, _) = await _postOverpassJson(query);
+      if (decoded == null) {
+        return (
+          districts: const <DistrictBoundary>[],
+          cities: const <DistrictBoundary>[],
+        );
+      }
+      final cities = parseOverpassCities(decoded, validPolys);
+      final districtTargets =
+          cities.length >= 2 ? [for (final c in cities) c.points] : validPolys;
+      final districts = parseOverpassDistricts(decoded, districtTargets);
+      return (districts: districts, cities: cities);
+    }
+
+    // Large region (e.g. Ruhrgebiet): Step 1 — load constituent cities inside region
+    onProgress?.call('Loading cities in region...');
+    final citiesQuery = '[out:json][timeout:45];(${_citiesClauses(bbox)});out geom qt;';
+    final (citiesDecoded, citiesElapsedMs) = await _postOverpassJson(citiesQuery);
+    final cities = citiesDecoded == null
+        ? const <DistrictBoundary>[]
+        : parseOverpassCities(citiesDecoded, validPolys);
+
+    final byId = <String, DistrictBoundary>{};
+    if (citiesDecoded != null) {
+      final seedTargets =
+          cities.isNotEmpty ? [for (final c in cities) c.points] : validPolys;
+      for (final d in parseOverpassDistricts(citiesDecoded, seedTargets)) {
+        byId[d.id] = d;
+      }
+    }
+
+    // Step 2 — load districts for the discovered cities in compact spatial clusters
+    var lastCallMs = citiesElapsedMs;
+    if (cities.isNotEmpty) {
+      final clusters = _clusterBoundaries(cities);
+      for (var i = 0; i < clusters.length; i++) {
+        final cluster = clusters[i];
+        final clusterPolys = [for (final c in cluster) c.points];
+        final cBox = MapGeometryEngine.boundingBox(
+          [for (final poly in clusterPolys) ...poly],
+        );
+        if (cBox == null) continue;
+        if (lastCallMs > 50) {
+          await Future<void>.delayed(const Duration(milliseconds: 1100));
+        }
+        onProgress?.call(
+          'Loading districts for ${cluster.length} ${cluster.length == 1 ? 'city' : 'cities'} (${i + 1}/${clusters.length})...',
+        );
+        final dQuery =
+            '[out:json][timeout:45];(${_districtsClauses(cBox)});out geom qt;';
+        final (dDecoded, elapsedMs) = await _postOverpassJson(dQuery);
+        lastCallMs = elapsedMs;
+        if (dDecoded == null) continue;
+        for (final d in parseOverpassDistricts(dDecoded, clusterPolys)) {
+          byId[d.id] = d;
+        }
+      }
+    } else {
+      // Fallback for large custom regions without OSM city polygons: query coarse tiles.
+      final tiles = _tileBboxForLargeRegion(bbox);
+      for (var i = 0; i < tiles.length; i++) {
+        if (lastCallMs > 50) {
+          await Future<void>.delayed(const Duration(milliseconds: 1100));
+        }
+        onProgress?.call('Loading districts (${i + 1}/${tiles.length})...');
+        final dQuery =
+            '[out:json][timeout:45];(${_districtsClauses(tiles[i])});out geom qt;';
+        final (dDecoded, elapsedMs) = await _postOverpassJson(dQuery);
+        lastCallMs = elapsedMs;
+        if (dDecoded == null) continue;
+        for (final d in parseOverpassDistricts(dDecoded, validPolys)) {
+          byId[d.id] = d;
+        }
+      }
+    }
+
+    final merged = byId.values.toList()..sort((a, b) => a.name.compareTo(b.name));
+    return (districts: merged, cities: cities);
+  }
+
   /// Fetches city districts (Stadtteile / suburbs / quarters) inside [regionPolygons]
   /// from the Overpass API. Returns an empty list if none are found or on error.
   Future<List<DistrictBoundary>> fetchDistrictsInRegions(
     List<List<GeoPoint>> regionPolygons,
-  ) async {
-    final validPolys =
-        regionPolygons.where((p) => p.length >= 3).toList();
-    if (validPolys.isEmpty) return const [];
-
-    final allPts = [for (final poly in validPolys) ...poly];
-    final bbox = MapGeometryEngine.boundingBox(allPts);
-    if (bbox == null) return const [];
-
-    final query = '[out:json][timeout:18];('
-        'relation["boundary"="administrative"]["admin_level"~"^(9|10)\$"]["name"](${bbox.minLat},${bbox.minLng},${bbox.maxLat},${bbox.maxLng});'
-        'relation["place"~"^(suburb|quarter|city_district|borough)\$"]["name"](${bbox.minLat},${bbox.minLng},${bbox.maxLat},${bbox.maxLng});'
-        ');out geom;';
-
-    for (final endpoint in _overpassEndpoints) {
-      try {
-        final response = await _client
-            .post(
-              Uri.parse(endpoint),
-              headers: const {
-                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-                'User-Agent': 'JetLagHideAndSeekTracker/1.0',
-              },
-              body: {'data': query},
-            )
-            .timeout(const Duration(seconds: 20));
-        if (response.statusCode != 200) continue;
-
-        final text = utf8.decode(response.bodyBytes, allowMalformed: true);
-        if (!text.trimLeft().startsWith('{')) continue;
-
-        final decoded = jsonDecode(text);
-        if (decoded is! Map<String, dynamic>) continue;
-        if (decoded['remark'] is String &&
-            (decoded['remark'] as String).toLowerCase().contains('error')) {
-          continue;
-        }
-        return parseOverpassDistricts(decoded, validPolys);
-      } catch (_) {
-        // Try fallback Overpass mirror
-      }
-    }
-    return const [];
-  }
+  ) async =>
+      (await fetchDistrictsAndCitiesInRegions(regionPolygons)).districts;
 
   /// Parses Overpass JSON `elements` into [DistrictBoundary] polygons inside [regionPolygons].
+  /// Prefers `admin_level=10` per region/city polygon, falling back to `admin_level=9` / suburb
+  /// for cities that do not define level-10 subdivisions.
   static List<DistrictBoundary> parseOverpassDistricts(
     Map<String, dynamic> json,
     List<List<GeoPoint>> regionPolygons,
@@ -365,8 +586,8 @@ class RegionSearchService {
     final elements = json['elements'];
     if (elements is! List) return const [];
 
-    final level10 = <DistrictBoundary>[];
-    final fallback = <DistrictBoundary>[];
+    final level10ByRegion = <int, List<DistrictBoundary>>{};
+    final fallbackByRegion = <int, List<DistrictBoundary>>{};
     final seenLevel10 = <String>{};
     final seenFallback = <String>{};
 
@@ -376,6 +597,107 @@ class RegionSearchService {
       if (tags is! Map<String, dynamic>) continue;
       final name = (tags['name'] as String?)?.trim() ?? '';
       if (name.isEmpty) continue;
+
+      final adminLevel = tags['admin_level']?.toString();
+      final place = (tags['place'] as String?)?.trim().toLowerCase() ?? '';
+      final isSuburbTag = place == 'suburb' ||
+          place == 'quarter' ||
+          place == 'city_district' ||
+          place == 'borough';
+      if (adminLevel != '9' && adminLevel != '10' && !isSuburbTag) {
+        if (adminLevel != null ||
+            place == 'city' ||
+            place == 'town' ||
+            place == 'municipality') {
+          continue;
+        }
+      }
+
+      List<GeoPoint>? ring;
+      if (el['type'] == 'relation' && el['members'] is List) {
+        ring = _assembleOuterRing(el['members'] as List<dynamic>);
+      } else if (el['geometry'] is List) {
+        ring = _parseOverpassWayGeometry(el['geometry'] as List<dynamic>);
+      }
+      if (ring == null || ring.length < 3) continue;
+
+      final centroid = ringCentroid(ring);
+      var regionIdx = -1;
+      for (var i = 0; i < regionPolygons.length; i++) {
+        if (MapGeometryEngine.isPointInRing(centroid, regionPolygons[i])) {
+          regionIdx = i;
+          break;
+        }
+      }
+      if (regionIdx == -1) continue;
+
+      final simplified = MapGeometryEngine.simplifyRing(ring, maxPoints: 80);
+      if (simplified.length < 3) continue;
+
+      final id = '${el['type'] ?? 'rel'}_${el['id'] ?? name}';
+      final district = DistrictBoundary(
+        id: id,
+        name: name,
+        points: simplified,
+      );
+      final key = '$regionIdx:${name.toLowerCase()}';
+      if (adminLevel == '10') {
+        if (seenLevel10.add(key)) {
+          (level10ByRegion[regionIdx] ??= []).add(district);
+        }
+      } else {
+        if (seenFallback.add(key)) {
+          (fallbackByRegion[regionIdx] ??= []).add(district);
+        }
+      }
+    }
+
+    final districts = <DistrictBoundary>[];
+    final regionKeys = {
+      ...level10ByRegion.keys,
+      ...fallbackByRegion.keys,
+    };
+    for (final rIdx in regionKeys) {
+      final l10 = level10ByRegion[rIdx];
+      if (l10 != null && l10.isNotEmpty) {
+        districts.addAll(l10);
+      } else {
+        final fb = fallbackByRegion[rIdx];
+        if (fb != null) districts.addAll(fb);
+      }
+    }
+    districts.sort((a, b) => a.name.compareTo(b.name));
+    return districts;
+  }
+
+  /// Parses Overpass JSON `elements` into constituent city/town polygons inside [regionPolygons].
+  static List<DistrictBoundary> parseOverpassCities(
+    Map<String, dynamic> json,
+    List<List<GeoPoint>> regionPolygons,
+  ) {
+    final elements = json['elements'];
+    if (elements is! List) return const [];
+
+    final cities = <DistrictBoundary>[];
+    final seen = <String>{};
+
+    for (final el in elements) {
+      if (el is! Map<String, dynamic>) continue;
+      final tags = el['tags'];
+      if (tags is! Map<String, dynamic>) continue;
+      final name = (tags['name'] as String?)?.trim() ?? '';
+      if (name.isEmpty) continue;
+
+      final adminLevel = tags['admin_level']?.toString();
+      final place = (tags['place'] as String?)?.trim().toLowerCase() ?? '';
+      final isCityPlaceTag =
+          place == 'city' || place == 'town' || place == 'municipality';
+      final isCityAdmin = adminLevel == '8' &&
+          place != 'suburb' &&
+          place != 'quarter' &&
+          place != 'city_district' &&
+          place != 'borough';
+      if (!isCityPlaceTag && !isCityAdmin) continue;
 
       List<GeoPoint>? ring;
       if (el['type'] == 'relation' && el['members'] is List) {
@@ -391,31 +713,23 @@ class RegionSearchService {
       );
       if (!inside) continue;
 
-      final simplified = MapGeometryEngine.simplifyRing(ring, maxPoints: 80);
+      final simplified = MapGeometryEngine.simplifyRing(ring, maxPoints: 90);
       if (simplified.length < 3) continue;
 
-      final id = '${el['type'] ?? 'rel'}_${el['id'] ?? name}';
-      final district = DistrictBoundary(
-        id: id,
-        name: name,
-        points: simplified,
-      );
       final key = name.toLowerCase();
-      final adminLevel = tags['admin_level']?.toString();
-      if (adminLevel == '10') {
-        if (seenLevel10.add(key)) {
-          level10.add(district);
-        }
-      } else {
-        if (seenFallback.add(key)) {
-          fallback.add(district);
-        }
+      if (seen.add(key)) {
+        cities.add(
+          DistrictBoundary(
+            id: 'city_${el['type'] ?? 'rel'}_${el['id'] ?? name}',
+            name: name,
+            points: simplified,
+          ),
+        );
       }
     }
 
-    final districts = level10.isNotEmpty ? level10 : fallback;
-    districts.sort((a, b) => a.name.compareTo(b.name));
-    return districts;
+    cities.sort((a, b) => a.name.compareTo(b.name));
+    return cities;
   }
 
   static List<GeoPoint>? _parseOverpassWayGeometry(List<dynamic> geometry) {
@@ -460,17 +774,33 @@ class RegionSearchService {
     final ring = List<GeoPoint>.from(segments.removeAt(0));
     while (segments.isNotEmpty) {
       final tail = ring.last;
+      final head = ring.first;
       var matchedIndex = -1;
+      var appendAtEnd = true;
       var reverse = false;
       for (var i = 0; i < segments.length; i++) {
         final seg = segments[i];
         if (_closePoints(tail, seg.first)) {
           matchedIndex = i;
+          appendAtEnd = true;
           reverse = false;
           break;
         }
         if (_closePoints(tail, seg.last)) {
           matchedIndex = i;
+          appendAtEnd = true;
+          reverse = true;
+          break;
+        }
+        if (_closePoints(head, seg.last)) {
+          matchedIndex = i;
+          appendAtEnd = false;
+          reverse = false;
+          break;
+        }
+        if (_closePoints(head, seg.first)) {
+          matchedIndex = i;
+          appendAtEnd = false;
           reverse = true;
           break;
         }
@@ -478,7 +808,11 @@ class RegionSearchService {
       if (matchedIndex == -1) break;
       final next = segments.removeAt(matchedIndex);
       final ordered = reverse ? next.reversed.toList() : next;
-      ring.addAll(ordered.skip(1));
+      if (appendAtEnd) {
+        ring.addAll(ordered.skip(1));
+      } else {
+        ring.insertAll(0, ordered.sublist(0, ordered.length - 1));
+      }
     }
     if (ring.length >= 2 && _closePoints(ring.first, ring.last)) {
       ring.removeLast();

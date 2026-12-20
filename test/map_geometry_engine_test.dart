@@ -105,6 +105,78 @@ void main() {
       expect(res.remainingPercent, closeTo(50.0, 2.0));
     });
 
+    test(
+        'thermometerBisectorLine is equidistant from A and B and free of WebMercator chord skew in large regions',
+        () {
+      // Large ~110 km x 70 km Ruhrgebiet-scale bounding polygon
+      final ruhrRegion = [
+        const GeoPoint(51.20, 6.30),
+        const GeoPoint(51.20, 7.95),
+        const GeoPoint(51.85, 7.95),
+        const GeoPoint(51.85, 6.30),
+      ];
+
+      final cases = <(GeoPoint, GeoPoint)>[
+        // Diagonal & south of centroid (worst-case for flat origin + Mercator bow)
+        (const GeoPoint(51.32, 6.95), const GeoPoint(51.30, 6.98)),
+        // East-West at northern edge
+        (const GeoPoint(51.72, 7.10), const GeoPoint(51.72, 7.15)),
+        // North-South steep tilt
+        (const GeoPoint(51.40, 7.30), const GeoPoint(51.45, 7.31)),
+      ];
+
+      double mercY(double latDeg) =>
+          math.log(math.tan(math.pi / 4 + GeoMath.toRadians(latDeg) / 2));
+      double mercToLat(double y) =>
+          GeoMath.toDegrees(2 * math.atan(math.exp(y)) - math.pi / 2);
+
+      for (final (a, b) in cases) {
+        final line = MapGeometryEngine.thermometerBisectorLine(
+          start: a,
+          end: b,
+          gameAreaOuter: ruhrRegion,
+        );
+        expect(line.length, greaterThanOrEqualTo(3));
+
+        // Every vertex on the bisector must be equidistant from A and B
+        for (final pt in line) {
+          final dA = GeoMath.haversineMeters(pt, a);
+          final dB = GeoMath.haversineMeters(pt, b);
+          expect((dA - dB).abs(), lessThan(0.5));
+        }
+
+        // WebMercator midpoints of segments must stay unbiased (not shifted toward A or B)
+        for (var i = 0; i < line.length - 1; i++) {
+          final p = line[i];
+          final q = line[i + 1];
+          final mercMid = GeoPoint(
+            mercToLat((mercY(p.latitude) + mercY(q.latitude)) / 2),
+            (p.longitude + q.longitude) / 2,
+          );
+          final dA = GeoMath.haversineMeters(mercMid, a);
+          final dB = GeoMath.haversineMeters(mercMid, b);
+          expect((dA - dB).abs(), lessThan(2.5));
+        }
+
+        // Verify Hotter/Colder elimination region agrees on both sides near the cut
+        final hotter = MapGeometryEngine.analyze(
+          gameAreaOuter: ruhrRegion,
+          questions: [
+            ThermometerQuestion(
+              id: 'th_${a.latitude}',
+              createdAt: DateTime(2026),
+              isActive: true,
+              start: a,
+              end: b,
+              isHotter: true,
+            ),
+          ],
+        );
+        expect(MapGeometryEngine.isPointInValidRegion(b, hotter), isTrue);
+        expect(MapGeometryEngine.isPointInValidRegion(a, hotter), isFalse);
+      }
+    });
+
     test('Measuring Closer keeps region within seeker-to-landmark distance', () {
       final landmark = center;
       final seeker = GeoMath.destinationPoint(center, 2500, 1.57);
@@ -231,12 +303,13 @@ void main() {
     });
 
     test(
-        'Matching Station Name Length keeps union of matching station Voronoi cells and excludes them when Different',
+        'Matching Station Name Length keeps only matching station hiding zones when Same and eliminates matching hiding zones when Different',
         () {
       // Three stations: two with length 8 ("Oerlikon", "Stettbac") and one with length 9 ("Zurich HB")
       final north = GeoMath.destinationPoint(center, 2500, 0);
       final south = GeoMath.destinationPoint(center, 2500, 3.14159265);
       final east = GeoMath.destinationPoint(center, 2500, 1.5707963);
+      final outsideNorthZone = GeoMath.destinationPoint(north, 900, 3.14159265);
       final seeker = GeoMath.destinationPoint(north, 200, 0); // nearest: north ("Oerlikon", len 8)
 
       final sameQ = MatchingQuestion(
@@ -256,19 +329,45 @@ void main() {
       final sameRes = MapGeometryEngine.analyze(
         gameAreaOuter: squareArea,
         questions: [sameQ],
+        hidingZoneRadiusMeters: 500,
       );
+      // Same -> only hiding zones around matching (8-letter) stations remain valid
       expect(MapGeometryEngine.isPointInValidRegion(north, sameRes), isTrue);
       expect(MapGeometryEngine.isPointInValidRegion(east, sameRes), isTrue);
       expect(MapGeometryEngine.isPointInValidRegion(south, sameRes), isFalse);
+      expect(
+        MapGeometryEngine.isCircleIntersectingValidRegion(south, 500, sameRes),
+        isFalse,
+      );
+      expect(
+        MapGeometryEngine.isPointInValidRegion(outsideNorthZone, sameRes),
+        isFalse,
+      );
+      expect(MapGeometryEngine.isPointInValidRegion(center, sameRes), isFalse);
 
       final diffQ = sameQ.copyWith(positiveOutcome: false);
       final diffRes = MapGeometryEngine.analyze(
         gameAreaOuter: squareArea,
         questions: [diffQ],
+        hidingZoneRadiusMeters: 500,
       );
+      // Different -> only hiding zones around matching (8-letter) stations are eliminated
       expect(MapGeometryEngine.isPointInValidRegion(north, diffRes), isFalse);
       expect(MapGeometryEngine.isPointInValidRegion(east, diffRes), isFalse);
+      expect(
+        MapGeometryEngine.isCircleIntersectingValidRegion(north, 500, diffRes),
+        isFalse,
+      );
+      expect(
+        MapGeometryEngine.isCircleIntersectingValidRegion(east, 500, diffRes),
+        isFalse,
+      );
       expect(MapGeometryEngine.isPointInValidRegion(south, diffRes), isTrue);
+      expect(
+        MapGeometryEngine.isPointInValidRegion(outsideNorthZone, diffRes),
+        isTrue,
+      );
+      expect(MapGeometryEngine.isPointInValidRegion(center, diffRes), isTrue);
     });
 
     test(

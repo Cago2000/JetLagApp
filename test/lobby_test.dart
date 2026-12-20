@@ -4,12 +4,15 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:jetlag_app/geometry/map_geometry_engine.dart';
 import 'package:jetlag_app/models/game_models.dart';
 import 'package:jetlag_app/models/geo_models.dart';
+import 'package:jetlag_app/models/lobby_invite.dart';
 import 'package:jetlag_app/models/lobby_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
 import 'package:jetlag_app/models/station_models.dart';
 import 'package:jetlag_app/services/elevation_service.dart';
+import 'package:jetlag_app/services/game_storage_service.dart';
 import 'package:jetlag_app/services/game_transfer_service.dart';
 import 'package:jetlag_app/services/landmark_search_service.dart';
 import 'package:jetlag_app/services/lobby_sync_service.dart';
@@ -20,6 +23,9 @@ import 'package:jetlag_app/state/game_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeLocationService extends LocationService {
+  @override
+  Future<bool> hasLocationPermission() async => true;
+
   @override
   Future<LocationResult> getCurrentLocation() async =>
       const LocationResult.success(GeoPoint(47.3769, 8.5417));
@@ -34,10 +40,21 @@ class _FakeNotificationService extends LocalNotificationService {
         bool ongoing,
         bool autoCancel,
         bool includeAnswerAction,
+        bool includeVetoAction,
+        bool vetoArmed,
+        bool includeRandomizeAction,
+        bool randomizeArmed,
+        bool includeDismissAction,
         int? countdownToEpochMs,
         String? payload,
       })> sent = [];
   final List<int> cancelled = [];
+  int cancelAllCalls = 0;
+
+  @override
+  Future<void> cancelAll() async {
+    cancelAllCalls++;
+  }
 
   @override
   Future<void> initialize() async {}
@@ -51,6 +68,11 @@ class _FakeNotificationService extends LocalNotificationService {
     bool? autoCancel,
     bool onlyAlertOnce = false,
     bool includeAnswerAction = false,
+    bool includeVetoAction = false,
+    bool vetoArmed = false,
+    bool includeRandomizeAction = false,
+    bool randomizeArmed = false,
+    bool includeDismissAction = false,
     int? countdownToEpochMs,
     String? payload,
   }) async {
@@ -61,6 +83,11 @@ class _FakeNotificationService extends LocalNotificationService {
       ongoing: ongoing,
       autoCancel: autoCancel ?? !ongoing,
       includeAnswerAction: includeAnswerAction,
+      includeVetoAction: includeVetoAction,
+      vetoArmed: vetoArmed,
+      includeRandomizeAction: includeRandomizeAction,
+      randomizeArmed: randomizeArmed,
+      includeDismissAction: includeDismissAction,
       countdownToEpochMs: countdownToEpochMs,
       payload: payload,
     ));
@@ -76,6 +103,9 @@ class _StreamingLocationService extends LocationService {
   final StreamController<GeoPoint> streamController =
       StreamController<GeoPoint>.broadcast();
   int watchCalls = 0;
+
+  @override
+  Future<bool> hasLocationPermission() async => true;
 
   @override
   Future<LocationResult> getCurrentLocation() async =>
@@ -1040,7 +1070,7 @@ void main() {
 
       expect(hiderNotifs.sent.length, 1);
       expect(hiderNotifs.sent.single.title, 'New Question');
-      expect(hiderNotifs.sent.single.body, contains('Radar 1.50 km'));
+      expect(hiderNotifs.sent.single.body, 'Radar (1.50 km)');
       expect(hiderNotifs.sent.single.ongoing, isTrue);
       expect(hiderNotifs.sent.single.autoCancel, isFalse);
       expect(hiderNotifs.sent.single.includeAnswerAction, isTrue);
@@ -1084,7 +1114,7 @@ void main() {
       // Seeker receives swipe-to-dismiss persistent Answer Arrived push notification
       expect(seekerNotifs.sent.length, 1);
       expect(seekerNotifs.sent.single.title, 'Answer Arrived');
-      expect(seekerNotifs.sent.single.body, contains('Radar 1.50 km'));
+      expect(seekerNotifs.sent.single.body, contains('Radar (1.50 km)'));
       expect(seekerNotifs.sent.single.body, contains('YES (Inside)'));
       expect(seekerNotifs.sent.single.ongoing, isFalse);
       expect(seekerNotifs.sent.single.autoCancel, isFalse);
@@ -1226,6 +1256,32 @@ void main() {
       expect(q.targetStationNameLength, 9);
       expect(q.title, 'Matching: Station Name Length (9)');
       expect(
+        MatchingQuestion(
+          id: 'md1',
+          createdAt: DateTime(2026),
+          isActive: true,
+          seekerPosition: const GeoPoint(51.45, 7.0),
+          landmarks: const [],
+          category: MeasuringCategory.custom,
+          districtName: 'Frohnhausen',
+          isSame: true,
+        ).title,
+        'Matching: District (Frohnhausen)',
+      );
+      expect(
+        MatchingQuestion(
+          id: 'ml1',
+          createdAt: DateTime(2026),
+          isActive: true,
+          seekerPosition: const GeoPoint(51.45, 7.0),
+          category: MeasuringCategory.hospital,
+          landmarks: const [GeoPoint(51.45, 7.0)],
+          landmarkNames: const ['Alfried Krupp Hospital'],
+          isSame: true,
+        ).title,
+        'Matching: Hospital (Alfried Krupp Hospital)',
+      );
+      expect(
         controller.nextQuestionCostMultiplier(
           TrackedQuestion.stationNameLengthMatchingCostKey(),
         ),
@@ -1245,6 +1301,28 @@ void main() {
           .firstWhere((s) => s.name == 'Alt-Stett');
       expect(controller.isStationInValidRegion(oerlikon), isFalse);
       expect(controller.isStationInValidRegion(altStett), isTrue);
+      // Same -> everything outside 9-letter stations' hiding zones (including Oerlikon) is eliminated
+      expect(
+        MapGeometryEngine.isPointInValidRegion(
+          GeoMath.destinationPoint(oerlikon.location, 800, 0),
+          controller.analysis,
+        ),
+        isFalse,
+      );
+
+      // Station Name Length continues evaluating against the Hider's closest station (GPS)
+      await controller.setHidingStation(altStett.location);
+      await controller.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: oerlikon.location,
+      );
+      final gpsClosestEval = await controller.autoAnswerStationNameLengthMatching(
+        seekerPosition: const GeoPoint(47.3780, 8.5405),
+      );
+      expect(gpsClosestEval, isNotNull);
+      expect(gpsClosestEval!.hiderStationName, 'Oerlikon');
+      expect(gpsClosestEval.hiderLength, 8);
+      expect(gpsClosestEval.isSame, isFalse);
 
       controller.dispose();
     });
@@ -1402,6 +1480,21 @@ void main() {
       expect(host.isLeadHider, isTrue);
       expect(guestHider.isLeadHider, isFalse);
 
+      // Non-host player updates their name via updateLobbyConfig (without
+      // pressing Submit) -> next sync automatically publishes updated name to Host & peers
+      await guestHider.updateLobbyConfig(playerName: 'Bobby');
+      await guestHider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await guestSeeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(host.hiderPlayers.map((p) => p.name).toList(), ['Alice', 'Bobby']);
+      expect(
+        guestSeeker.hiderPlayers.map((p) => p.name).toList(),
+        ['Alice', 'Bobby'],
+      );
+      await guestHider.updateLobbyConfig(playerName: 'Bob');
+      await guestHider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+
       // Debug Mode is host-only and syncs to all players when enabled
       expect(host.isDebugModeEnabled, isFalse);
       expect(guestHider.isDebugModeEnabled, isFalse);
@@ -1417,32 +1510,49 @@ void main() {
       expect(guestHider.isDebugModeEnabled, isTrue);
       expect(guestSeeker.isDebugModeEnabled, isTrue);
 
-      // Host starts game -> all devices enter hiding timer phase and teams lock
+      // Host starts game -> all devices enter hiding timer phase and teams + names lock;
+      // round timer remains paused at 00:00 until hiding countdown finishes.
+      expect(host.isPlayerNameLocked, isFalse);
       final startRes = await host.startGameFromLobby();
       expect(startRes.isSuccess, isTrue);
       expect(host.phase, GamePhase.hiding);
       expect(host.activeGame.hidingTimer.isRunning, isTrue);
+      expect(host.isRoundTimerRunning, isFalse);
+      expect(host.effectiveRunElapsedSeconds, 0);
       expect(host.isTeamsLocked, isTrue);
+      expect(host.isPlayerNameLocked, isTrue);
+      expect(host.isRoomCodeLocked, isTrue);
+      await host.updateLobbyConfig(playerName: 'ChangedAlice');
+      expect(host.lobby.playerName, 'Alice');
+      final lockedCodeRes = await host.changeHostRoomCode('9999');
+      expect(lockedCodeRes.isSuccess, isFalse);
+      expect(host.lobby.roomCode, 'ROST');
 
       await guestHider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
       await guestSeeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
       expect(guestHider.phase, GamePhase.hiding);
       expect(guestHider.activeGame.hidingTimer.isRunning, isTrue);
+      expect(guestHider.isRoundTimerRunning, isFalse);
       expect(guestSeeker.phase, GamePhase.hiding);
       expect(guestSeeker.activeGame.hidingTimer.isRunning, isTrue);
+      expect(guestSeeker.isRoundTimerRunning, isFalse);
+      expect(guestSeeker.isPlayerNameLocked, isTrue);
       expect(guestSeeker.leadHider?.name, 'Alice');
 
       // Teams cannot be changed after game starts
       await guestSeeker.setRole(PlayerRole.hider);
       expect(guestSeeker.activeGame.role, PlayerRole.seeker);
 
-      // Once hiding timer completes, devices advance to selectingZone
+      // Once hiding timer completes, devices advance to selectingZone and round timer begins
       await host.completeHidingTimerNow();
       await guestHider.completeHidingTimerNow();
       await guestSeeker.completeHidingTimerNow();
       expect(host.phase, GamePhase.selectingZone);
+      expect(host.isRoundTimerRunning, isTrue);
       expect(guestHider.phase, GamePhase.selectingZone);
+      expect(guestHider.isRoundTimerRunning, isTrue);
       expect(guestSeeker.phase, GamePhase.selectingZone);
+      expect(guestSeeker.isRoundTimerRunning, isTrue);
 
       // Non-lead hider and seeker cannot confirm the hiding zone
       final bobAttempt = await guestHider.confirmHidingZoneAndStartPlaying(
@@ -1491,6 +1601,19 @@ void main() {
       expect(host.roundNumber, 2);
       expect(host.isSetupLocked, isTrue);
       expect(host.isTeamsLocked, isFalse);
+      expect(host.isPlayerNameLocked, isTrue);
+      expect(host.isRoomCodeLocked, isTrue);
+      await host.updateLobbyConfig(playerName: 'NewNameIgnored');
+      expect(host.lobby.playerName, 'Alice');
+      final r2CodeRes = await host.changeHostRoomCode('8888');
+      expect(r2CodeRes.isSuccess, isFalse);
+      expect(host.lobby.roomCode, 'ROST');
+      expect(host.isRoundTimerRunning, isFalse);
+      expect(host.effectiveRunElapsedSeconds, 0);
+      expect(host.roundHistory.length, 1);
+      expect(host.roundHistory.single.roundNumber, 1);
+      expect(host.roundHistory.single.hiderTeamNames, ['Alice', 'Bob']);
+      expect(host.roundHistory.single.durationSeconds, greaterThanOrEqualTo(0));
       expect(host.activeGame.questions, isEmpty);
       expect(host.activeGame.cards, isEmpty);
       expect(host.activeGame.hidingStation, isNull);
@@ -1506,6 +1629,10 @@ void main() {
       expect(guestSeeker.roundNumber, 2);
       expect(guestSeeker.activeGame.role, PlayerRole.hider);
       expect(guestSeeker.isLeadHider, isTrue);
+      expect(guestSeeker.isRoundTimerRunning, isFalse);
+      expect(guestSeeker.isPlayerNameLocked, isTrue);
+      expect(guestSeeker.roundHistory.length, 1);
+      expect(guestSeeker.roundHistory.single.hiderTeamNames, ['Alice', 'Bob']);
       expect(guestSeeker.activeGame.questions, isEmpty);
       expect(guestSeeker.activeGame.cards, isEmpty);
 
@@ -1513,7 +1640,24 @@ void main() {
       expect(guestHider.roundNumber, 2);
       expect(guestHider.activeGame.role, PlayerRole.seeker);
       expect(guestHider.isLeadHider, isFalse);
+      expect(guestHider.isRoundTimerRunning, isFalse);
+      expect(guestHider.roundHistory.length, 1);
       expect(guestHider.activeGame.hidingStation, isNull);
+      expect(JetLagGame.formatRoundDuration(0), '00:00');
+      expect(JetLagGame.formatRoundDuration(65), '01:05');
+      expect(JetLagGame.formatRoundDuration(3661), '1:01:01');
+      expect(
+        JetLagGame.formatRoundDuration(0, alwaysIncludeHours: true),
+        '00:00:00',
+      );
+      expect(
+        JetLagGame.formatRoundDuration(65, alwaysIncludeHours: true),
+        '00:01:05',
+      );
+      expect(
+        JetLagGame.formatRoundDuration(3661, alwaysIncludeHours: true),
+        '01:01:01',
+      );
 
       host.dispose();
       guestHider.dispose();
@@ -1969,12 +2113,17 @@ void main() {
       seeker.dispose();
     });
 
-    test('generates 4-digit room codes and auto-publishes/migrates guests when Host changes room code',
+    test('generates unguessable room codes and auto-publishes/migrates guests when Host changes room code',
         () async {
       for (var i = 0; i < 10; i++) {
         final code = LobbySyncService.generateRoomCode();
-        expect(RegExp(r'^\d{4}$').hasMatch(code), isTrue);
+        expect(RegExp(r'^[A-HJ-NP-Z2-9]{10}$').hasMatch(code), isTrue);
         expect(code.startsWith('JET-'), isFalse);
+        expect(
+          RegExp(r'^jetlag-hs-[a-z0-9]{10,}$')
+              .hasMatch(LobbySyncService.topicForRoom(code)),
+          isTrue,
+        );
       }
       expect(LobbySyncService.normalizeRoomCode('JET-4821'), '4821');
       expect(LobbySyncService.normalizeRoomCode(' 4821 '), '4821');
@@ -2242,19 +2391,30 @@ void main() {
       expect(controller.currentLocation, moved);
       expect(controller.effectiveHiderGroupLocation ?? controller.effectiveSeekerGroupLocation, moved);
 
-      // Enabling Mock GPS stops background tracking
-      controller.setMockGpsEnabled(true);
+      // Round over returns to Lobby phase -> stops automatic background tracking
+      await controller.setRole(PlayerRole.hider, forceDebug: true);
+      await controller.endRoundAndPrepareNextRound();
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(controller.isBackgroundTrackingActive, isFalse);
 
-      // Disabling Mock GPS resumes background tracking
-      controller.setMockGpsEnabled(false);
+      // Turning GPS Sharing on starts background tracking even in Lobby; Mock GPS turns it off
+      await controller.setGpsSharingEnabled(true);
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(controller.isBackgroundTrackingActive, isTrue);
 
-      // Round over returns to Lobby phase -> stops background tracking
-      await controller.setRole(PlayerRole.hider, forceDebug: true);
-      await controller.endRoundAndPrepareNextRound();
+      controller.setMockGpsEnabled(true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(controller.gpsSharingEnabled, isFalse);
+      expect(controller.isBackgroundTrackingActive, isFalse);
+
+      // Disabling Mock GPS leaves Live GPS off until toggled back on
+      controller.setMockGpsEnabled(false);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(controller.isBackgroundTrackingActive, isFalse);
+      await controller.setGpsSharingEnabled(true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(controller.isBackgroundTrackingActive, isTrue);
+      await controller.setGpsSharingEnabled(false);
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(controller.isBackgroundTrackingActive, isFalse);
 
@@ -2743,5 +2903,2150 @@ void main() {
       expect(c2.activeGame.lobby.relayBaseUrl, fbUrl);
       c2.dispose();
     });
+
+    test(
+        'LobbyInvite encodes and parses jetlag://join and HTTPS share links with optional relay',
+        () {
+      const invite = LobbyInvite(roomCode: 'K7M2QX9TPA');
+      final uri = invite.toUri();
+      expect(uri.toString(), 'jetlag://join?room=K7M2QX9TPA');
+      expect(
+        invite.toShareLink(),
+        'https://your-project.web.app/join?room=K7M2QX9TPA',
+      );
+
+      final parsed = LobbyInvite.tryParse(uri);
+      expect(parsed, isNotNull);
+      expect(parsed!.roomCode, 'K7M2QX9TPA');
+      expect(parsed.relayBaseUrl, isNull);
+
+      final parsedWeb = LobbyInvite.tryParseString(
+        'Join lobby: https://your-project.web.app/join?ROOM=K7M2QX9TPA',
+      );
+      expect(parsedWeb, isNotNull);
+      expect(parsedWeb!.roomCode, 'K7M2QX9TPA');
+
+      const customInvite = LobbyInvite(
+        roomCode: 'ABCD2345EF',
+        relayBaseUrl: 'https://custom-rtdb.firebaseio.com',
+      );
+      final parsedCustom =
+          LobbyInvite.tryParseString(customInvite.toString());
+      expect(parsedCustom, isNotNull);
+      expect(parsedCustom!.roomCode, 'ABCD2345EF');
+      expect(
+        parsedCustom.relayBaseUrl,
+        'https://custom-rtdb.firebaseio.com',
+      );
+      final parsedCustomWeb =
+          LobbyInvite.tryParseString(customInvite.toShareLink());
+      expect(parsedCustomWeb, isNotNull);
+      expect(parsedCustomWeb!.roomCode, 'ABCD2345EF');
+      expect(
+        parsedCustomWeb.relayBaseUrl,
+        'https://custom-rtdb.firebaseio.com',
+      );
+
+      const namedInvite = LobbyInvite(
+        roomCode: 'K7M2QX9TPA',
+        lobbyName: 'Essen Hunt',
+      );
+      expect(
+        namedInvite.toShareMessage(),
+        'Join Lobby: Essen Hunt\nhttps://your-project.web.app/join?room=K7M2QX9TPA&name=Essen+Hunt',
+      );
+      final parsedNamed = LobbyInvite.tryParseString(namedInvite.toShareMessage());
+      expect(parsedNamed, isNotNull);
+      expect(parsedNamed!.roomCode, 'K7M2QX9TPA');
+      expect(parsedNamed.lobbyName, 'Essen Hunt');
+
+      expect(LobbyInvite.tryParse(Uri.parse('https://example.com')), isNull);
+      expect(LobbyInvite.tryParse(Uri.parse('jetlag://join')), isNull);
+      expect(LobbyInvite.tryParseString('K7M2QX9TPA'), isNull);
+    });
+
+    test(
+        'Veto push action requires two-tap confirmation, charges 2x repeat cost without map elimination, and resets on Round Over',
+        () async {
+      final roomMessages = <String>[];
+      final sharedClient = MockClient((req) async {
+        if (req.method == 'POST') {
+          roomMessages.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = roomMessages
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 5000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final seekerNotifs = _FakeNotificationService();
+      final hiderNotifs = _FakeNotificationService();
+
+      final seeker = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: sharedClient),
+        notificationService: seekerNotifs,
+      );
+      await seeker.initialize();
+      await seeker.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+      await seeker.setStationSourceMode(StationSourceMode.custom);
+      await seeker.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await seeker.setRole(PlayerRole.seeker);
+      await seeker.hostLobby(roomCode: 'JET-VETO');
+
+      final hider = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: sharedClient),
+        notificationService: hiderNotifs,
+      );
+      await hider.initialize();
+      await hider.joinLobbyAndPullSetup('JET-VETO');
+      await hider.setRole(PlayerRole.hider);
+      await hider.adjustVetoTokens(-1);
+      expect(hider.vetoTokens, 0);
+      await hider.adjustVetoTokens(1);
+      expect(hider.vetoTokens, 1);
+
+      await seeker.addRadarQuestion(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 1500,
+        isHit: false,
+        answerAvailableAtEpochMs: DateTime.now()
+            .add(const Duration(minutes: 5))
+            .millisecondsSinceEpoch,
+      );
+      await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+
+      final q1 = hider.activeGame.questions.single;
+      expect(hiderNotifs.sent.last.includeVetoAction, isTrue);
+      expect(hiderNotifs.sent.last.vetoArmed, isFalse);
+      expect(hiderNotifs.sent.last.includeRandomizeAction, isFalse);
+
+      registerMainNotificationActionHandler(
+        (payload, actionId) => hider.handleNotificationAction(
+          payload: payload,
+          actionId: actionId,
+        ),
+      );
+      addTearDown(unregisterMainNotificationActionHandler);
+
+      // Tap 1: arms Veto on notification (Option 1 body swap + action swap) without cancelling
+      final armedOk = await dispatchNotificationActionToMainIsolate(
+        hiderNotifs.sent.last.payload!,
+        LocalNotificationService.vetoQuestionActionId,
+      );
+      expect(armedOk, isTrue);
+      expect(hider.activeGame.questions.single.isWaitingForAnswer, isTrue);
+      expect(hider.activeGame.questions.single.isVetoed, isFalse);
+      expect(hider.vetoTokens, 1);
+      expect(hiderNotifs.sent.last.vetoArmed, isTrue);
+      expect(hiderNotifs.sent.last.title, 'Veto Question?');
+      expect(
+        hiderNotifs.sent.last.body,
+        'Confirm veto for Radar (1.50 km) (1 Veto left)',
+      );
+
+      // Tapping Cancel restores normal notification without spending token
+      final cancelOk = await dispatchNotificationActionToMainIsolate(
+        hiderNotifs.sent.last.payload!,
+        LocalNotificationService.cancelPowerupActionId,
+      );
+      expect(cancelOk, isTrue);
+      expect(hider.vetoTokens, 1);
+      expect(hiderNotifs.sent.last.vetoArmed, isFalse);
+      expect(hiderNotifs.sent.last.body, 'Radar (1.50 km)');
+
+      // Re-arm and tap Confirm Veto -> cancels question, preserves full map, spends token
+      expect(
+        await dispatchNotificationActionToMainIsolate(
+          hiderNotifs.sent.last.payload!,
+          LocalNotificationService.vetoQuestionActionId,
+        ),
+        isTrue,
+      );
+      final confirmOk = await dispatchNotificationActionToMainIsolate(
+        hiderNotifs.sent.last.payload!,
+        LocalNotificationService.confirmVetoQuestionActionId,
+      );
+      expect(confirmOk, isTrue);
+      expect(hider.vetoTokens, 0);
+      expect(hider.activeGame.questions.single.isVetoed, isTrue);
+      expect(hider.activeGame.questions.single.isWaitingForAnswer, isFalse);
+      expect(hider.activeGame.questions.single.isAnswerRevealed, isFalse);
+      expect(hider.activeGame.questions.single.isActive, isFalse);
+      expect(hider.analysis.eliminatedAreaSqKm, 0);
+      expect(
+        hiderNotifs.cancelled,
+        contains(GameController.pendingQuestionNotificationId(q1.id)),
+      );
+
+      // Seeker syncs -> gets Veto push notification & popup alert, and repeat costs 2x
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(seeker.activeGame.questions.single.isVetoed, isTrue);
+      expect(seeker.activeGame.questions.single.isAnswerRevealed, isFalse);
+      expect(seeker.analysis.eliminatedAreaSqKm, 0);
+      expect(seeker.pendingSeekerVetoAlerts.map((q) => q.id), [q1.id]);
+      expect(seekerNotifs.sent.last.title, 'Question Vetoed');
+      expect(seekerNotifs.sent.last.payload, 'vetoed:${q1.id}');
+      expect(seekerNotifs.sent.last.includeDismissAction, isTrue);
+
+      // Tapping OK on Seeker's Question Vetoed notification clears popup & notification
+      final vetoOkHandled = await seeker.handleNotificationAction(
+        payload: 'vetoed:${q1.id}',
+        actionId: LocalNotificationService.dismissVetoActionId,
+      );
+      expect(vetoOkHandled, isTrue);
+      expect(seeker.isVetoPopupDismissed(q1.id), isTrue);
+      expect(
+        seekerNotifs.cancelled,
+        contains(GameController.answeredQuestionNotificationId(q1.id)),
+      );
+
+      await seeker.addRadarQuestion(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 1500,
+        isHit: true,
+        answerAvailableAtEpochMs: DateTime.now()
+            .add(const Duration(minutes: 5))
+            .millisecondsSinceEpoch,
+      );
+      final q2 = seeker.activeGame.questions.last;
+      expect(seeker.questionCostMultiplierById(q2.id), 2);
+
+      // Round Over resets veto and randomize tokens back to 0
+      SharedPreferences.setMockInitialValues({});
+      final roundHider = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: sharedClient),
+      );
+      await roundHider.initialize();
+      await roundHider.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        8000,
+      );
+      await roundHider.setStationSourceMode(StationSourceMode.custom);
+      await roundHider.importCustomStationsFromText(
+        'Zurich HB, 47.3779, 8.5402',
+      );
+      await roundHider.setRole(PlayerRole.hider);
+      await roundHider.finishHostSetupAndOpenLobby(
+        roomCode: 'JET-RST',
+        publishSetup: false,
+      );
+      await roundHider.startGameFromLobby();
+      await roundHider.completeHidingTimerNow();
+      await roundHider.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      expect(roundHider.phase, GamePhase.playing);
+      await roundHider.adjustVetoTokens(2);
+      await roundHider.adjustRandomizeTokens(3);
+      final endRes = await roundHider.endRoundAndPrepareNextRound();
+      expect(endRes.isSuccess, isTrue);
+      expect(roundHider.vetoTokens, 0);
+      expect(roundHider.randomizeTokens, 0);
+      roundHider.dispose();
+
+      hider.dispose();
+      seeker.dispose();
+    });
+
+    test(
+        'Randomize replaces pending question with same-category non-vetoable question and notifies Seekers',
+        () async {
+      final roomMessages = <String>[];
+      final sharedClient = MockClient((req) async {
+        if (req.method == 'POST') {
+          roomMessages.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = roomMessages
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 6000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final seekerNotifs = _FakeNotificationService();
+      final hiderNotifs = _FakeNotificationService();
+
+      final seeker = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: sharedClient),
+        notificationService: seekerNotifs,
+      );
+      await seeker.initialize();
+      await seeker.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+      await seeker.setRole(PlayerRole.seeker);
+      await seeker.hostLobby(roomCode: 'JET-RAND');
+
+      final hider = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: sharedClient),
+        notificationService: hiderNotifs,
+      );
+      await hider.initialize();
+      await hider.joinLobbyAndPullSetup('JET-RAND');
+      await hider.setRole(PlayerRole.hider);
+      await hider.adjustVetoTokens(2);
+      await hider.adjustRandomizeTokens(2);
+
+      await seeker.addRadarQuestion(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 1600,
+        isHit: false,
+        answerAvailableAtEpochMs: DateTime.now()
+            .add(const Duration(minutes: 5))
+            .millisecondsSinceEpoch,
+      );
+      await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      final original = hider.activeGame.questions.single;
+      expect(hiderNotifs.sent.last.includeVetoAction, isTrue);
+      expect(hiderNotifs.sent.last.includeRandomizeAction, isTrue);
+      expect(hiderNotifs.sent.last.randomizeArmed, isFalse);
+
+      registerMainNotificationActionHandler(
+        (payload, actionId) => hider.handleNotificationAction(
+          payload: payload,
+          actionId: actionId,
+        ),
+      );
+      addTearDown(unregisterMainNotificationActionHandler);
+
+      // Tap 1: arms Randomize (Option 1 body swap)
+      final armOk = await dispatchNotificationActionToMainIsolate(
+        hiderNotifs.sent.last.payload!,
+        LocalNotificationService.randomizeQuestionActionId,
+      );
+      expect(armOk, isTrue);
+      expect(hider.activeGame.questions.length, 1);
+      expect(hiderNotifs.sent.last.randomizeArmed, isTrue);
+      expect(hiderNotifs.sent.last.title, 'Randomize Question?');
+      expect(
+        hiderNotifs.sent.last.body,
+        contains('Confirm randomize for Radar'),
+      );
+      expect(hiderNotifs.sent.last.body, contains('2 Randomizes left'));
+
+      // Tap 2: executes Randomize -> old replaced, new Radar pending with no Veto/Randomize
+      final execOk = await dispatchNotificationActionToMainIsolate(
+        hiderNotifs.sent.last.payload!,
+        LocalNotificationService.confirmRandomizeQuestionActionId,
+      );
+      expect(execOk, isTrue);
+      expect(hider.randomizeTokens, 1);
+      expect(hider.vetoTokens, 2);
+      expect(hider.activeGame.questions.length, 2);
+
+      final updatedOriginal = hider.activeGame.questions.first;
+      final replacement = hider.activeGame.questions.last;
+      expect(updatedOriginal.id, original.id);
+      expect(updatedOriginal.isRandomizedReplaced, isTrue);
+      expect(replacement.id, isNot(original.id));
+      expect(replacement.type, QuestionType.radar);
+      expect(replacement.popupTitle, isNot(original.popupTitle));
+      expect(replacement.isRandomizedReplacement, isTrue);
+      expect(replacement.canBeVetoedOrRandomized, isFalse);
+      expect(replacement.isWaitingForAnswer, isTrue);
+
+      // Replacement cannot be vetoed or randomized again
+      expect(await hider.vetoQuestion(replacement.id), isFalse);
+      expect(await hider.randomizeQuestion(replacement.id), isNull);
+      final replacementPush = hiderNotifs.sent.last;
+      expect(replacementPush.title, 'Randomized Question');
+      expect(replacementPush.payload, 'pending:${replacement.id}');
+      expect(replacementPush.includeVetoAction, isFalse);
+      expect(replacementPush.includeRandomizeAction, isFalse);
+
+      // Seeker syncs -> gets Randomized alert & push, and original does not trigger 2x repeat cost
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(seeker.pendingSeekerRandomizedAlerts.length, 1);
+      expect(seeker.pendingSeekerRandomizedAlerts.single.original?.id,
+          original.id);
+      expect(seeker.pendingSeekerRandomizedAlerts.single.replacement.id,
+          replacement.id);
+      expect(
+        seekerNotifs.sent.any((n) => n.title == 'Question Randomized'),
+        isTrue,
+      );
+      expect(
+        seeker.nextQuestionCostMultiplier(original.costKey),
+        1,
+      );
+
+      hider.dispose();
+      seeker.dispose();
+    });
+
+    test(
+        'joinLobbyAndPullSetup mid-hiding & mid-round keeps live hidingTimer, round timer, and Custom duration running',
+        () async {
+      final roomMessages = <String>[];
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          roomMessages.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = roomMessages
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 90000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final hostStorage = _MemoryStorageService();
+      final guestStorage = _MemoryStorageService();
+
+      final host = GameController(
+        storage: hostStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await host.initialize();
+      await host.setGameSize(GameSize.custom);
+      await host.setCustomGameSizeSettings(hidingMinutes: 45);
+      await host.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.setRole(PlayerRole.hider);
+      await host.updateLobbyConfig(playerName: 'HostA');
+      await host.finishHostSetupAndOpenLobby(roomCode: 'JET-H1D3');
+
+      // Host starts game BEFORE guest pulls setup (phase = GamePhase.hiding, 45 min)
+      await host.startGameFromLobby();
+      expect(host.phase, GamePhase.hiding);
+      expect(host.activeGame.hidingTimer.isRunning, isTrue);
+      expect(host.activeGame.hidingTimer.totalSeconds, 45 * 60);
+
+      // Guest joins while starting from a different local default size (Medium = 30m)
+      final guest = GameController(
+        storage: guestStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await guest.initialize();
+      await guest.updateLobbyConfig(playerName: 'GuestB');
+      final joinRes = await guest.joinLobbyAndPullSetup('JET-H1D3');
+      expect(joinRes.isSuccess, isTrue);
+      expect(guest.phase, GamePhase.hiding);
+      expect(guest.activeGame.size, GameSize.custom);
+      expect(guest.activeGame.effectiveHidingPeriodMinutes, 45);
+      expect(guest.activeGame.hidingTimer.totalSeconds, 45 * 60);
+      expect(guest.activeGame.hidingTimer.isRunning, isTrue);
+      expect(guest.activeGame.hidingTimer.effectiveRemainingSeconds(),
+          greaterThan(40 * 60));
+
+      // Host finishes hiding timer and selects zone -> round 1 active playing
+      await host.completeHidingTimerNow(broadcastToLobby: true);
+      await host.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      expect(host.phase, GamePhase.playing);
+
+      // Late joiner pulls setup while game is actively playing -> stays playing with running round timer
+      final lateGuestStorage = _MemoryStorageService();
+      final lateGuest = GameController(
+        storage: lateGuestStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await lateGuest.initialize();
+      final lateRes = await lateGuest.joinLobbyAndPullSetup('JET-H1D3');
+      expect(lateRes.isSuccess, isTrue);
+      expect(lateGuest.phase, GamePhase.playing);
+      expect(lateGuest.isRoundTimerRunning, isTrue);
+
+      host.dispose();
+      guest.dispose();
+      lateGuest.dispose();
+    });
+
+    test(
+        'reopening app syncs stale Active Round back to Host Lobby, handles round_over + Round 2 start_game batch, and safe-joins same/failed rooms',
+        () async {
+      final roomsByTopic = <String, List<String>>{};
+      final client = MockClient((req) async {
+        final topic = req.url.pathSegments.isNotEmpty
+            ? req.url.pathSegments.first
+            : 'default';
+        final msgs = roomsByTopic.putIfAbsent(topic, () => <String>[]);
+        if (req.method == 'POST') {
+          msgs.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = msgs
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 95000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final hostStorage = _MemoryStorageService();
+      final guestStorage = _MemoryStorageService();
+
+      final host = GameController(
+        storage: hostStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await host.initialize();
+      await host.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.setRole(PlayerRole.hider);
+      await host.updateLobbyConfig(playerName: 'HostA');
+      await host.finishHostSetupAndOpenLobby(roomCode: 'JET-RSYNC');
+
+      final guest = GameController(
+        storage: guestStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await guest.initialize();
+      await guest.updateLobbyConfig(playerName: 'GuestB');
+      await guest.joinLobbyFromCode('JET-RSYNC');
+      expect(guest.phase, GamePhase.lobby);
+      final savedGuestGameId = guest.activeGame.id;
+
+      // Failed join to an empty room leaves existing joined game untouched
+      final failRes = await guest.joinLobbyFromCode('JET-EMPTY');
+      expect(failRes.isSuccess, isFalse);
+      expect(guest.activeGame.id, savedGuestGameId);
+      expect(guest.phase, GamePhase.lobby);
+      expect(guest.lobby.roomCode, 'RSYNC');
+
+      // Re-joining the SAME room code stays on the same game without creating a new temp game
+      final sameRoomRes = await guest.joinLobbyFromCode('RSYNC');
+      expect(sameRoomRes.isSuccess, isTrue);
+      expect(guest.activeGame.id, savedGuestGameId);
+
+      // Host starts Round 1 and enters active gameplay; Guest syncs to Playing, then "closes app"
+      await host.startGameFromLobby();
+      await host.completeHidingTimerNow(broadcastToLobby: true);
+      await host.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guest.phase, GamePhase.playing);
+      expect(guest.roundNumber, 1);
+      guest.dispose(); // app closed while Guest was in Active Round
+
+      // While Guest is closed, Host ends Round 1 -> returns to Lobby (Round 2)
+      await host.endRoundAndPrepareNextRound(
+        bonusMinutes: 2,
+        baseElapsedSeconds: 120,
+      );
+      expect(host.phase, GamePhase.lobby);
+      expect(host.roundNumber, 2);
+
+      // Guest reopens app -> initialize() immediately syncs Guest from Playing -> Round 2 Lobby!
+      final reopenedGuest = GameController(
+        storage: guestStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await reopenedGuest.initialize();
+      await Future<void>.delayed(Duration.zero);
+      expect(reopenedGuest.phase, GamePhase.lobby);
+      expect(reopenedGuest.roundNumber, 2);
+      expect(reopenedGuest.lobby.roomCode, 'RSYNC');
+      reopenedGuest.dispose();
+
+      // Host starts Round 2 -> even a fresh late-joiner seeing both round_over + Round 2 start_game
+      // receives a running HidingTimer (not clobbered by round_over reset) and keeps name/team
+      await host.startGameFromLobby();
+      expect(host.phase, GamePhase.hiding);
+      final lateRound2Storage = _MemoryStorageService();
+      final lateRound2 = GameController(
+        storage: lateRound2Storage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await lateRound2.initialize();
+      final r2Res = await lateRound2.joinLobbyFromCode(
+        'RSYNC',
+        playerName: 'LateDave',
+        role: PlayerRole.seeker,
+      );
+      expect(r2Res.isSuccess, isTrue);
+      expect(lateRound2.phase, GamePhase.hiding);
+      expect(lateRound2.roundNumber, 2);
+      expect(lateRound2.lobby.playerName, 'LateDave');
+      expect(lateRound2.activeGame.role, PlayerRole.seeker);
+      expect(lateRound2.activeGame.hidingTimer.isRunning, isTrue);
+      expect(lateRound2.activeGame.hidingTimer.effectiveRemainingSeconds(),
+          greaterThan(25 * 60));
+
+      host.dispose();
+      lateRound2.dispose();
+    });
+
+    test(
+        'Host reopening/resuming in Round 3 is not rewound to Round 3 Lobby by earlier Round 2 round_over',
+        () async {
+      final roomsByTopic = <String, List<String>>{};
+      final client = MockClient((req) async {
+        final topic = req.url.pathSegments.isNotEmpty
+            ? req.url.pathSegments.first
+            : 'default';
+        final msgs = roomsByTopic.putIfAbsent(topic, () => <String>[]);
+        if (req.method == 'POST') {
+          msgs.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = msgs
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 99000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final hostStorage = _MemoryStorageService();
+      final playerBStorage = _MemoryStorageService();
+
+      final host = GameController(
+        storage: hostStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await host.initialize();
+      await host.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.setRole(PlayerRole.hider);
+      await host.updateLobbyConfig(playerName: 'HostA');
+      await host.finishHostSetupAndOpenLobby(roomCode: 'HOST3');
+
+      final playerB = GameController(
+        storage: playerBStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await playerB.initialize();
+      await playerB.updateLobbyConfig(playerName: 'PlayerB');
+      await playerB.joinLobbyFromCode('HOST3');
+
+      // Round 1: HostA is Hider -> plays and ends Round 1 -> rotated teams so PlayerB becomes Hider
+      await host.startGameFromLobby(hidingDurationSecondsOverride: 0);
+      await host.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      await host.endRoundAndPrepareNextRound(
+        bonusMinutes: 0,
+        baseElapsedSeconds: 60,
+      );
+      await playerB.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(host.phase, GamePhase.lobby);
+      expect(host.roundNumber, 2);
+      expect(host.activeGame.role, PlayerRole.seeker);
+      expect(playerB.activeGame.role, PlayerRole.hider);
+
+      // Round 2: Host starts Round 2, PlayerB confirms zone and later ends Round 2 -> Round 3 Lobby
+      await host.startGameFromLobby(hidingDurationSecondsOverride: 0);
+      await playerB.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await playerB.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      await playerB.endRoundAndPrepareNextRound(
+        bonusMinutes: 1,
+        baseElapsedSeconds: 90,
+      );
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(host.phase, GamePhase.lobby);
+      expect(host.roundNumber, 3);
+      expect(host.activeGame.role, PlayerRole.hider);
+
+      // Round 3: Host starts Round 3 and enters active gameplay (Playing)
+      await host.startGameFromLobby(hidingDurationSecondsOverride: 0);
+      await host.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      expect(host.phase, GamePhase.playing);
+      expect(host.roundNumber, 3);
+      host.dispose();
+
+      // Host closes app while Round 3 is running, reopens app -> syncs -> MUST stay in Round 3 Playing!
+      final reopenedHost = GameController(
+        storage: hostStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await reopenedHost.initialize();
+      await reopenedHost.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(reopenedHost.phase, GamePhase.playing);
+      expect(reopenedHost.roundNumber, 3);
+      expect(reopenedHost.activeGame.lobby.isHost, isTrue);
+
+      reopenedHost.dispose();
+      playerB.dispose();
+    });
+
+    test(
+        'Host endGameAndDeleteFromRelay broadcasts game_over and deletes Firebase room',
+        () async {
+      final controlsPosted = <Map<String, dynamic>>[];
+      var deletedRoomPaths = <String>[];
+      final firebaseUrl =
+          'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
+
+      final firebaseClient = MockClient((req) async {
+        final path = req.url.path;
+        if (req.method == 'DELETE') {
+          deletedRoomPaths.add(path);
+          return http.Response('null', 200);
+        }
+        if (req.method == 'PUT' && path.endsWith('/setup.json')) {
+          return http.Response('{"ok":true}', 200);
+        }
+        if (req.method == 'PUT' && path.contains('/players/')) {
+          return http.Response('{"ok":true}', 200);
+        }
+        if (req.method == 'POST' && path.endsWith('/controls.json')) {
+          controlsPosted.add(jsonDecode(req.body) as Map<String, dynamic>);
+          return http.Response('{"name":"-ctrl1"}', 200);
+        }
+        if (req.method == 'GET') {
+          final deleted = deletedRoomPaths.any((p) => p == path);
+          if (deleted) {
+            return http.Response('null', 200);
+          }
+          return http.Response(
+            jsonEncode({
+              'controls': {
+                for (var i = 0; i < controlsPosted.length; i++)
+                  'k$i': controlsPosted[i],
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 200);
+      });
+
+      final hostStorage = _MemoryStorageService()
+        ..saveDefaultRelayUrl(firebaseUrl);
+      final guestStorage = _MemoryStorageService()
+        ..saveDefaultRelayUrl(firebaseUrl);
+
+      final host = GameController(
+        storage: hostStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: firebaseClient),
+      );
+      await host.initialize();
+      await host.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.setRole(PlayerRole.hider);
+      await host.updateLobbyConfig(playerName: 'HostA', relayBaseUrl: firebaseUrl);
+      await host.finishHostSetupAndOpenLobby(roomCode: 'FBEND1');
+
+      await host.startGameFromLobby(hidingDurationSecondsOverride: 0);
+      await host.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      await host.endRoundAndPrepareNextRound(
+        bonusMinutes: 2,
+        baseElapsedSeconds: 180,
+      );
+
+      final guest = GameController(
+        storage: guestStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: firebaseClient),
+      );
+      await guest.initialize();
+      await guest.updateLobbyConfig(
+        enabled: true,
+        isHost: false,
+        roomCode: 'FBEND1',
+        relayBaseUrl: firebaseUrl,
+        liveSyncEnabled: true,
+      );
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guest.phase, GamePhase.lobby);
+      expect(guest.roundHistory.length, 1);
+
+      // Non-host cannot end game
+      final guestEnd = await guest.endGameAndDeleteFromRelay(
+        firebaseDeleteDelay: Duration.zero,
+      );
+      expect(guestEnd.isSuccess, isFalse);
+      expect(
+        deletedRoomPaths,
+        isNot(contains('/rooms/jetlag-hs-fbend1.json')),
+      );
+
+      // Host ends game (scheduled delay so guest can pull game_over first)
+      final hostEnd = await host.endGameAndDeleteFromRelay(
+        firebaseDeleteDelay: const Duration(seconds: 5),
+      );
+      expect(hostEnd.isSuccess, isTrue);
+      expect(host.phase, GamePhase.gameOver);
+      expect(controlsPosted.any((c) => c['action'] == 'game_over'), isTrue);
+
+      // Guest pulls game_over cleanly
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guest.phase, GamePhase.gameOver);
+      expect(guest.roundHistory.length, 1);
+
+      // Returning to Main Menu immediately flushes Firebase room deletion and resets phase
+      await host.finishEndedGameAndReturnToMenu();
+      expect(host.phase, GamePhase.setup);
+      expect(deletedRoomPaths, contains('/rooms/jetlag-hs-fbend1.json'));
+
+      host.dispose();
+      guest.dispose();
+    });
+
+    test('Firebase curses sync independently of pending questions and push notifications fire for phase transitions and cleared curses',
+        () async {
+      const fbUrl =
+          'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
+      final db = <String, dynamic>{};
+      var pushCounter = 0;
+
+      void setAt(List<String> segs, dynamic val) {
+        var cur = db;
+        for (var i = 0; i < segs.length - 1; i++) {
+          cur = (cur.putIfAbsent(segs[i], () => <String, dynamic>{}))
+              as Map<String, dynamic>;
+        }
+        cur[segs.last] = val;
+      }
+
+      dynamic getAt(List<String> segs) {
+        dynamic cur = db;
+        for (final s in segs) {
+          if (cur is Map<String, dynamic> && cur.containsKey(s)) {
+            cur = cur[s];
+          } else {
+            return null;
+          }
+        }
+        return cur;
+      }
+
+      final client = MockClient((req) async {
+        var path = req.url.path;
+        if (path.endsWith('.json')) {
+          path = path.substring(0, path.length - 5);
+        }
+        final segs = path.split('/').where((s) => s.isNotEmpty).toList();
+        if (req.method == 'PUT') {
+          setAt(segs, jsonDecode(req.body));
+          return http.Response(req.body, 200);
+        }
+        if (req.method == 'POST') {
+          pushCounter++;
+          final key = 'push_$pushCounter';
+          setAt([...segs, key], jsonDecode(req.body));
+          return http.Response(jsonEncode({'name': key}), 200);
+        }
+        if (req.method == 'DELETE') {
+          return http.Response('null', 200);
+        }
+        if (req.method == 'GET') {
+          return http.Response(jsonEncode(getAt(segs)), 200);
+        }
+        return http.Response('Method Not Allowed', 405);
+      });
+
+      final hostNotifs = _FakeNotificationService();
+      final guestNotifs = _FakeNotificationService();
+      final host = GameController(
+        storage: _MemoryStorageService(),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: hostNotifs,
+      );
+      final guestStorage = _MemoryStorageService();
+      final guest = GameController(
+        storage: guestStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: guestNotifs,
+      );
+
+      await host.initialize();
+      await guest.initialize();
+      await host.updateLobbyConfig(relayBaseUrl: fbUrl);
+      await host.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 5000);
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.setRole(PlayerRole.hider);
+      await host.finishHostSetupAndOpenLobby(roomCode: 'CURSE1');
+
+      await guest.joinLobbyFromCode('CURSE1', relayBaseUrl: fbUrl);
+      await guest.setRole(PlayerRole.seeker);
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+
+      // Start game -> phase transitions notify guest in background/closed simulation
+      await host.startGameFromLobby(hidingDurationSecondsOverride: 0);
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guest.phase, GamePhase.selectingZone);
+      expect(
+        guestNotifs.sent.any((n) => n.title == 'Hiding Time Ended'),
+        isTrue,
+      );
+
+      await host.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guest.phase, GamePhase.playing);
+      expect(
+        guestNotifs.sent.any((n) => n.title == 'Seeking Started'),
+        isTrue,
+      );
+
+      // Seeker asks a pending (unanswered) question
+      await guest.addRadarQuestion(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 2000,
+        isHit: false,
+        answerAvailableAtEpochMs:
+            DateTime.now().add(const Duration(minutes: 5)).millisecondsSinceEpoch,
+      );
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(host.activeGame.questions.single.isWaitingForAnswer, isTrue);
+
+      // Hider plays a curse WHILE question is still waiting (never answered yet)
+      await host.addCardFromCatalog(CardCatalog.curses.first);
+      expect(getAt(['rooms', 'jetlag-hs-curse1', 'cards']), isNotNull);
+
+      // Seeker asks a second question concurrently -> must NOT overwrite /cards node!
+      await guest.addRadarQuestion(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 1000,
+        isHit: false,
+        answerAvailableAtEpochMs:
+            DateTime.now().add(const Duration(minutes: 5)).millisecondsSinceEpoch,
+      );
+      expect(getAt(['rooms', 'jetlag-hs-curse1', 'cards']), isNotNull);
+
+      // Seeker syncs -> curse arrives IMMEDIATELY before any question is answered!
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guest.activeGame.activeCurses.length, 1);
+      expect(guest.pendingSeekerCurseAlerts.length, 1);
+      expect(
+        guestNotifs.sent.any((n) => n.title.startsWith('Curse Played:')),
+        isTrue,
+      );
+      expect(
+        guest.activeGame.questions.every((q) => q.isWaitingForAnswer),
+        isTrue,
+      );
+
+      // Seeker clears curse -> Hider gets push notification for Curse Cleared
+      await guest.clearCurse(guest.activeGame.activeCurses.single.id);
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(host.activeGame.activeCurses, isEmpty);
+      expect(
+        hostNotifs.sent.any((n) => n.title == 'Curse Cleared'),
+        isTrue,
+      );
+
+      // Reentering lobby on a fresh restarted controller must NOT replay
+      // already-seen Curse Played or Curse Cleared popups
+      final secondCurseNotifs = _FakeNotificationService();
+      await host.addCardFromCatalog(CardCatalog.curses.first);
+      final guestRestarted = GameController(
+        storage: guestStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: secondCurseNotifs,
+      );
+      await guestRestarted.initialize();
+      await guestRestarted.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guestRestarted.pendingSeekerCurseAlerts.length, 1);
+      guestRestarted.dismissSeekerCurseAlert(
+        guestRestarted.pendingSeekerCurseAlerts.single.id,
+      );
+
+      final guestRejoin = GameController(
+        storage: guestStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: _FakeNotificationService(),
+      );
+      await guestRejoin.initialize();
+      await guestRejoin.joinLobbyFromCode('CURSE1', relayBaseUrl: fbUrl);
+      expect(guestRejoin.pendingSeekerCurseAlerts, isEmpty);
+      guestRestarted.dispose();
+      guestRejoin.dispose();
+
+      host.dispose();
+      guest.dispose();
+    });
+
+    test(
+        'leaveLobby removes Firebase presence, broadcasts player_left, and headless background skips GPS while pushing alerts',
+        () async {
+      const fbUrl = 'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
+      final db = <String, dynamic>{};
+
+      dynamic readPath(List<String> segs) {
+        dynamic cur = db;
+        for (final s in segs) {
+          if (cur is Map<String, dynamic>) {
+            cur = cur[s];
+          } else {
+            return null;
+          }
+        }
+        return cur;
+      }
+
+      void writePath(List<String> segs, dynamic val) {
+        var cur = db;
+        for (var i = 0; i < segs.length - 1; i++) {
+          cur = cur.putIfAbsent(segs[i], () => <String, dynamic>{})
+              as Map<String, dynamic>;
+        }
+        cur[segs.last] = val;
+      }
+
+      void deletePath(List<String> segs) {
+        dynamic cur = db;
+        for (var i = 0; i < segs.length - 1; i++) {
+          if (cur is! Map<String, dynamic>) return;
+          cur = cur[segs[i]];
+        }
+        if (cur is Map<String, dynamic>) {
+          cur.remove(segs.last);
+        }
+      }
+
+      var seq = 0;
+      final client = MockClient((req) async {
+        final segs = req.url.pathSegments
+            .where((s) => s.isNotEmpty)
+            .toList();
+        if (segs.isNotEmpty && segs.last.endsWith('.json')) {
+          segs[segs.length - 1] =
+              segs.last.substring(0, segs.last.length - 5);
+        }
+        if (req.method == 'PUT') {
+          writePath(segs, jsonDecode(req.body));
+          return http.Response(req.body, 200);
+        }
+        if (req.method == 'POST') {
+          final key = 'k${seq++}';
+          writePath([...segs, key], jsonDecode(req.body));
+          return http.Response(jsonEncode({'name': key}), 200);
+        }
+        if (req.method == 'DELETE') {
+          deletePath(segs);
+          return http.Response('null', 200);
+        }
+        if (req.method == 'GET') {
+          return http.Response(jsonEncode(readPath(segs)), 200);
+        }
+        return http.Response('Unsupported', 405);
+      });
+
+      final hostNotifs = _FakeNotificationService();
+      final host = GameController(
+        storage: _MemoryStorageService(),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: hostNotifs,
+      );
+      final guestStorage = _MemoryStorageService();
+      final guest = GameController(
+        storage: guestStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: _FakeNotificationService(),
+      );
+      await host.initialize();
+      await guest.initialize();
+      await host.updateLobbyConfig(relayBaseUrl: fbUrl);
+      await guest.updateLobbyConfig(relayBaseUrl: fbUrl);
+
+      await host.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 5000);
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.updateLobbyConfig(playerName: 'Host', isHost: true);
+      await host.setRole(PlayerRole.hider);
+      await host.finishHostSetupAndOpenLobby(roomCode: 'LEAVE1');
+      await host.publishGameSetupToLobby();
+
+      await guest.joinLobbyFromCode(
+        'LEAVE1',
+        relayBaseUrl: fbUrl,
+        playerName: 'GuestOne',
+        role: PlayerRole.seeker,
+      );
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(host.lobby.players.any((p) => p.name == 'GuestOne'), isTrue);
+
+      // Guest leaves lobby -> Firebase player node removed & host drops GuestOne
+      final guestIdBeforeLeave = guest.localPlayerId;
+      await guest.leaveLobby();
+      await pumpEventQueue();
+      expect(guest.phase, GamePhase.setup);
+      expect(guest.lobby.enabled, isFalse);
+      expect(
+        readPath([
+          'rooms',
+          'jetlag-hs-leave1',
+          'players',
+          guestIdBeforeLeave,
+        ]),
+        isNull,
+      );
+
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(host.lobby.players.any((p) => p.name == 'GuestOne'), isFalse);
+
+      // Host also leaves while empty -> room setup persists cleanly with 0 players,
+      // and notifications on the left host controller are cancelled & stopped.
+      final hostNotifsCountBefore = hostNotifs.cancelAllCalls;
+      await host.leaveLobby();
+      await pumpEventQueue();
+      expect(host.phase, GamePhase.setup);
+      expect(host.lobby.enabled, isFalse);
+      expect(hostNotifs.cancelAllCalls, greaterThan(hostNotifsCountBefore));
+      expect(readPath(['rooms', 'jetlag-hs-leave1', 'setup']), isNotNull);
+      final remainingPlayers = readPath(['rooms', 'jetlag-hs-leave1', 'players']);
+      expect(remainingPlayers == null || (remainingPlayers as Map).isEmpty, isTrue);
+
+      // Calling syncLobbyNow on left host does not pull or notify anything
+      final notifsBeforePostLeaveSync = hostNotifs.sent.length;
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(hostNotifs.sent.length, notifsBeforePostLeaveSync);
+
+      // Re-join persisted room (empty lobby -> active round): first joiner automatically gets Host role
+      await host.joinLobbyFromCode(
+        'LEAVE1',
+        relayBaseUrl: fbUrl,
+        playerName: 'NewHost',
+        role: PlayerRole.hider,
+      );
+      expect(host.lobby.isHost, isTrue);
+      await guest.joinLobbyFromCode(
+        'LEAVE1',
+        relayBaseUrl: fbUrl,
+        playerName: 'GuestTwo',
+        role: PlayerRole.seeker,
+      );
+      expect(guest.lobby.isHost, isFalse);
+      await host.startGameFromLobby(hidingDurationSecondsOverride: 0);
+      await host.setHidingStation(const GeoPoint(47.3779, 8.5402));
+      await host.confirmHidingZoneAndStartPlaying();
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(guest.phase, GamePhase.playing);
+
+      final spyLoc = _StreamingLocationService();
+      final bgNotifs = _FakeNotificationService();
+      final headless = GameController(
+        storage: guestStorage,
+        locationService: spyLoc,
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: bgNotifs,
+        isHeadlessBackground: true,
+      );
+      await headless.initialize();
+
+      // Host adds curse; simulate skewed older timestamp in Round 1/2
+      // Headless background keeps GPS tracking active while in an active lobby.
+      await host.addCardFromCatalog(CardCatalog.curses.first);
+      await headless.syncLobbyNow(fetchLocationFirst: true, forcePoll: true);
+      expect(spyLoc.watchCalls, greaterThan(0));
+      spyLoc.streamController.add(const GeoPoint(47.3812, 8.5450));
+      await pumpEventQueue();
+      final seekerGpsAfterMove = readPath([
+        'rooms',
+        'jetlag-hs-leave1',
+        'gps',
+        'seeker',
+      ]) as Map<String, dynamic>?;
+      expect(seekerGpsAfterMove?['lat'], closeTo(47.3812, 1e-5));
+      expect(
+        bgNotifs.sent.any((n) => n.title.startsWith('Curse Played:')),
+        isTrue,
+      );
+
+      // Once no longer in an active lobby (e.g. left lobby -> setup), headless stops GPS
+      // and never starts GPS when initialized outside an active lobby.
+      await headless.leaveLobby();
+      expect(headless.isBackgroundTrackingActive, isFalse);
+
+      final spyOut = _StreamingLocationService();
+      final outHeadless = GameController(
+        storage: guestStorage,
+        locationService: spyOut,
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: bgNotifs,
+        isHeadlessBackground: true,
+      );
+      await outHeadless.initialize();
+      await pumpEventQueue();
+      expect(spyOut.watchCalls, 0);
+      outHeadless.dispose();
+
+      headless.dispose();
+      host.dispose();
+      guest.dispose();
+    });
+
+    test(
+        'host transfer elects longest-present remaining player and first joiner into an empty lobby becomes host',
+        () async {
+      const fbUrl =
+          'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
+      final db = <String, dynamic>{};
+
+      dynamic readPath(List<String> segs) {
+        dynamic cur = db;
+        for (final s in segs) {
+          if (cur is Map<String, dynamic>) {
+            cur = cur[s];
+          } else {
+            return null;
+          }
+        }
+        return cur;
+      }
+
+      void writePath(List<String> segs, dynamic val) {
+        var cur = db;
+        for (var i = 0; i < segs.length - 1; i++) {
+          cur = cur.putIfAbsent(segs[i], () => <String, dynamic>{})
+              as Map<String, dynamic>;
+        }
+        cur[segs.last] = val;
+      }
+
+      void deletePath(List<String> segs) {
+        dynamic cur = db;
+        for (var i = 0; i < segs.length - 1; i++) {
+          if (cur is! Map<String, dynamic>) return;
+          cur = cur[segs[i]];
+        }
+        if (cur is Map<String, dynamic>) {
+          cur.remove(segs.last);
+        }
+      }
+
+      var seq = 0;
+      final client = MockClient((req) async {
+        final segs =
+            req.url.pathSegments.where((s) => s.isNotEmpty).toList();
+        if (segs.isNotEmpty && segs.last.endsWith('.json')) {
+          segs[segs.length - 1] =
+              segs.last.substring(0, segs.last.length - 5);
+        }
+        if (req.method == 'PUT') {
+          writePath(segs, jsonDecode(req.body));
+          return http.Response(req.body, 200);
+        }
+        if (req.method == 'POST') {
+          final key = 'k${seq++}';
+          writePath([...segs, key], jsonDecode(req.body));
+          return http.Response(jsonEncode({'name': key}), 200);
+        }
+        if (req.method == 'DELETE') {
+          deletePath(segs);
+          return http.Response('null', 200);
+        }
+        return http.Response(jsonEncode(readPath(segs)), 200);
+      });
+
+      Future<GameController> makePlayer() async {
+        final c = GameController(
+          storage: _MemoryStorageService(),
+          locationService: _FakeLocationService(),
+          lobbySyncService: LobbySyncService(client: client),
+          notificationService: _FakeNotificationService(),
+        );
+        await c.initialize();
+        await c.updateLobbyConfig(relayBaseUrl: fbUrl);
+        return c;
+      }
+
+      final host = await makePlayer();
+      final playerA = await makePlayer();
+      final playerB = await makePlayer();
+      final playerC = await makePlayer();
+
+      await host.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 5000);
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.updateLobbyConfig(playerName: 'Host', isHost: true);
+      await host.setRole(PlayerRole.hider);
+      await host.finishHostSetupAndOpenLobby(roomCode: 'HOSTTR');
+      await pumpEventQueue();
+
+      await playerA.joinLobbyFromCode(
+        'HOSTTR',
+        relayBaseUrl: fbUrl,
+        playerName: 'PlayerA',
+        role: PlayerRole.seeker,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await playerB.joinLobbyFromCode(
+        'HOSTTR',
+        relayBaseUrl: fbUrl,
+        playerName: 'PlayerB',
+        role: PlayerRole.seeker,
+      );
+      expect(host.lobby.isHost, isTrue);
+      expect(playerA.lobby.isHost, isFalse);
+      expect(playerB.lobby.isHost, isFalse);
+
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await host.startGameFromLobby(hidingDurationSecondsOverride: 0);
+      await host.setHidingStation(const GeoPoint(47.3779, 8.5402));
+      await host.confirmHidingZoneAndStartPlaying();
+      await playerA.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await playerB.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(playerA.phase, GamePhase.playing);
+      expect(playerB.phase, GamePhase.playing);
+
+      // Host leaves -> PlayerA (oldest remaining) inherits host status
+      await host.leaveLobby();
+      await playerB.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(playerB.lobby.isHost, isFalse);
+      expect(
+        playerB.lobby.players.where((p) => p.isHost).single.name,
+        'PlayerA',
+      );
+      await playerA.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(playerA.lobby.isHost, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+
+      // Original host rejoins while PlayerA & PlayerB are still active -> stays non-host
+      await host.joinLobbyFromCode(
+        'HOSTTR',
+        relayBaseUrl: fbUrl,
+        playerName: 'RejoinedHost',
+        role: PlayerRole.seeker,
+      );
+      expect(host.phase, GamePhase.playing);
+      expect(host.lobby.isHost, isFalse);
+
+      // PlayerA leaves -> PlayerB (joined earlier than RejoinedHost) becomes host
+      await playerA.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await playerA.leaveLobby();
+      await playerB.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(playerB.lobby.isHost, isTrue);
+      expect(host.lobby.isHost, isFalse);
+
+      // Remaining players leave -> lobby becomes empty
+      await playerB.leaveLobby();
+      await host.leaveLobby();
+
+      // First player joining the empty lobby (same client instance rejoining) gets Host role
+      await host.joinLobbyFromCode(
+        'HOSTTR',
+        relayBaseUrl: fbUrl,
+        playerName: 'FirstBack',
+        role: PlayerRole.hider,
+      );
+      expect(host.phase, GamePhase.playing);
+      expect(host.lobby.isHost, isTrue);
+
+      // Next joiner sees FirstBack as Host and joins as regular player
+      await playerC.joinLobbyFromCode(
+        'HOSTTR',
+        relayBaseUrl: fbUrl,
+        playerName: 'PlayerC',
+        role: PlayerRole.seeker,
+      );
+      expect(playerC.lobby.isHost, isFalse);
+
+      host.dispose();
+      playerA.dispose();
+      playerB.dispose();
+      playerC.dispose();
+    });
+
+    test(
+        'closed-app headless background controller notifies Seeker with Answer Arrived push when answer arrives',
+        () async {
+      const fbUrl =
+          'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
+      final db = <String, dynamic>{};
+
+      dynamic readPath(List<String> segs) {
+        dynamic cur = db;
+        for (final s in segs) {
+          if (cur is Map<String, dynamic>) {
+            cur = cur[s];
+          } else {
+            return null;
+          }
+        }
+        return cur;
+      }
+
+      void writePath(List<String> segs, dynamic val) {
+        var cur = db;
+        for (var i = 0; i < segs.length - 1; i++) {
+          cur = cur.putIfAbsent(segs[i], () => <String, dynamic>{})
+              as Map<String, dynamic>;
+        }
+        cur[segs.last] = val;
+      }
+
+      var seq = 0;
+      final client = MockClient((req) async {
+        final segs =
+            req.url.pathSegments.where((s) => s.isNotEmpty).toList();
+        if (segs.isNotEmpty && segs.last.endsWith('.json')) {
+          segs[segs.length - 1] =
+              segs.last.substring(0, segs.last.length - 5);
+        }
+        if (req.method == 'PUT') {
+          writePath(segs, jsonDecode(req.body));
+          return http.Response(req.body, 200);
+        }
+        if (req.method == 'POST') {
+          final key = 'k${seq++}';
+          writePath([...segs, key], jsonDecode(req.body));
+          return http.Response(jsonEncode({'name': key}), 200);
+        }
+        return http.Response(jsonEncode(readPath(segs)), 200);
+      });
+
+      final hider = GameController(
+        storage: _MemoryStorageService(),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: _FakeNotificationService(),
+      );
+      await hider.initialize();
+      await hider.updateLobbyConfig(relayBaseUrl: fbUrl);
+      await hider.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 5000);
+      await hider.setStationSourceMode(StationSourceMode.custom);
+      await hider.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await hider.setRole(PlayerRole.hider);
+      await hider.finishHostSetupAndOpenLobby(roomCode: 'ANSBG1');
+      await pumpEventQueue();
+      await hider.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: const GeoPoint(47.3779, 8.5402),
+        publishIfLive: true,
+      );
+
+      final seekerStorage = _MemoryStorageService();
+      final seeker = GameController(
+        storage: seekerStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: _FakeNotificationService(),
+      );
+      await seeker.initialize();
+      await seeker.joinLobbyFromCode(
+        'ANSBG1',
+        relayBaseUrl: fbUrl,
+        playerName: 'Seeker1',
+        role: PlayerRole.seeker,
+      );
+
+      await hider.startGameFromLobby(hidingDurationSecondsOverride: 0);
+      await hider.setHidingStation(const GeoPoint(47.3779, 8.5402));
+      await hider.confirmHidingZoneAndStartPlaying();
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(seeker.phase, GamePhase.playing);
+
+      // Seeker asks a Radar question, then closes the foreground app.
+      await seeker.autoAnswerRadar(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 1000,
+      );
+      final q = seeker.activeGame.questions.single;
+      expect(q.isWaitingForAnswer, isTrue);
+      seeker.dispose();
+
+      // Headless background engine starts while app is closed.
+      final bgNotifs = _FakeNotificationService();
+      final headless = GameController(
+        storage: seekerStorage,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: bgNotifs,
+        isHeadlessBackground: true,
+      );
+      await headless.initialize(restorePendingNotifications: true);
+      await pumpEventQueue();
+
+      // Hider sends answer early while Seeker's app is closed -> headless receives Answer Arrived push.
+      await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      final answered = await hider.answerQuestionEarly(q.id);
+      expect(answered, isTrue);
+      await headless.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+
+      expect(headless.activeGame.questions.single.isAnswerRevealed, isTrue);
+      expect(
+        bgNotifs.sent.any((n) => n.title == 'Answer Arrived'),
+        isTrue,
+      );
+      expect(
+        bgNotifs.cancelled,
+        contains(GameController.pendingQuestionNotificationId(q.id)),
+      );
+
+      headless.dispose();
+      hider.dispose();
+    });
+
+    test(
+        'activeLobbyGames sorts active lobbies newest-first and leaveLobbyByGameId leaves background and current lobbies cleanly',
+        () async {
+      const fbUrl =
+          'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
+      final deletedPaths = <String>[];
+      final postedControls = <Map<String, dynamic>>[];
+      final client = MockClient((req) async {
+        if (req.method == 'DELETE') {
+          deletedPaths.add(req.url.path);
+          return http.Response('null', 200);
+        }
+        if (req.method == 'POST' && req.url.path.contains('/controls')) {
+          postedControls.add(jsonDecode(req.body) as Map<String, dynamic>);
+          return http.Response('{"name":"k1"}', 200);
+        }
+        if (req.method == 'PUT') {
+          return http.Response(req.body, 200);
+        }
+        return http.Response('null', 200);
+      });
+
+      final older = JetLagGame.createDefault(
+        id: 'older-id',
+        name: 'Older Lobby',
+      ).copyWith(
+        updatedAt: DateTime(2026, 6, 1, 10, 0),
+        phase: GamePhase.playing,
+        role: PlayerRole.hider,
+        lobby: GameLobbyState(
+          enabled: true,
+          liveSyncEnabled: true,
+          roomCode: 'OLDR01',
+          relayBaseUrl: fbUrl,
+          isHost: true,
+          localPlayerId: 'me',
+          players: [
+            LobbyPlayer(
+              id: 'me',
+              name: 'Me',
+              role: PlayerRole.hider,
+              isHost: true,
+              joinedAtEpochMs: 1000,
+              updatedAtEpochMs: 2000,
+            ),
+            LobbyPlayer(
+              id: 'ally',
+              name: 'Ally',
+              role: PlayerRole.seeker,
+              isHost: false,
+              joinedAtEpochMs: 1500,
+              updatedAtEpochMs: 2500,
+            ),
+          ],
+        ),
+      );
+      final newer = JetLagGame.createDefault(
+        id: 'newer-id',
+        name: 'Newer Lobby',
+      ).copyWith(
+        updatedAt: DateTime(2026, 6, 1, 12, 0),
+        phase: GamePhase.lobby,
+        role: PlayerRole.seeker,
+        lobby: GameLobbyState(
+          enabled: true,
+          liveSyncEnabled: true,
+          roomCode: 'NEWR02',
+          relayBaseUrl: fbUrl,
+          isHost: false,
+          localPlayerId: 'me',
+        ),
+      );
+      final ended = JetLagGame.createDefault(
+        id: 'ended-id',
+        name: 'Finished Lobby',
+      ).copyWith(
+        updatedAt: DateTime(2026, 6, 1, 13, 0),
+        phase: GamePhase.gameOver,
+        lobby: const GameLobbyState(
+          enabled: true,
+          liveSyncEnabled: true,
+          roomCode: 'DONE99',
+          relayBaseUrl: fbUrl,
+        ),
+      );
+      final draftSetup = JetLagGame.createDefault(
+        id: 'setup-id',
+        name: 'Setup Draft',
+      ).copyWith(
+        updatedAt: DateTime(2026, 6, 1, 14, 0),
+        phase: GamePhase.setup,
+        lobby: const GameLobbyState(
+          enabled: true,
+          liveSyncEnabled: true,
+          roomCode: 'DRFT88',
+          relayBaseUrl: fbUrl,
+        ),
+      );
+
+      final store = _MemoryStorageService();
+      await store.saveAll([older, newer, ended, draftSetup], 'newer-id');
+
+      final controller = GameController(
+        storage: store,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: _FakeNotificationService(),
+      );
+      await controller.initialize();
+
+      expect(
+        controller.activeLobbyGames.map((g) => g.id).toList(),
+        ['newer-id', 'older-id'],
+      );
+
+      // Leave background (non-active) lobby first without leaving current game
+      await controller.leaveLobbyByGameId('older-id');
+      expect(controller.activeGame.id, 'newer-id');
+      expect(
+        controller.activeLobbyGames.map((g) => g.id).toList(),
+        ['newer-id'],
+      );
+      expect(
+        deletedPaths.any(
+          (p) => p.contains('${LobbySyncService.topicForRoom('OLDR01')}/players/me.json'),
+        ),
+        isTrue,
+      );
+      expect(
+        postedControls.any(
+          (e) =>
+              e['action'] == 'player_left' &&
+              e['leftPlayerId'] == 'me' &&
+              e['newHostId'] == 'ally',
+        ),
+        isTrue,
+      );
+
+      // Now leave the current active lobby via leaveLobbyByGameId
+      await controller.leaveLobbyByGameId('newer-id');
+      expect(controller.activeLobbyGames, isEmpty);
+      expect(controller.phase, GamePhase.setup);
+      expect(
+        deletedPaths.any(
+          (p) => p.contains('${LobbySyncService.topicForRoom('NEWR02')}/players/me.json'),
+        ),
+        isTrue,
+      );
+
+      controller.dispose();
+    });
+
+    test(
+        'Firebase empty-array stripping & closed Hider app startup do not resurrect questions deleted by Seeker',
+        () async {
+      const fbUrl =
+          'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
+      final db = <String, dynamic>{};
+
+      dynamic stripFirebaseEmpty(dynamic v) {
+        if (v is List) {
+          final mapped = [
+            for (final e in v)
+              if (stripFirebaseEmpty(e) != null) stripFirebaseEmpty(e),
+          ];
+          return mapped.isEmpty ? null : mapped;
+        }
+        if (v is Map<String, dynamic>) {
+          final out = <String, dynamic>{};
+          for (final entry in v.entries) {
+            final clean = stripFirebaseEmpty(entry.value);
+            if (clean != null) {
+              out[entry.key] = clean;
+            }
+          }
+          return out.isEmpty ? null : out;
+        }
+        return v;
+      }
+
+      dynamic readPath(List<String> segs) {
+        dynamic cur = db;
+        for (final s in segs) {
+          if (cur is Map<String, dynamic>) {
+            cur = cur[s];
+          } else {
+            return null;
+          }
+        }
+        return cur;
+      }
+
+      void writePath(List<String> segs, dynamic val) {
+        var cur = db;
+        for (var i = 0; i < segs.length - 1; i++) {
+          cur = cur.putIfAbsent(segs[i], () => <String, dynamic>{})
+              as Map<String, dynamic>;
+        }
+        cur[segs.last] = stripFirebaseEmpty(val);
+      }
+
+      var seq = 0;
+      final client = MockClient((req) async {
+        final segs =
+            req.url.pathSegments.where((s) => s.isNotEmpty).toList();
+        if (segs.isNotEmpty && segs.last.endsWith('.json')) {
+          segs[segs.length - 1] =
+              segs.last.substring(0, segs.last.length - 5);
+        }
+        if (req.method == 'PUT') {
+          writePath(segs, jsonDecode(req.body));
+          return http.Response(req.body, 200);
+        }
+        if (req.method == 'POST') {
+          final key = 'k${seq++}';
+          writePath([...segs, key], jsonDecode(req.body));
+          return http.Response(jsonEncode({'name': key}), 200);
+        }
+        if (req.method == 'DELETE') {
+          return http.Response('null', 200);
+        }
+        return http.Response(jsonEncode(readPath(segs)), 200);
+      });
+
+      final hiderStore = _MemoryStorageService();
+      final hiderNotifs = _FakeNotificationService();
+      final hider = GameController(
+        storage: hiderStore,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: hiderNotifs,
+      );
+      await hider.initialize();
+      await hider.updateLobbyConfig(relayBaseUrl: fbUrl);
+      await hider.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 5000);
+      await hider.setStationSourceMode(StationSourceMode.custom);
+      await hider.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await hider.setRole(PlayerRole.hider);
+      await hider.finishHostSetupAndOpenLobby(roomCode: 'FDEL01');
+      await hider.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: const GeoPoint(47.3779, 8.5402),
+        publishIfLive: true,
+      );
+
+      final seeker = GameController(
+        storage: _MemoryStorageService(),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: _FakeNotificationService(),
+      );
+      await seeker.initialize();
+      await seeker.joinLobbyFromCode(
+        'FDEL01',
+        relayBaseUrl: fbUrl,
+        playerName: 'Seeker1',
+        role: PlayerRole.seeker,
+      );
+
+      await hider.startGameFromLobby(hidingDurationSecondsOverride: 0);
+      await hider.setHidingStation(const GeoPoint(47.3779, 8.5402));
+      await hider.confirmHidingZoneAndStartPlaying();
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+
+      // Seeker asks a question whose wait expires while Hider app is closed
+      final dueAt = DateTime.now().millisecondsSinceEpoch - 5000;
+      await seeker.addRadarQuestion(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 1500,
+        isHit: true,
+        answerAvailableAtEpochMs: dueAt,
+      );
+      // Hider receives it while open and persists it, then closes app
+      await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(hider.activeGame.questions.length, 1);
+      final qId = hider.activeGame.questions.single.id;
+      hider.dispose();
+
+      // Seeker deletes the question while Hider app is closed (Firebase drops empty `questions: []`)
+      await seeker.removeQuestion(qId);
+      expect(seeker.activeGame.questions, isEmpty);
+
+      // Hider reopens app (cold start) OR headless background isolate wakes up
+      final reopenedHider = GameController(
+        storage: hiderStore,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: hiderNotifs,
+        isHeadlessBackground: true,
+      );
+      await reopenedHider.initialize(restorePendingNotifications: true);
+      await reopenedHider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+
+      // Hider cleanly syncs empty questions and cancels stale pending notification
+      expect(reopenedHider.activeGame.questions, isEmpty);
+      expect(
+        hiderNotifs.cancelled,
+        contains(GameController.pendingQuestionNotificationId(qId)),
+      );
+
+      // Seeker remains clean with 0 questions (deleted question was NOT resurrected)
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(seeker.activeGame.questions, isEmpty);
+
+      reopenedHider.dispose();
+      seeker.dispose();
+    });
+
+    test(
+        'beginRoundOverTimeBonus skips time bonus wait page cleanly when no Hider is present',
+        () async {
+      final controller = GameController(
+        storage: _MemoryStorageService(),
+        locationService: _FakeLocationService(),
+        notificationService: _FakeNotificationService(),
+      );
+      await controller.initialize();
+      await controller.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 5000);
+      await controller.setStationSourceMode(StationSourceMode.custom);
+      await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await controller.updateLobbyConfig(playerName: 'Solo', debugModeEnabled: true);
+      await controller.setRole(PlayerRole.hider);
+      await controller.finishHostSetupAndOpenLobby(
+        roomCode: 'SOLO01',
+        publishSetup: false,
+      );
+      await controller.startGameFromLobby(hidingDurationSecondsOverride: 0);
+      await controller.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+
+      // Debug-switch to Seeker so there is no Hider left in the lobby
+      await controller.setRole(PlayerRole.seeker, forceDebug: true);
+      expect(controller.phase, GamePhase.playing);
+
+      final res = await controller.beginRoundOverTimeBonus(baseElapsedSeconds: 120);
+      expect(res.isSuccess, isTrue);
+      // Skipped GamePhase.endingRound and jumped straight to Round 2 Lobby
+      expect(controller.phase, GamePhase.lobby);
+      expect(controller.roundNumber, 2);
+      expect(controller.roundHistory.length, 1);
+      expect(controller.roundHistory.single.durationSeconds, 120);
+
+      controller.dispose();
+    });
+
+    test(
+        'closed-app background process streams GPS, uses silent background fix without prompting, pushes SSE questions & curses, and stops GPS after leaving lobby',
+        () async {
+      const fbUrl =
+          'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
+      final db = <String, dynamic>{};
+
+      dynamic readPath(List<String> segs) {
+        dynamic cur = db;
+        for (final s in segs) {
+          if (cur is Map<String, dynamic>) {
+            cur = cur[s];
+          } else {
+            return null;
+          }
+        }
+        return cur;
+      }
+
+      void writePath(List<String> segs, dynamic val) {
+        var cur = db;
+        for (var i = 0; i < segs.length - 1; i++) {
+          cur = cur.putIfAbsent(segs[i], () => <String, dynamic>{})
+              as Map<String, dynamic>;
+        }
+        cur[segs.last] = val;
+      }
+
+      void deletePath(List<String> segs) {
+        dynamic cur = db;
+        for (var i = 0; i < segs.length - 1; i++) {
+          if (cur is Map<String, dynamic>) {
+            cur = cur[segs[i]];
+          } else {
+            return;
+          }
+        }
+        if (cur is Map<String, dynamic> && segs.isNotEmpty) {
+          cur.remove(segs.last);
+        }
+      }
+
+      var seq = 0;
+      final restClient = MockClient((req) async {
+        final segs =
+            req.url.pathSegments.where((s) => s.isNotEmpty).toList();
+        if (segs.isNotEmpty && segs.last.endsWith('.json')) {
+          segs[segs.length - 1] =
+              segs.last.substring(0, segs.last.length - 5);
+        }
+        if (req.method == 'PUT') {
+          writePath(segs, jsonDecode(req.body));
+          return http.Response(req.body, 200);
+        }
+        if (req.method == 'POST') {
+          final key = 'k${seq++}';
+          writePath([...segs, key], jsonDecode(req.body));
+          return http.Response(jsonEncode({'name': key}), 200);
+        }
+        if (req.method == 'DELETE') {
+          deletePath(segs);
+          return http.Response('null', 200);
+        }
+        return http.Response(jsonEncode(readPath(segs)), 200);
+      });
+
+      final sseController = StreamController<List<int>>.broadcast();
+      final sseClient = MockClient.streaming((req, bodyStream) async {
+        return http.StreamedResponse(sseController.stream, 200);
+      });
+
+      final bgGpsService = _HeadlessBgTestLocationService();
+      final hiderStore = _MemoryStorageService();
+      final fgHider = GameController(
+        storage: hiderStore,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: restClient),
+        notificationService: _FakeNotificationService(),
+      );
+      await fgHider.initialize();
+      await fgHider.updateLobbyConfig(relayBaseUrl: fbUrl);
+      await fgHider.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        5000,
+      );
+      await fgHider.setStationSourceMode(StationSourceMode.custom);
+      await fgHider.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await fgHider.setRole(PlayerRole.hider);
+      await fgHider.finishHostSetupAndOpenLobby(roomCode: 'BGALL1');
+      await fgHider.startGameFromLobby(hidingDurationSecondsOverride: 0);
+      await fgHider.setHidingStation(const GeoPoint(47.3779, 8.5402));
+      await fgHider.confirmHidingZoneAndStartPlaying();
+
+      final seeker = GameController(
+        storage: _MemoryStorageService(),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: restClient),
+        notificationService: _FakeNotificationService(),
+      );
+      await seeker.initialize();
+      await seeker.joinLobbyFromCode(
+        'BGALL1',
+        relayBaseUrl: fbUrl,
+        playerName: 'Seeker1',
+        role: PlayerRole.seeker,
+      );
+      expect(seeker.phase, GamePhase.playing);
+
+      // Simulate user closing the Hider app -> headless background isolate launches
+      fgHider.dispose();
+      final bgNotifs = _FakeNotificationService();
+      final headlessHider = GameController(
+        storage: hiderStore,
+        locationService: bgGpsService,
+        lobbySyncService: LobbySyncService(
+          client: restClient,
+          streamClientFactory: () => sseClient,
+        ),
+        notificationService: bgNotifs,
+        isHeadlessBackground: true,
+      );
+      await headlessHider.initialize(restorePendingNotifications: true);
+      await pumpEventQueue(times: 30);
+
+      // 1. Background stream attaches in closed-app mode without calling UI getCurrentLocation
+      expect(bgGpsService.watchCalls, greaterThanOrEqualTo(1));
+      expect(bgGpsService.interactiveCalls, 0);
+
+      // 2. Closed-app continuous GPS stream publishes moved fix -> Seeker sees it on Firebase
+      const movedFix1 = GeoPoint(47.3810, 8.5455);
+      bgGpsService.streamController.add(movedFix1);
+      await pumpEventQueue(times: 30);
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(seeker.lobby.hiderGroupGps, isNotNull);
+      expect(
+        seeker.lobby.hiderGroupGps!.location.latitude,
+        closeTo(movedFix1.latitude, 1e-5),
+      );
+
+      // 3. Closed-app silent getBackgroundLocation refresh works without UI prompt
+      const movedFix2 = GeoPoint(47.3850, 8.5500);
+      bgGpsService.backgroundFix = movedFix2;
+      bgGpsService.lastFetched = DateTime.now();
+      await headlessHider.fetchCurrentLocation(silent: true);
+      await pumpEventQueue(times: 20);
+      expect(bgGpsService.backgroundCalls, greaterThanOrEqualTo(1));
+      expect(bgGpsService.interactiveCalls, 0);
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(
+        seeker.lobby.hiderGroupGps!.location.latitude,
+        closeTo(movedFix2.latitude, 1e-5),
+      );
+
+      // 4. Seeker asks auto-answer question -> Firebase SSE wakes closed Hider app -> pushes "New Question" with Send Answer action
+      await seeker.autoAnswerRadar(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 2500,
+      );
+      sseController.add(utf8.encode('event: keep-alive\ndata: null\n\n'));
+      sseController.add(utf8.encode('event: put\ndata: {"path":"/questions"}\n\n'));
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      await pumpEventQueue(times: 30);
+
+      expect(headlessHider.activeGame.questions.length, 1);
+      expect(headlessHider.activeGame.questions.single.isWaitingForAnswer, isTrue);
+      expect(
+        bgNotifs.sent.any(
+          (n) => n.title == 'New Question' && n.includeAnswerAction,
+        ),
+        isTrue,
+      );
+
+      // 5. Leaving lobby stops closed-app GPS tracking cleanly (privacy rule)
+      await headlessHider.leaveLobby();
+      expect(headlessHider.isBackgroundTrackingActive, isFalse);
+      final countBeforeExtraGps = bgGpsService.backgroundCalls;
+      bgGpsService.streamController.add(const GeoPoint(48.0, 9.0));
+      await pumpEventQueue(times: 10);
+      expect(bgGpsService.backgroundCalls, countBeforeExtraGps);
+      expect(headlessHider.currentLocation, isNot(const GeoPoint(48.0, 9.0)));
+
+      await sseController.close();
+      headlessHider.dispose();
+      seeker.dispose();
+    });
   });
+}
+
+class _HeadlessBgTestLocationService extends _StreamingLocationService {
+  int interactiveCalls = 0;
+  int backgroundCalls = 0;
+  GeoPoint backgroundFix = const GeoPoint(47.3769, 8.5417);
+  DateTime? lastFetched;
+
+  @override
+  Future<LocationResult> getCurrentLocation() async {
+    interactiveCalls++;
+    return LocationResult.success(backgroundFix);
+  }
+
+  @override
+  Future<LocationResult> getBackgroundLocation() async {
+    backgroundCalls++;
+    return LocationResult.success(backgroundFix);
+  }
+}
+
+class _MemoryStorageService extends GameStorageService {
+  List<JetLagGame> _games = const [];
+  String? _activeId;
+  AppThemeMode _themeMode = AppThemeMode.jetLag;
+  String? _defaultRelayUrl = GameLobbyState.legacyNtfyRelayBaseUrl;
+  List<String> _recentCities = const [];
+  Set<String> _seenSeekerCurses = <String>{};
+  Set<String> _seenClearedCurses = <String>{};
+
+  @override
+  Future<Set<String>> loadSeenSeekerCurseIds() async =>
+      Set<String>.from(_seenSeekerCurses);
+
+  @override
+  Future<void> saveSeenSeekerCurseIds(Set<String> ids) async {
+    _seenSeekerCurses = Set<String>.from(ids);
+  }
+
+  @override
+  Future<Set<String>> loadSeenClearedCurseIds() async =>
+      Set<String>.from(_seenClearedCurses);
+
+  @override
+  Future<void> saveSeenClearedCurseIds(Set<String> ids) async {
+    _seenClearedCurses = Set<String>.from(ids);
+  }
+
+  @override
+  Future<({List<JetLagGame> games, String? activeGameId})> loadAll() async => (
+        games: _games
+            .map((g) => JetLagGame.fromJson(g.toJson()))
+            .toList(),
+        activeGameId: _activeId,
+      );
+
+  @override
+  Future<void> saveAll(List<JetLagGame> games, String activeGameId) async {
+    _games = games.map((g) => JetLagGame.fromJson(g.toJson())).toList();
+    _activeId = activeGameId;
+  }
+
+  @override
+  Future<AppThemeMode> loadThemeMode() async => _themeMode;
+
+  @override
+  Future<void> saveThemeMode(AppThemeMode mode) async {
+    _themeMode = mode;
+  }
+
+  @override
+  Future<String?> loadDefaultRelayUrl() async => _defaultRelayUrl;
+
+  @override
+  Future<void> saveDefaultRelayUrl(String url) async {
+    _defaultRelayUrl = url.trim().isEmpty ? null : url.trim();
+  }
+
+  @override
+  Future<List<String>> loadRecentRegionSearches() async => _recentCities;
+
+  @override
+  Future<void> saveRecentRegionSearches(List<String> cities) async {
+    _recentCities = List<String>.from(cities);
+  }
 }

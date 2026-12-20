@@ -3,87 +3,6 @@ import 'package:material_ui/material_ui.dart';
 import '../services/region_search_service.dart';
 import '../state/game_controller.dart';
 
-/// Opens a bottom sheet to search and add one or more cities/regions to the play area.
-Future<void> showCityRegionPickerSheet(
-  BuildContext context,
-  GameController controller, {
-  VoidCallback? onDone,
-}) {
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    builder: (ctx) => ListenableBuilder(
-      listenable: controller,
-      builder: (ctx, _) {
-        final count = controller.activeGame.selectedRegions.length;
-        return Padding(
-          padding: EdgeInsets.only(
-            left: 16,
-            right: 16,
-            top: 16,
-            bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
-          ),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    const CircleAvatar(child: Icon(Icons.location_city)),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          FittedBox(
-                            fit: BoxFit.scaleDown,
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              'Pick Cities or Regions',
-                              maxLines: 1,
-                              style: Theme.of(ctx).textTheme.titleLarge,
-                            ),
-                          ),
-                          Text(
-                            'Add one or multiple city boundaries to your play region',
-                            style: Theme.of(ctx).textTheme.bodySmall,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 10,
-                        ),
-                      ),
-                      onPressed: () {
-                        Navigator.of(ctx).pop();
-                        onDone?.call();
-                      },
-                      child: Text(
-                        count > 0 ? 'Done ($count)' : 'Close',
-                        maxLines: 1,
-                        softWrap: false,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                CityRegionSearchPanel(controller: controller),
-              ],
-            ),
-          ),
-        );
-      },
-    ),
-  );
-}
-
 /// Reusable multi-city/region search & quick-pick panel backed by OpenStreetMap Nominatim.
 class CityRegionSearchPanel extends StatefulWidget {
   const CityRegionSearchPanel({
@@ -100,17 +19,6 @@ class CityRegionSearchPanel extends StatefulWidget {
 }
 
 class _CityRegionSearchPanelState extends State<CityRegionSearchPanel> {
-  static const List<String> _quickCities = [
-    'Zürich',
-    'Bern',
-    'Basel',
-    'Geneva',
-    'Winterthur',
-    'Berlin',
-    'London',
-    'Tokyo',
-  ];
-
   final TextEditingController _searchController = TextEditingController();
 
   @override
@@ -137,6 +45,7 @@ class _CityRegionSearchPanelState extends State<CityRegionSearchPanel> {
         final error = widget.controller.regionSearchError;
         final results = widget.controller.regionSearchResults;
         final selectedRegions = widget.controller.activeGame.selectedRegions;
+        final isDark = Theme.of(context).brightness == Brightness.dark;
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -155,9 +64,11 @@ class _CityRegionSearchPanelState extends State<CityRegionSearchPanel> {
                       await widget.controller.clearGameArea();
                       widget.onRegionChanged?.call();
                     },
-                    child: const Text(
+                    child: Text(
                       'Clear All',
-                      style: TextStyle(color: Colors.red),
+                      style: TextStyle(
+                        color: isDark ? Colors.red.shade300 : Colors.red,
+                      ),
                     ),
                   ),
                 ],
@@ -185,9 +96,12 @@ class _CityRegionSearchPanelState extends State<CityRegionSearchPanel> {
                   child: TextField(
                     controller: _searchController,
                     textInputAction: TextInputAction.search,
+                    style: isDark ? const TextStyle(color: Colors.white) : null,
                     decoration: InputDecoration(
                       hintText: 'Search city, town, canton, or state...',
                       prefixIcon: const Icon(Icons.search),
+                      filled: isDark,
+                      fillColor: isDark ? const Color(0xFF283A4E) : null,
                       suffixIcon: _searchController.text.isEmpty
                           ? null
                           : IconButton(
@@ -232,7 +146,7 @@ class _CityRegionSearchPanelState extends State<CityRegionSearchPanel> {
               spacing: 6,
               runSpacing: 6,
               children: [
-                for (final city in _quickCities)
+                for (final city in widget.controller.recentRegionSearches)
                   ActionChip(
                     label: Text(city),
                     onPressed: isSearching ? null : () => _runSearch(city),
@@ -284,22 +198,40 @@ class _RegionSearchResultTile extends StatelessWidget {
   final bool isAdded;
   final VoidCallback onToggle;
 
+  IconData _iconForPlace(RegionPlace place) {
+    final type = place.placeType.trim().toLowerCase();
+    if (type == 'city' ||
+        type == 'town' ||
+        type == 'village' ||
+        type == 'municipality') {
+      return Icons.location_city;
+    }
+    return place.hasExactPolygon
+        ? Icons.pentagon_outlined
+        : Icons.crop_square;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Card(
       color: isAdded
-          ? Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.45)
-          : null,
+          ? (isDark
+              ? const Color(0xFF334B66)
+              : Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.45))
+          : (isDark ? const Color(0xFF283A4E) : null),
       margin: const EdgeInsets.only(bottom: 6),
       child: ListTile(
         dense: true,
         leading: Icon(
-          place.hasExactPolygon
-              ? Icons.pentagon_outlined
-              : Icons.crop_square,
+          _iconForPlace(place),
           color: place.hasExactPolygon
-              ? Colors.teal.shade700
-              : Colors.amber.shade800,
+              ? (Theme.of(context).brightness == Brightness.dark
+                  ? Colors.teal.shade300
+                  : Colors.teal.shade700)
+              : (Theme.of(context).brightness == Brightness.dark
+                  ? Colors.amber.shade300
+                  : Colors.amber.shade800),
         ),
         title: Text(
           place.name,
@@ -321,7 +253,8 @@ class _RegionSearchResultTile extends StatelessWidget {
                   softWrap: false,
                   style: TextStyle(fontSize: 11),
                 ),
-                backgroundColor: Colors.teal.withValues(alpha: 0.16),
+                backgroundColor:
+                    Colors.teal.withValues(alpha: isDark ? 0.30 : 0.16),
               )
             : const Icon(Icons.add_circle_outline),
         onTap: onToggle,

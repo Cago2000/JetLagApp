@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/geo_models.dart';
 import '../models/location_info_models.dart';
 import '../state/game_controller.dart';
+import 'ui_kit.dart';
 
 /// Shows a small slide-up info sheet about a GPS pin at [position] (place and sea
 /// level; unavailable values are left out). [title] names whose pin it is,
@@ -15,19 +16,17 @@ Future<void> showGpsInfoPopup(
   required GeoPoint position,
   required String title,
   Color? accent,
-}) {
-  // Same slide-up bottom sheet as the station detail sheet.
-  return showModalBottomSheet<void>(
-    context: context,
-    useSafeArea: true,
-    builder: (_) => _GpsInfoDialog(
-      controller: controller,
-      position: position,
-      title: title,
-      accent: accent,
-    ),
-  );
-}
+}) =>
+    showThemedBottomSheet<void>(
+      context: context,
+      cardColor: JetLagPalette.navyElevated,
+      builder: (_) => _GpsInfoDialog(
+        controller: controller,
+        position: position,
+        title: title,
+        accent: accent,
+      ),
+    );
 
 class _GpsInfoDialog extends StatefulWidget {
   const _GpsInfoDialog({
@@ -52,50 +51,42 @@ class _GpsInfoDialogState extends State<_GpsInfoDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isJetLag = isJetLagHudTheme(theme);
     final accent = widget.accent ?? Colors.blue.shade700;
     final mq = MediaQuery.of(context);
     final systemBottom = mq.viewInsets.bottom > 0 ? 0.0 : mq.viewPadding.bottom;
     return Padding(
       padding: EdgeInsets.fromLTRB(
         16,
-        16,
-        8,
-        mq.viewInsets.bottom + systemBottom + 16,
+        10,
+        12,
+        mq.viewInsets.bottom + systemBottom + 20,
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(Icons.my_location, color: accent, size: 20),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  widget.title,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              if (_resolving)
-                const Padding(
-                  padding: EdgeInsets.only(right: 8),
-                  child: SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                ),
-              IconButton(
-                tooltip: 'Close',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.close, size: 18),
-                onPressed: () => Navigator.of(context).pop(),
-              ),
-            ],
+          const SheetDragHandle(),
+          SheetHeaderRow(
+            icon: Icons.my_location,
+            iconColor: isJetLag ? Colors.white : accent,
+            title: widget.title,
+            compactClose: true,
+            trailing: _resolving
+                ? Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: isJetLag ? Colors.white : null,
+                      ),
+                    ),
+                  )
+                : null,
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 12),
           LocationInfoRows(
             controller: widget.controller,
             position: widget.position,
@@ -212,9 +203,14 @@ class _LocationInfoRowsState extends State<LocationInfoRows> {
     }
     if (rows.isEmpty) {
       if (!_resolving && widget.emptyText != null) {
+        final theme = Theme.of(context);
+        final isJetLag = isJetLagHudTheme(theme);
         return Padding(
           padding: const EdgeInsets.only(top: 4, bottom: 8, right: 8),
-          child: Text(widget.emptyText!),
+          child: Text(
+            widget.emptyText!,
+            style: isJetLag ? const TextStyle(color: Colors.white70) : null,
+          ),
         );
       }
       return const SizedBox.shrink();
@@ -242,22 +238,33 @@ class _InfoRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isJetLag = isJetLagHudTheme(theme);
     return Padding(
-      padding: const EdgeInsets.only(top: 6, right: 8),
+      padding: const EdgeInsets.only(top: 8, right: 8),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: 18, color: theme.colorScheme.onSurfaceVariant),
+          Icon(
+            icon,
+            size: 18,
+            color: isJetLag ? Colors.white : theme.colorScheme.onSurfaceVariant,
+          ),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(label, style: theme.textTheme.labelSmall),
+                Text(
+                  label,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: isJetLag ? Colors.white70 : null,
+                  ),
+                ),
                 Text(
                   value,
                   style: theme.textTheme.bodyMedium?.copyWith(
                     fontWeight: emphasize ? FontWeight.w700 : null,
+                    color: isJetLag ? Colors.white : null,
                   ),
                 ),
               ],

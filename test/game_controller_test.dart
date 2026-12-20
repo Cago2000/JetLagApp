@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:jetlag_app/geometry/map_geometry_engine.dart';
 import 'package:jetlag_app/models/game_models.dart';
 import 'package:jetlag_app/models/geo_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
@@ -60,9 +61,61 @@ void main() {
 
     await reloaded.undoLastQuestion();
     expect(reloaded.activeGame.questions, isEmpty);
+    expect(reloaded.canRedoQuestion, isTrue);
 
     controller.dispose();
     reloaded.dispose();
+  });
+
+  test('GameController persists undo/redo history across app reopen', () async {
+    final controller = GameController(locationService: _FakeLocationService());
+    await controller.initialize();
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      10000,
+    );
+
+    await controller.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 1600,
+      isHit: true,
+    );
+    await controller.addRadarQuestion(
+      center: const GeoPoint(47.3800, 8.5450),
+      radiusMeters: 3200,
+      isHit: false,
+    );
+    await controller.undoLastQuestion();
+    await controller.undoLastQuestion();
+    expect(controller.activeGame.questions, isEmpty);
+    expect(controller.canRedoQuestion, isTrue);
+    controller.dispose();
+
+    // Reopen app -> Redo stack persists and restores both questions
+    final reopened = GameController(locationService: _FakeLocationService());
+    await reopened.initialize();
+    expect(reopened.activeGame.questions, isEmpty);
+    expect(reopened.canRedoQuestion, isTrue);
+    await reopened.redoLastQuestion();
+    expect(reopened.activeGame.questions.length, 1);
+    await reopened.redoLastQuestion();
+    expect(reopened.activeGame.questions.length, 2);
+
+    // Delete all questions -> reopen app -> Undo stack persists and restores them
+    await reopened.removeQuestion(reopened.activeGame.questions.first.id);
+    await reopened.removeQuestion(reopened.activeGame.questions.single.id);
+    expect(reopened.activeGame.questions, isEmpty);
+    reopened.dispose();
+
+    final reopenedAfterDelete =
+        GameController(locationService: _FakeLocationService());
+    await reopenedAfterDelete.initialize();
+    expect(reopenedAfterDelete.activeGame.questions, isEmpty);
+    expect(reopenedAfterDelete.canUndoQuestion, isTrue);
+    await reopenedAfterDelete.undoLastQuestion();
+    await reopenedAfterDelete.undoLastQuestion();
+    expect(reopenedAfterDelete.activeGame.questions.length, 2);
+    reopenedAfterDelete.dispose();
   });
 
   test('GameController updates timers and hiding zone when game size changes',
@@ -467,5 +520,302 @@ void main() {
 
     controller.dispose();
     reloaded.dispose();
+  });
+
+  test(
+      'Custom question cost overrides persist, clamp keep <= draw, and stack with Expert Mode negative-answer 2x penalty and repeat 2x',
+      () async {
+    final controller = GameController(locationService: _FakeLocationService());
+    await controller.initialize();
+    await controller.setGameSize(GameSize.custom);
+
+    // Edit Radar & Thermometer base costs in Custom game
+    await controller.setCustomQuestionCost(
+      QuestionType.radar,
+      drawCount: 5,
+      keepCount: 2,
+    );
+    // Reducing drawCount below keepCount clamps keepCount safely
+    await controller.setCustomQuestionCost(
+      QuestionType.thermometer,
+      drawCount: 2,
+      keepCount: 4,
+    );
+    expect(controller.effectiveBaseDrawCount(QuestionType.radar), 5);
+    expect(controller.effectiveBaseKeepCount(QuestionType.radar), 2);
+    expect(controller.effectiveBaseDrawCount(QuestionType.thermometer), 2);
+    expect(controller.effectiveBaseKeepCount(QuestionType.thermometer), 2);
+
+    // Toggle Expert Mode on & verify reload/template persistence
+    await controller.setExpertModeEnabled(true);
+    expect(controller.isExpertModeEnabled, isTrue);
+
+    final reloaded = GameController(locationService: _FakeLocationService());
+    await reloaded.initialize();
+    expect(reloaded.isExpertModeEnabled, isTrue);
+    expect(reloaded.effectiveBaseDrawCount(QuestionType.radar), 5);
+    expect(reloaded.effectiveBaseKeepCount(QuestionType.radar), 2);
+
+    final templateJson =
+        reloaded.exportGameJson(settingsAndStationsOnly: true);
+    final imported = await reloaded.importGamesFromJson(templateJson);
+    expect(imported.isSuccess, isTrue);
+    expect(reloaded.isExpertModeEnabled, isTrue);
+    expect(reloaded.effectiveBaseDrawCount(QuestionType.radar), 5);
+    expect(reloaded.effectiveBaseKeepCount(QuestionType.radar), 2);
+
+    // Resetting Thermometer cost restores default Draw 2, Keep 1
+    await reloaded.resetCustomQuestionCost(QuestionType.thermometer);
+    expect(reloaded.effectiveBaseDrawCount(QuestionType.thermometer), 2);
+    expect(reloaded.effectiveBaseKeepCount(QuestionType.thermometer), 1);
+
+    await reloaded.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+    await reloaded.completeSetup();
+    await reloaded.setRole(PlayerRole.seeker);
+    final futureMs =
+        DateTime.now().add(const Duration(minutes: 5)).millisecondsSinceEpoch;
+
+    // 1) While pending, Radar Miss does not reveal Expert 2x cost early to Seeker
+    await reloaded.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 800,
+      isHit: false,
+      answerAvailableAtEpochMs: futureMs,
+    );
+    expect(reloaded.effectiveQuestionCostMultiplierAt(0), 1);
+    expect(
+      reloaded.formatQuestionCost(
+        QuestionType.radar,
+        reloaded.effectiveQuestionCostMultiplierAt(0),
+      ),
+      'Draw 5, Keep 2',
+    );
+
+    // Once revealed as Outside (negative), cost doubles (2x)
+    await reloaded.revealPendingQuestionAnswersNow();
+    expect(reloaded.effectiveQuestionCostMultiplierAt(0), 2);
+    expect(
+      reloaded.formatQuestionCost(
+        QuestionType.radar,
+        reloaded.effectiveQuestionCostMultiplierAt(0),
+      ),
+      'Draw 10, Keep 4 (2x)',
+    );
+
+    // 2) Repeat ask of same Radar 800m:
+    //    - Positive (Inside) -> repeat 2x only (Draw 10, Keep 4 (2x))
+    reloaded.setDebugDisableQuestionWait(true);
+    await reloaded.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 800,
+      isHit: true,
+    );
+    expect(reloaded.questionCostMultiplierAt(1), 2);
+    expect(reloaded.effectiveQuestionCostMultiplierAt(1), 2);
+    expect(
+      reloaded.formatQuestionCost(
+        QuestionType.radar,
+        reloaded.effectiveQuestionCostMultiplierAt(1),
+      ),
+      'Draw 10, Keep 4 (2x)',
+    );
+
+    //    - 3rd ask (repeat 3x) with Outside (negative) -> 3 * 2 = 6x
+    await reloaded.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 800,
+      isHit: false,
+    );
+    expect(reloaded.questionCostMultiplierAt(2), 3);
+    expect(reloaded.effectiveQuestionCostMultiplierAt(2), 6);
+
+    // Repeat 2x + Negative 2x on fresh costKey (400m Radar) -> 1st Miss (2x), 2nd Miss (4x)
+    await reloaded.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 400,
+      isHit: false,
+    );
+    await reloaded.addRadarQuestion(
+      center: const GeoPoint(47.3769, 8.5417),
+      radiusMeters: 400,
+      isHit: false,
+    );
+    expect(reloaded.effectiveQuestionCostMultiplierAt(3), 2);
+    expect(reloaded.effectiveQuestionCostMultiplierAt(4), 4);
+    expect(
+      reloaded.formatQuestionCost(
+        QuestionType.radar,
+        reloaded.effectiveQuestionCostMultiplierAt(4),
+      ),
+      'Draw 20, Keep 8 (4x)',
+    );
+
+    // 3) Thermometer Colder -> 2x; Hotter -> 1x
+    await reloaded.addThermometerQuestion(
+      start: const GeoPoint(47.3769, 8.5417),
+      end: const GeoPoint(47.3869, 8.5417),
+      isHotter: false,
+      targetDistanceMeters: 800,
+    );
+    expect(reloaded.effectiveQuestionCostMultiplierAt(5), 2);
+    await reloaded.addThermometerQuestion(
+      start: const GeoPoint(47.3769, 8.5417),
+      end: const GeoPoint(47.3869, 8.5417),
+      isHotter: true,
+      targetDistanceMeters: 1600,
+    );
+    expect(reloaded.effectiveQuestionCostMultiplierAt(6), 1);
+
+    // 4) Matching No -> 2x; Yes -> 1x
+    await reloaded.addDistrictMatchingQuestion(
+      seekerPosition: const GeoPoint(47.3769, 8.5417),
+      district: const DistrictBoundary(
+        id: 'd1',
+        name: 'Kreis 1',
+        points: [
+          GeoPoint(47.37, 8.53),
+          GeoPoint(47.38, 8.53),
+          GeoPoint(47.38, 8.55),
+          GeoPoint(47.37, 8.55),
+        ],
+      ),
+      isSame: false,
+    );
+    expect(reloaded.effectiveQuestionCostMultiplierAt(7), 2);
+    await reloaded.addStationNameLengthMatchingQuestion(
+      seekerPosition: const GeoPoint(47.3769, 8.5417),
+      stations: const [
+        TrainStation(
+          id: 's1',
+          name: 'Zurich',
+          location: GeoPoint(47.377, 8.54),
+          source: StationSource.custom,
+        ),
+      ],
+      isSame: true,
+    );
+    expect(reloaded.effectiveQuestionCostMultiplierAt(8), 1);
+
+    // 5) Measuring negative (Further) does NOT double in Expert Mode
+    await reloaded.addMeasuringQuestion(
+      seekerPosition: const GeoPoint(47.3769, 8.5417),
+      landmarks: const [GeoPoint(47.38, 8.55)],
+      category: MeasuringCategory.hospital,
+      isCloser: false,
+    );
+    expect(reloaded.effectiveQuestionCostMultiplierAt(9), 1);
+
+    controller.dispose();
+    reloaded.dispose();
+  });
+
+  test('Matching: City persists cleanly, auto-answers, and eliminates map zones separately from District',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = GameController(locationService: _FakeLocationService());
+    await controller.initialize();
+    await controller.createGame(
+      name: 'Ruhr Area',
+      size: GameSize.medium,
+    );
+
+    const essenPoly = [
+      GeoPoint(51.40, 6.95),
+      GeoPoint(51.40, 7.08),
+      GeoPoint(51.50, 7.08),
+      GeoPoint(51.50, 6.95),
+    ];
+    const bochumPoly = [
+      GeoPoint(51.40, 7.12),
+      GeoPoint(51.40, 7.26),
+      GeoPoint(51.50, 7.26),
+      GeoPoint(51.50, 7.12),
+    ];
+    await controller.setGameAreaPoints(const [
+      GeoPoint(51.38, 6.90),
+      GeoPoint(51.38, 7.30),
+      GeoPoint(51.52, 7.30),
+      GeoPoint(51.52, 6.90),
+    ]);
+    await controller.setStationsAndDistrictsForTest(
+      cities: const [
+        DistrictBoundary(id: 'essen', name: 'Essen', points: essenPoly),
+        DistrictBoundary(id: 'bochum', name: 'Bochum', points: bochumPoly),
+      ],
+    );
+
+    await controller.addCityMatchingQuestion(
+      seekerPosition: const GeoPoint(51.45, 7.00),
+      city: const DistrictBoundary(id: 'essen', name: 'Essen', points: essenPoly),
+      isSame: false,
+    );
+
+    final added = controller.activeGame.questions.single as MatchingQuestion;
+    expect(added.isCityBoundaryMatch, isTrue);
+    expect(added.isDistrictMatch, isFalse);
+    expect(added.isAdministrativeBoundaryMatch, isTrue);
+    expect(added.costKey, 'matching:city');
+    expect(added.title, 'Matching: City (Essen)');
+    expect(added.summary, 'City (Essen) -> Different');
+
+    // Essen eliminated, Bochum remains valid
+    expect(
+      MapGeometryEngine.isPointInValidRegion(
+        const GeoPoint(51.45, 7.01),
+        controller.analysis,
+      ),
+      isFalse,
+    );
+    expect(
+      MapGeometryEngine.isPointInValidRegion(
+        const GeoPoint(51.45, 7.18),
+        controller.analysis,
+      ),
+      isTrue,
+    );
+
+    controller.dispose();
+
+    // Persistence round-trip preserves isCityMatch & cities
+    final reloaded = GameController(locationService: _FakeLocationService());
+    await reloaded.initialize();
+    final reloadedQ = reloaded.activeGame.questions.single as MatchingQuestion;
+    expect(reloadedQ.isCityBoundaryMatch, isTrue);
+    expect(reloadedQ.isDistrictMatch, isFalse);
+    expect(reloadedQ.costKey, 'matching:city');
+    expect(reloaded.activeGame.cities.length, 2);
+    reloaded.dispose();
+  });
+
+  test('GameStorageService cached serialization accurately persists multiple updated games',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = GameStorageService();
+    final g1 = JetLagGame.createDefault(id: 'g1', name: 'Untouched Alpha').copyWith(
+      updatedAt: DateTime(2026, 6, 1, 10),
+      gameAreaPoints: const [
+        GeoPoint(47.37, 8.53),
+        GeoPoint(47.38, 8.53),
+        GeoPoint(47.38, 8.55),
+      ],
+    );
+    var g2 = JetLagGame.createDefault(id: 'g2', name: 'Updated Beta').copyWith(
+      updatedAt: DateTime(2026, 6, 1, 11),
+    );
+
+    await store.saveAll([g1, g2], g2.id);
+    g2 = g2.copyWith(
+      name: 'Updated Beta v2',
+      updatedAt: DateTime(2026, 6, 1, 12),
+    );
+    await store.saveAll([g1, g2], g2.id);
+
+    final loaded = await store.loadAll();
+    expect(loaded.activeGameId, 'g2');
+    expect(loaded.games.length, 2);
+    expect(loaded.games.first.id, 'g2');
+    expect(loaded.games.first.name, 'Updated Beta v2');
+    expect(loaded.games.last.id, 'g1');
+    expect(loaded.games.last.gameAreaPoints.length, 3);
   });
 }
