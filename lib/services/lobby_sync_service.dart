@@ -45,6 +45,8 @@ class LobbyControlEvent {
     this.roundHistory,
     this.debugModeEnabled,
     this.newRoomCode,
+    this.leftPlayerId,
+    this.newHostId,
   });
 
   final String action;
@@ -60,6 +62,8 @@ class LobbyControlEvent {
   final List<RoundRecord>? roundHistory;
   final bool? debugModeEnabled;
   final String? newRoomCode;
+  final String? leftPlayerId;
+  final String? newHostId;
 
   String get effectiveEventId =>
       eventId.isNotEmpty ? eventId : '$action:$roundNumber:$ts:$senderId';
@@ -84,6 +88,10 @@ class LobbyControlEvent {
         if (debugModeEnabled != null) 'debugModeEnabled': debugModeEnabled,
         if (newRoomCode != null && newRoomCode!.isNotEmpty)
           'newRoomCode': newRoomCode,
+        if (leftPlayerId != null && leftPlayerId!.isNotEmpty)
+          'leftPlayerId': leftPlayerId,
+        if (newHostId != null && newHostId!.isNotEmpty)
+          'newHostId': newHostId,
       };
 
   static LobbyControlEvent? fromJson(
@@ -135,6 +143,8 @@ class LobbyControlEvent {
       roundHistory: roundHistory,
       debugModeEnabled: debugMode,
       newRoomCode: json['newRoomCode'] as String?,
+      leftPlayerId: json['leftPlayerId'] as String?,
+      newHostId: json['newHostId'] as String?,
     );
   }
 }
@@ -497,6 +507,7 @@ class LobbySyncService {
     List<HiderCard> cards = const [],
     String clientId = '',
     String batchId = '',
+    int? roundNumber,
     String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,
   }) async {
     if (roomCode.trim().isEmpty) {
@@ -506,6 +517,7 @@ class LobbySyncService {
       final payload = jsonEncode({
         'kind': 'questions_sync',
         'ts': DateTime.now().millisecondsSinceEpoch,
+        'roundNumber': ?roundNumber,
         if (clientId.isNotEmpty) 'clientId': clientId,
         if (batchId.isNotEmpty) 'batchId': batchId,
         'questions': questions.map((q) => q.toJson()).toList(),
@@ -554,6 +566,7 @@ class LobbySyncService {
     required List<HiderCard> cards,
     String clientId = '',
     String batchId = '',
+    int? roundNumber,
     String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,
   }) async {
     if (roomCode.trim().isEmpty) {
@@ -563,6 +576,7 @@ class LobbySyncService {
       final payload = jsonEncode({
         'kind': 'cards_sync',
         'ts': DateTime.now().millisecondsSinceEpoch,
+        'roundNumber': ?roundNumber,
         if (clientId.isNotEmpty) 'clientId': clientId,
         if (batchId.isNotEmpty) 'batchId': batchId,
         'cards': cards.map((c) => c.toJson()).toList(),
@@ -614,11 +628,14 @@ class LobbySyncService {
       return const LobbyPublishResult.failure('Enter a lobby room code first.');
     }
     try {
-      final nowMs = DateTime.now().millisecondsSinceEpoch;
-      final updatedPlayer = player.copyWith(updatedAtEpochMs: nowMs);
+      final rawNowMs = DateTime.now().millisecondsSinceEpoch;
+      final effectiveUpdatedMs =
+          player.updatedAtEpochMs > rawNowMs ? player.updatedAtEpochMs : rawNowMs;
+      final updatedPlayer =
+          player.copyWith(updatedAtEpochMs: effectiveUpdatedMs);
       final payload = jsonEncode({
         'kind': 'player_presence',
-        'ts': nowMs,
+        'ts': effectiveUpdatedMs,
         'player': updatedPlayer.toJson(),
       });
 
@@ -744,6 +761,38 @@ class LobbySyncService {
       return const LobbyPublishResult.success();
     } catch (e) {
       return LobbyPublishResult.failure('Lobby control publish failed: $e');
+    }
+  }
+
+  /// Removes a player's presence entry from the Firebase room on leave.
+  Future<LobbyPublishResult> removePlayerPresence({
+    required String roomCode,
+    required String playerId,
+    String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,
+  }) async {
+    if (roomCode.trim().isEmpty ||
+        playerId.trim().isEmpty ||
+        !isFirebaseUrl(relayBaseUrl)) {
+      return const LobbyPublishResult.success();
+    }
+    try {
+      final res = await _client
+          .delete(
+            _firebaseRoomUri(
+              relayBaseUrl,
+              roomCode,
+              subpath: 'players/${_safeFirebaseKey(playerId)}',
+            ),
+          )
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        return const LobbyPublishResult.success();
+      }
+      return LobbyPublishResult.failure(
+        'Leave presence delete returned HTTP ${res.statusCode}.',
+      );
+    } catch (e) {
+      return LobbyPublishResult.failure('Leave presence delete failed: $e');
     }
   }
 
@@ -937,6 +986,14 @@ class LobbySyncService {
                 latestCardsClientId = null;
                 latestCardsBatchId = null;
                 latestPlayersById.clear();
+              } else if (parsed.action == 'player_left') {
+                final leftId = parsed.leftPlayerId ?? parsed.senderId;
+                if (leftId.isNotEmpty) {
+                  final prev = latestPlayersById[leftId];
+                  if (prev != null && prev.updatedAtEpochMs <= parsed.ts) {
+                    latestPlayersById.remove(leftId);
+                  }
+                }
               }
             }
           }
@@ -1058,6 +1115,7 @@ class LobbySyncService {
 
       final controlEvents = <LobbyControlEvent>[];
       var latestRoundOverTs = -1;
+      var latestRoundOverRound = 0;
       final controlsNode = root['controls'];
       if (controlsNode is Map<String, dynamic>) {
         for (final val in controlsNode.values) {
@@ -1068,11 +1126,20 @@ class LobbySyncService {
               if (parsed.action == 'round_over' &&
                   parsed.ts > latestRoundOverTs) {
                 latestRoundOverTs = parsed.ts;
+                latestRoundOverRound = parsed.roundNumber;
               }
             }
           }
         }
         controlEvents.sort((a, b) => a.ts.compareTo(b.ts));
+      }
+
+      bool isNodeForCurrentRound(Map<String, dynamic> node, int nodeTs) {
+        final nodeRound = (node['roundNumber'] as num?)?.toInt();
+        if (nodeRound != null && latestRoundOverRound > 0) {
+          return nodeRound >= latestRoundOverRound;
+        }
+        return nodeTs >= latestRoundOverTs;
       }
 
       List<TrackedQuestion>? sharedQuestions;
@@ -1086,14 +1153,21 @@ class LobbySyncService {
       final qNode = root['questions'];
       if (qNode is Map<String, dynamic>) {
         final qTs = (qNode['ts'] as num?)?.toInt() ?? 0;
-        if (qTs >= latestRoundOverTs) {
+        if (isNodeForCurrentRound(qNode, qTs)) {
           final rawList = qNode['questions'];
-          if (rawList is List<dynamic>) {
-            sharedQuestions = [
-              for (final item in rawList)
-                if (item is Map<String, dynamic>)
-                  TrackedQuestion.fromJson(item),
-            ];
+          // Firebase RTDB strips empty arrays (`[]`), so a valid sync envelope
+          // without a 'questions' field represents an intentionally cleared [].
+          final hasQuestionsEnvelope = qNode['kind'] == 'questions_sync' ||
+              qNode['batchId'] != null ||
+              qTs > 0;
+          if (rawList is List<dynamic> || hasQuestionsEnvelope) {
+            sharedQuestions = rawList is List<dynamic>
+                ? [
+                    for (final item in rawList)
+                      if (item is Map<String, dynamic>)
+                        TrackedQuestion.fromJson(item),
+                  ]
+                : const <TrackedQuestion>[];
             sharedQuestionsUpdatedAtMs = qTs;
             sharedQuestionsClientId = qNode['clientId'] as String?;
             sharedQuestionsBatchId = qNode['batchId'] as String?;
@@ -1114,13 +1188,18 @@ class LobbySyncService {
       final cNode = root['cards'];
       if (cNode is Map<String, dynamic>) {
         final cTs = (cNode['ts'] as num?)?.toInt() ?? 0;
-        if (cTs >= latestRoundOverTs) {
+        if (isNodeForCurrentRound(cNode, cTs)) {
           final rawCards = cNode['cards'];
-          if (rawCards is List<dynamic>) {
-            sharedCards = [
-              for (final c in rawCards)
-                if (c is Map<String, dynamic>) HiderCard.fromJson(c),
-            ];
+          final hasCardsEnvelope = cNode['kind'] == 'cards_sync' ||
+              cNode['batchId'] != null ||
+              cTs > 0;
+          if (rawCards is List<dynamic> || hasCardsEnvelope) {
+            sharedCards = rawCards is List<dynamic>
+                ? [
+                    for (final c in rawCards)
+                      if (c is Map<String, dynamic>) HiderCard.fromJson(c),
+                  ]
+                : const <HiderCard>[];
             sharedCardsUpdatedAtMs = cTs;
             sharedCardsClientId = cNode['clientId'] as String?;
             sharedCardsBatchId = cNode['batchId'] as String?;

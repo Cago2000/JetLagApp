@@ -203,6 +203,8 @@ class JetLagGame {
     required this.cards,
     this.runLastStartedAtEpochMs,
     this.hidingStation,
+    this.endgameStation,
+    this.endgameBeforeQuestionIds = const {},
     this.stationSourceMode = StationSourceMode.api,
     this.apiStations = const [],
     this.customStations = const [],
@@ -255,6 +257,8 @@ class JetLagGame {
   final int? runLastStartedAtEpochMs;
   final List<HiderCard> cards;
   final GeoPoint? hidingStation;
+  final GeoPoint? endgameStation;
+  final Set<String> endgameBeforeQuestionIds;
   final StationSourceMode stationSourceMode;
   final List<TrainStation> apiStations;
   final List<TrainStation> customStations;
@@ -300,11 +304,41 @@ class JetLagGame {
     return 'Draw ${effectiveBaseDrawCount(type) * m}, Keep ${effectiveBaseKeepCount(type) * m}';
   }
 
-  bool isQuestionKeyEnabled(String key) => QuestionCatalog.isKeyEnabledForSize(
-        key,
-        size,
-        disabledKeys: disabledQuestionKeys,
-      );
+  /// `true` when only a single city boundary is selected (so `Matching -> City`
+  /// is not meaningful and stays hidden from Custom Questions & Question sheet).
+  bool get isSingleCityRegion =>
+      selectedRegions.length == 1 && selectedRegions.first.isCityPlace;
+
+  /// `true` when the active play region can support the `Matching -> City`
+  /// question (multiple cities or an aggregate non-city region).
+  bool get supportsCityMatchingQuestion => !isSingleCityRegion;
+
+  bool isCatalogItemAvailableForRegion(QuestionCatalogItem item) =>
+      supportsCityMatchingQuestion ||
+      item.key != TrackedQuestion.cityMatchingCostKey();
+
+  List<QuestionCatalogItem> get availableCatalogItems => [
+        for (final item in QuestionCatalog.items)
+          if (isCatalogItemAvailableForRegion(item)) item,
+      ];
+
+  List<QuestionCatalogItem> availableCatalogItemsForType(QuestionType type) =>
+      [
+        for (final item in QuestionCatalog.itemsForType(type))
+          if (isCatalogItemAvailableForRegion(item)) item,
+      ];
+
+  bool isQuestionKeyEnabled(String key) {
+    if (!supportsCityMatchingQuestion &&
+        key == TrackedQuestion.cityMatchingCostKey()) {
+      return false;
+    }
+    return QuestionCatalog.isKeyEnabledForSize(
+      key,
+      size,
+      disabledKeys: disabledQuestionKeys,
+    );
+  }
 
   List<double> get enabledRadarPresetsMeters => [
         for (final d in QuestionCatalog.allRadarDistancesMeters)
@@ -349,9 +383,9 @@ class JetLagGame {
 
   bool hasDataForMatchingLandmarkCategory(MeasuringCategory category) =>
       category == MeasuringCategory.railStation
-          ? (activeStations.isNotEmpty ||
-              landmarksForCategory(category).isNotEmpty)
-          : landmarksForCategory(category).isNotEmpty;
+          ? (activeStations.length >= 2 ||
+              landmarksForCategory(category).length >= 2)
+          : landmarksForCategory(category).length >= 2;
 
   List<MeasuringCategory> get availableMatchingLandmarkCategories => [
         for (final c in enabledMatchingLandmarkCategories)
@@ -362,7 +396,7 @@ class JetLagGame {
       isQuestionKeyEnabled(TrackedQuestion.districtMatchingCostKey());
 
   bool get hasDistrictMatchingData =>
-      isDistrictMatchingEnabled && districts.isNotEmpty;
+      isDistrictMatchingEnabled && districts.length >= 2;
 
   /// Constituent city boundaries for City matching and `[City]-[District]` pin labels.
   /// Prefers Overpass-loaded cities inside regions; falls back to multiple city
@@ -395,13 +429,18 @@ class JetLagGame {
 
   bool get hasCommercialAirportMatchingData =>
       isCommercialAirportMatchingEnabled &&
-      landmarksForCategory(MeasuringCategory.commercialAirport).isNotEmpty;
+      landmarksForCategory(MeasuringCategory.commercialAirport).length >= 2;
 
   bool get isStationNameLengthMatchingEnabled =>
       isQuestionKeyEnabled(TrackedQuestion.stationNameLengthMatchingCostKey());
 
   bool get hasStationNameLengthMatchingData =>
-      isStationNameLengthMatchingEnabled && activeStations.isNotEmpty;
+      isStationNameLengthMatchingEnabled &&
+      {
+        for (final s in activeStations)
+          MatchingQuestion.stationNameLength(s.name),
+      }.length >=
+          2;
 
   List<TentacleCategory> get enabledTentacleCategories => [
         for (final c in TentacleCategory.values)
@@ -422,10 +461,10 @@ class JetLagGame {
   int get effectivePhotoTimeLimitMinutes => size == GameSize.large ? 20 : 10;
 
   bool hasAnyEnabledQuestion(QuestionType type) =>
-      QuestionCatalog.itemsForType(type)
+      availableCatalogItemsForType(type)
           .any((item) => isQuestionKeyEnabled(item.key));
 
-  int get enabledQuestionCount => QuestionCatalog.items
+  int get enabledQuestionCount => availableCatalogItems
       .where((item) => isQuestionKeyEnabled(item.key))
       .length;
 
@@ -579,6 +618,9 @@ class JetLagGame {
     List<HiderCard>? cards,
     GeoPoint? hidingStation,
     bool clearHidingStation = false,
+    GeoPoint? endgameStation,
+    bool clearEndgame = false,
+    Set<String>? endgameBeforeQuestionIds,
     StationSourceMode? stationSourceMode,
     List<TrainStation>? apiStations,
     List<TrainStation>? customStations,
@@ -629,6 +671,10 @@ class JetLagGame {
         hidingStation: clearHidingStation
             ? null
             : (hidingStation ?? this.hidingStation),
+        endgameStation:
+            clearEndgame ? null : (endgameStation ?? this.endgameStation),
+        endgameBeforeQuestionIds:
+            endgameBeforeQuestionIds ?? this.endgameBeforeQuestionIds,
         stationSourceMode: stationSourceMode ?? this.stationSourceMode,
         apiStations: apiStations ?? this.apiStations,
         customStations: customStations ?? this.customStations,
@@ -688,6 +734,9 @@ class JetLagGame {
         'runLastStartedAtEpochMs': runLastStartedAtEpochMs,
         'cards': cards.map((c) => c.toJson()).toList(),
         'hidingStation': hidingStation?.toJson(),
+        if (endgameStation != null) 'endgameStation': endgameStation!.toJson(),
+        if (endgameBeforeQuestionIds.isNotEmpty)
+          'endgameBeforeQuestionIds': endgameBeforeQuestionIds.toList(),
         'stationSourceMode': stationSourceMode.name,
         'apiStations': apiStations.map((s) => s.toJson()).toList(),
         'customStations': customStations.map((s) => s.toJson()).toList(),
@@ -803,6 +852,13 @@ class JetLagGame {
       hidingStation: json['hidingStation'] != null
           ? GeoPoint.fromJson(json['hidingStation'] as Map<String, dynamic>)
           : null,
+      endgameStation: json['endgameStation'] != null
+          ? GeoPoint.fromJson(json['endgameStation'] as Map<String, dynamic>)
+          : null,
+      endgameBeforeQuestionIds:
+          (json['endgameBeforeQuestionIds'] as List<dynamic>? ?? const [])
+              .map((e) => e.toString())
+              .toSet(),
       stationSourceMode: StationSourceMode.values.firstWhere(
         (m) => m.name == json['stationSourceMode'],
         orElse: () => StationSourceMode.api,

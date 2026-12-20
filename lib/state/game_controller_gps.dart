@@ -17,6 +17,11 @@ mixin _GameControllerGps on _GameControllerBase {
       return _mockGpsLocation;
     }
 
+    if (isHeadlessBackground &&
+        !await _locationService.hasLocationPermission()) {
+      return null;
+    }
+
     _isLocating = true;
     _locationError = null;
     _notifyWithoutOverlayInvalidation();
@@ -47,6 +52,14 @@ mixin _GameControllerGps on _GameControllerBase {
   Future<void> setGpsSharingEnabled(bool enabled) async {
     _gpsSharingEnabled = enabled;
     _gpsSharingOptedOut = !enabled;
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        lobby: _activeGame.lobby.copyWith(
+          gpsSharingEnabled: enabled,
+          gpsSharingOptedOut: !enabled,
+        ),
+      ),
+    );
     if (!enabled) {
       await _stopBackgroundLocationTracking();
       notifyListeners();
@@ -60,13 +73,19 @@ mixin _GameControllerGps on _GameControllerBase {
     await publishLobbyPresence();
   }
 
+  @override
   bool get _shouldRunBackgroundLocationTracking {
     if (_isDisposed || _useMockGps) return false;
-    if (_activeGame.phase == GamePhase.gameOver) return false;
+    if (_activeGame.phase == GamePhase.setup ||
+        _activeGame.phase == GamePhase.gameOver) {
+      return false;
+    }
     final l = _activeGame.lobby;
-    if (!l.enabled || l.roomCode.trim().isEmpty) return false;
+    if (!l.enabled || !l.liveSyncEnabled || l.roomCode.trim().isEmpty) {
+      return false;
+    }
     if (_gpsSharingEnabled) return true;
-    if (_gpsSharingOptedOut || !l.liveSyncEnabled) return false;
+    if (_gpsSharingOptedOut) return false;
     return _activeGame.phase == GamePhase.hiding ||
         _activeGame.phase == GamePhase.selectingZone ||
         _activeGame.phase == GamePhase.playing;
@@ -132,6 +151,14 @@ mixin _GameControllerGps on _GameControllerBase {
           _locationStreamSub = null;
           if (!_isDisposed) notifyListeners();
         },
+      );
+      _syncForegroundLobbyService(
+        _activeGame.lobby,
+        _activeGame.lobby.enabled &&
+            _activeGame.lobby.liveSyncEnabled &&
+            _activeGame.lobby.roomCode.trim().isNotEmpty &&
+            _activeGame.phase != GamePhase.setup &&
+            _activeGame.phase != GamePhase.gameOver,
       );
       notifyListeners();
     } finally {

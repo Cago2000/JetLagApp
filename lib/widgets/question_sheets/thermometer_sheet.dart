@@ -141,6 +141,8 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
               label: 'Start Point (A)',
               point: start,
               isDraftSet: start != null,
+              isLocked: widget.controller.isDraftThermoStartLocked,
+              onUnlock: widget.controller.unlockDraftThermoStart,
               emptyHint: end != null && _targetDistanceMeters != null
                   ? 'Not set (Min ${GeoMath.formatMeters(_targetDistanceMeters!)} from B)'
                   : 'Not set',
@@ -148,7 +150,7 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
               onUseGps: () async {
                 final gps = await widget.controller.fetchCurrentLocation();
                 if (gps != null) {
-                  widget.controller.setDraftThermoStart(gps);
+                  widget.controller.setDraftThermoStart(gps, lockFromGps: true);
                 }
               },
               onPickOnMap: () {

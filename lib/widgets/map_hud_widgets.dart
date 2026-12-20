@@ -770,16 +770,23 @@ class QuestionPreviewBanner extends StatelessWidget {
     required this.previewType,
     required this.controller,
     required this.onGoBack,
+    this.onRefreshGps,
   });
 
   final QuestionMapPreviewType previewType;
   final GameController controller;
   final VoidCallback onGoBack;
+  final VoidCallback? onRefreshGps;
 
   String _title() {
     switch (previewType) {
       case QuestionMapPreviewType.radar:
         final r = controller.draftRadarRadiusMeters;
+        if (controller.draftRadarIsCustom) {
+          return r != null && r > 0
+              ? 'Previewing Radar (${GeoMath.formatMeters(r)} — tap map to resize)'
+              : 'Previewing Radar (tap map to set size)';
+        }
         return r != null && r > 0
             ? 'Previewing Radar (${GeoMath.formatMeters(r)})'
             : 'Previewing Radar';
@@ -863,6 +870,31 @@ class QuestionPreviewBanner extends StatelessWidget {
                   ),
                 ),
               ),
+              if (onRefreshGps != null) ...[
+                const SizedBox(width: 4),
+                IconButton.filledTonal(
+                  key: const Key('preview_refresh_gps_btn'),
+                  style: isJetLag
+                      ? IconButton.styleFrom(
+                          backgroundColor: jetLagLightBlueTagColor,
+                          foregroundColor: Colors.white,
+                        )
+                      : null,
+                  tooltip: 'Update GPS pin',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: controller.isLocating ? null : onRefreshGps,
+                  icon: controller.isLocating
+                      ? SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: bannerFg,
+                          ),
+                        )
+                      : const Icon(Icons.my_location, size: 18),
+                ),
+              ],
               const SizedBox(width: 4),
               IconButton.filledTonal(
                 style: isJetLag
@@ -957,6 +989,10 @@ class PlacementBanner extends StatelessWidget {
           'Tap map to set radar',
           controller.draftRadarRadiusMeters,
         ),
+      MapPlacementTool.radarEdge => withOptionalMeters(
+          'Tap map to set radar size',
+          controller.draftRadarRadiusMeters,
+        ),
       MapPlacementTool.thermometerStart => withOptionalMeters(
           'Tap map to set point A',
           controller.draftThermoTargetMeters,
@@ -1010,7 +1046,8 @@ class PlacementBanner extends StatelessWidget {
         tool == MapPlacementTool.customStation;
 
     final Widget singleTrailingAction = switch (tool) {
-      MapPlacementTool.radarCenter => returnButton(onReopenRadar),
+      MapPlacementTool.radarCenter ||
+      MapPlacementTool.radarEdge => returnButton(onReopenRadar),
       MapPlacementTool.thermometerStart ||
       MapPlacementTool.thermometerEnd => returnButton(onReopenThermo),
       MapPlacementTool.measuringSeeker => returnButton(onReopenSeekerTarget),

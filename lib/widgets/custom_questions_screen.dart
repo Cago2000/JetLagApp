@@ -110,13 +110,18 @@ class _CustomQuestionsScreenState extends State<CustomQuestionsScreen> {
         final isJetLag = widget.controller.themeMode == AppThemeMode.jetLag;
         Widget buildScreen(BuildContext pageCtx) {
           final game = widget.controller.activeGame;
-          final totalCount = QuestionCatalog.items.length;
+          final availableItems = game.availableCatalogItems;
+          final availableKeys = {for (final i in availableItems) i.key};
+          final totalCount = availableItems.length;
           final enabledCount = game.enabledQuestionCount;
           final theme = Theme.of(pageCtx);
           final isDark = theme.brightness == Brightness.dark;
           final expectedKeys = _expectedKeysFor(_selectedPresetId);
           final activePresetId = (expectedKeys != null &&
-                  setEquals(game.disabledQuestionKeys, expectedKeys))
+                  setEquals(
+                    game.disabledQuestionKeys.intersection(availableKeys),
+                    expectedKeys.intersection(availableKeys),
+                  ))
               ? _selectedPresetId
               : null;
 
@@ -218,7 +223,7 @@ class _CustomQuestionsScreenState extends State<CustomQuestionsScreen> {
     final game = widget.controller.activeGame;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final items = QuestionCatalog.itemsForType(type);
+    final items = game.availableCatalogItemsForType(type);
     final enabledInType =
         items.where((i) => game.isQuestionKeyEnabled(i.key)).length;
     final allEnabled = enabledInType == items.length;

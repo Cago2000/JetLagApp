@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:latlong2/latlong.dart' hide Path;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -15,6 +17,7 @@ import 'package:jetlag_app/models/lobby_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
 import 'package:jetlag_app/models/station_models.dart';
 import 'package:jetlag_app/services/elevation_service.dart';
+import 'package:jetlag_app/services/game_storage_service.dart';
 import 'package:jetlag_app/services/game_transfer_service.dart';
 import 'package:jetlag_app/services/landmark_search_service.dart';
 import 'package:jetlag_app/services/lobby_sync_service.dart';
@@ -22,6 +25,8 @@ import 'package:jetlag_app/services/local_notification_service.dart';
 import 'package:jetlag_app/services/location_service.dart';
 import 'package:jetlag_app/services/region_search_service.dart';
 import 'package:jetlag_app/state/game_controller.dart';
+import 'package:jetlag_app/widgets/cached_data_screen.dart';
+import 'package:jetlag_app/widgets/custom_questions_screen.dart';
 import 'package:jetlag_app/widgets/map_hud_widgets.dart';
 import 'package:jetlag_app/widgets/question_sheets/question_sheet_common.dart';
 import 'package:jetlag_app/widgets/station_sheet.dart';
@@ -452,12 +457,11 @@ void main() {
     await tester.tap(find.text('Host Lobby'));
     await tester.pumpAndSettle();
 
-    // Enters Game Setup Mode (role selection & Hiding Station are not in Game Setup)
+    // Enters Game Setup Mode (Select Play Region is first; Game Scale follows below)
     expect(find.text('Game Setup'), findsOneWidget);
-    expect(find.text('Game Scale'), findsOneWidget);
+    expect(find.text('Select Play Region'), findsOneWidget);
     expect(find.text('Your Role'), findsNothing);
     expect(find.text('Hiding Station (Optional)'), findsNothing);
-    expect(find.text('Select Play Region'), findsOneWidget);
     expect(find.text('Open Lobby'), findsOneWidget);
 
     // City search panel is shown directly (City / Region, Radius, Polygon selector removed)
@@ -465,6 +469,13 @@ void main() {
     expect(find.text('Radius'), findsNothing);
     expect(find.text('Polygon'), findsNothing);
     expect(find.text('Find'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      find.text('Game Scale'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Game Scale'), findsOneWidget);
 
     await controller.applyRegionPlace(
       RegionPlace(
@@ -2085,15 +2096,26 @@ void main() {
     controller.setShowLandmarkPreviewsOnMap(false);
     await tester.pumpAndSettle();
 
-    // Undo + Redo buttons live only in the Questions tab, not in the Map question bar
+    // Undo, Redo, and Debug Menu are hidden until Host enables Debug Mode
     expect(controller.activeGame.questions.length, 3);
     expect(find.byTooltip('Undo last question'), findsNothing);
     expect(find.byTooltip('Redo question'), findsNothing);
+    expect(find.byTooltip('Debug Menu'), findsNothing);
 
     await tester.tap(find.text('Questions'));
     await tester.pumpAndSettle();
+    expect(find.byTooltip('Undo last question'), findsNothing);
+    expect(find.byTooltip('Redo question'), findsNothing);
+
+    await controller.updateLobbyConfig(
+      enabled: true,
+      isHost: true,
+      debugModeEnabled: true,
+    );
+    await tester.pumpAndSettle();
     expect(find.byTooltip('Undo last question'), findsOneWidget);
     expect(find.byTooltip('Redo question'), findsOneWidget);
+    expect(find.byTooltip('Debug Menu'), findsOneWidget);
 
     await tester.tap(find.byTooltip('Undo last question'));
     await tester.pumpAndSettle();
@@ -2134,14 +2156,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.activeGame.questions.length, 1);
 
-    // Debug Menu is hidden until Host enables Debug Mode; once enabled it uses the styled Group GPS cards
-    expect(find.byTooltip('Debug Menu'), findsNothing);
-    await controller.updateLobbyConfig(
-      enabled: true,
-      isHost: true,
-      debugModeEnabled: true,
-    );
-    await tester.pumpAndSettle();
+    // Open Debug Menu and verify the styled Group GPS cards
     await tester.tap(find.byTooltip('Debug Menu'));
     await tester.pumpAndSettle();
     expect(find.text('Team Group GPS Debug'), findsOneWidget);
@@ -2231,6 +2246,12 @@ void main() {
     expect(controller.lobby.isHost, isTrue);
 
     // Custom Game Size reveals Hiding Time (min) and Hiding Zone Radius (m) right below it
+    await tester.scrollUntilVisible(
+      find.text('Custom'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
     expect(find.text('Hiding Time'), findsNothing);
     expect(find.text('Hiding Zone Radius'), findsNothing);
     await tester.tap(find.text('Custom'));
@@ -2257,9 +2278,12 @@ void main() {
     expect(controller.phase, GamePhase.setup);
     expect(controller.isSetupLocked, isFalse);
 
-    // Load a train station in Game Setup so Hider can pick a legal station zone
+    // Load train stations in Game Setup so Hider can pick a legal station zone
     await controller.setStationSourceMode(StationSourceMode.custom);
-    await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+    await controller.importCustomStationsFromText(
+      'Zurich HB, 47.3779, 8.5402\n'
+      'Oerlikon, 47.4115, 8.5441',
+    );
     await tester.pumpAndSettle();
 
     // 4. Lock Setup & Open Lobby enters the Lobby Waiting Room with Team Roster
@@ -2384,7 +2408,7 @@ void main() {
     controller.dispose();
   });
 
-  testWidgets('Settings shows Round Over only for Hiders with confirmation dialog and returns to Round 2 Lobby',
+  testWidgets('Lobby shows End round for both Seekers and Hiders with confirmation dialog and returns to Round 2 Lobby',
       (WidgetTester tester) async {
     final controller = GameController(
       locationService: _FakeLocationService(),
@@ -2428,20 +2452,39 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Seekers do not see Round Over in Settings
+    // Neither Seeker nor Hider sees Round Over / End round in Settings anymore
     await controller.setRole(PlayerRole.seeker, forceDebug: true);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
     expect(find.text('Round Over'), findsNothing);
+    expect(find.text('End round'), findsNothing);
 
-    // Hiders see Round Over in Settings with confirmation dialog
     await controller.setRole(PlayerRole.hider, forceDebug: true);
     await tester.pumpAndSettle();
-    expect(find.text('Round Over'), findsOneWidget);
+    expect(find.text('Round Over'), findsNothing);
+    expect(find.text('End round'), findsNothing);
 
-    // Tapping Round Over -> Cancel prevents accidental round end
-    await tester.tap(find.text('Round Over'));
+    // Seekers and Hiders both see End round inside the Lobby sheet during active play
+    await controller.setRole(PlayerRole.seeker, forceDebug: true);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Lobby & Group GPS'));
+    await tester.pumpAndSettle();
+    final endRoundBtn = find.text('End round');
+    await tester.scrollUntilVisible(
+      endRoundBtn,
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pumpAndSettle();
+    expect(endRoundBtn, findsOneWidget);
+
+    // Switch to Hider -> still sees End round, Cancel stays in Round 1, Confirm opens Add time bonus
+    await controller.setRole(PlayerRole.hider, forceDebug: true);
+    await tester.pumpAndSettle();
+    expect(endRoundBtn, findsOneWidget);
+
+    await tester.tap(endRoundBtn);
     await tester.pumpAndSettle();
     expect(find.text('End Round 1?'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
@@ -2449,11 +2492,15 @@ void main() {
     expect(controller.phase, GamePhase.playing);
     expect(controller.roundNumber, 1);
 
-    // Tapping Round Over -> Confirm Round Over opens Add Time Bonus screen,
-    // then tapping Finish Round saves the bonus-adjusted round and moves to Round 2 Lobby
-    await tester.tap(find.text('Round Over'));
+    await tester.tap(endRoundBtn);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Confirm Round Over'));
+    final cancelCenter = tester.getCenter(find.text('Cancel'));
+    final confirmFinder = find.text('Confirm');
+    expect(confirmFinder, findsOneWidget);
+    final confirmCenter = tester.getCenter(confirmFinder);
+    expect(cancelCenter.dx, lessThan(confirmCenter.dx));
+    expect((cancelCenter.dy - confirmCenter.dy).abs(), lessThan(4));
+    await tester.tap(confirmFinder);
     await tester.pumpAndSettle();
 
     expect(find.text('Add time bonus'), findsOneWidget);
@@ -2810,7 +2857,19 @@ void main() {
     expect(find.text('80.0 km (50 mi)'), findsNothing);
 
     // Select Custom -> Configure Questions button appears, but question toggles stay off main page
+    await tester.scrollUntilVisible(
+      find.text('Custom'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Custom'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.textContaining('Configure Questions'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pumpAndSettle();
     expect(find.textContaining('Configure Questions'), findsOneWidget);
     expect(find.text('80.0 km (50 mi)'), findsNothing);
@@ -3641,6 +3700,16 @@ void main() {
             GeoPoint(47.385, 8.530),
           ],
         ),
+        DistrictBoundary(
+          id: 'd2',
+          name: 'Kreis 2',
+          points: [
+            GeoPoint(47.350, 8.520),
+            GeoPoint(47.350, 8.545),
+            GeoPoint(47.369, 8.545),
+            GeoPoint(47.369, 8.520),
+          ],
+        ),
       ],
       cachedLandmarks: const {
         'hospital': [
@@ -3830,8 +3899,9 @@ void main() {
     // 3. Matching District: outlines current district ("Kreis 1"), hides panel & layers, Return returns to District
     await tester.tap(find.text('Matching'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('District'));
+    await tester.tap(find.text('District & City'));
     await tester.pumpAndSettle();
+    expect(find.text('Matching: District'), findsOneWidget);
     expect(find.textContaining('Seeker district: Kreis 1'), findsOneWidget);
     await tester.tap(
       find.descendant(
@@ -4265,6 +4335,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.activeGame.questions.length, 2);
 
+    // Question delete, undo, and redo buttons are hidden when Debug Mode is off
+    expect(find.byIcon(Icons.delete_outline), findsNothing);
+    expect(find.byTooltip('Undo last question'), findsNothing);
+    expect(find.byTooltip('Redo question'), findsNothing);
+
+    // Turning Debug Mode on in Lobby reveals the delete option on question cards
+    await controller.updateLobbyConfig(enabled: true, debugModeEnabled: true);
+    await tester.pumpAndSettle();
+
     // Delete every question using the per-card trash icon until empty
     await tester.tap(find.byIcon(Icons.delete_outline).first);
     await tester.pumpAndSettle();
@@ -4644,11 +4723,9 @@ void main() {
 
     expect(find.text('Question Randomized'), findsNothing);
 
-    // Hider pressing Round Over moves Seekers to the Time Bonus waiting page,
-    // and finishing the round advances everyone to Round 2 Lobby.
-    await hider.beginRoundOverTimeBonus(baseElapsedSeconds: 90);
-    expect(hider.phase, GamePhase.endingRound);
-    await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+    // Seeker (or Hider) pressing End round moves Seekers to the Time Bonus waiting page
+    // and Hiders to the Add Time Bonus screen, then finishing advances everyone to Round 2 Lobby.
+    await seeker.beginRoundOverTimeBonus(baseElapsedSeconds: 90);
     await tester.pumpAndSettle();
     expect(seeker.phase, GamePhase.endingRound);
     expect(find.text('Round 1 Over'), findsOneWidget);
@@ -4656,6 +4733,8 @@ void main() {
       find.text('Waiting for Hiders to add time bonus...'),
       findsOneWidget,
     );
+    await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+    expect(hider.phase, GamePhase.endingRound);
 
     await hider.endRoundAndPrepareNextRound(
       bonusMinutes: 3,
@@ -4854,7 +4933,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // End Game panel appears below GPS in Lobby
+    // End Game panel appears below GPS in Lobby between rounds with updated description
     final endGameFinder = find.text('End Game');
     await tester.scrollUntilVisible(
       endGameFinder,
@@ -4864,12 +4943,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('GPS'), findsOneWidget);
     expect(find.text('Game Session'), findsOneWidget);
+    expect(find.text('Finish game & show top 3 runs'), findsOneWidget);
     expect(endGameFinder, findsOneWidget);
 
-    // Tapping End Game shows safety confirmation dialog; Cancel stays in Lobby
+    // Tapping End Game shows safety confirmation dialog without mentioning Firebase; Cancel stays in Lobby
     await tester.tap(endGameFinder);
     await tester.pumpAndSettle();
     expect(find.text('End Game?'), findsOneWidget);
+    expect(find.textContaining('Firebase'), findsNothing);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(controller.phase, GamePhase.lobby);
@@ -4944,6 +5025,12 @@ void main() {
     await tester.pumpAndSettle();
 
     // Switch to Custom Game and toggle Expert Mode ON
+    await tester.scrollUntilVisible(
+      find.text('Custom'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Custom'));
     await tester.pumpAndSettle();
 
@@ -5336,11 +5423,12 @@ void main() {
     final info = controller.localLocationInfo(const GeoPoint(51.445, 6.99));
     expect(info.placeLabel, 'Essen-Frohnhausen');
 
-    // Open Matching sheet -> City is available -> Preview on Map shows City outline & title
+    // Open Matching sheet -> District (1 entry) is omitted so District & City opens City directly -> Preview on Map shows City outline & title
     await tester.tap(find.text('Matching'));
     await tester.pumpAndSettle();
-    expect(find.text('City'), findsOneWidget);
-    await tester.tap(find.text('City'));
+    expect(find.text('District & City'), findsOneWidget);
+    expect(find.text('City'), findsNothing);
+    await tester.tap(find.text('District & City'));
     await tester.pumpAndSettle();
     expect(find.text('Matching: City'), findsOneWidget);
     expect(find.text('Seeker city: Essen'), findsOneWidget);
@@ -5595,8 +5683,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Cached Data'), findsOneWidget);
-    await tester.tap(find.text('Cached Data'));
+    expect(find.text('Cached Data & Lobbies'), findsOneWidget);
+    await tester.tap(find.text('Cached Data & Lobbies'));
     await tester.pumpAndSettle();
 
     expect(find.text('Essen'), findsOneWidget);
@@ -5640,6 +5728,666 @@ void main() {
 
     expect(controller.cachedRegions, isEmpty);
     expect(find.text('No cached regions or cities yet.'), findsOneWidget);
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Main menu GitHub link, non-host Leave Lobby, single-city setup order, and Thermometer GPS lock/preview',
+      (WidgetTester tester) async {
+    // 1. Main menu renders GitHub link
+    final menuCtrl = GameController(locationService: _FakeLocationService());
+    await menuCtrl.initialize();
+    await tester.pumpWidget(
+      JetLagApp(
+        key: const ValueKey('gh_menu_app'),
+        controller: menuCtrl,
+        startOnMainMenu: true,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) =>
+            const SizedBox.expand(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('main_menu_github_link')),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.byKey(const Key('main_menu_github_link')), findsOneWidget);
+    expect(find.text('github.com/Cago2000/JetLagApp'), findsOneWidget);
+
+    // 2. Single-city region puts Select Play Region first and hides Matching -> City in Custom Questions
+    await menuCtrl.applyRegionPlace(
+      const RegionPlace(
+        id: 'city_single',
+        name: 'Zurich',
+        displayName: 'Zurich',
+        placeType: 'city',
+        center: GeoPoint(47.3769, 8.5417),
+        boundaryPolygon: [
+          GeoPoint(47.35, 8.50),
+          GeoPoint(47.40, 8.50),
+          GeoPoint(47.40, 8.58),
+          GeoPoint(47.35, 8.58),
+        ],
+        hasExactPolygon: true,
+      ),
+      replaceExisting: true,
+    );
+    await menuCtrl.setCustomGameSizeSettings(hidingMinutes: 45);
+    await menuCtrl.setGameSize(GameSize.custom);
+
+    await tester.tap(find.text('Host Lobby'));
+    await tester.pumpAndSettle();
+    final regionTop = tester.getTopLeft(find.text('Select Play Region')).dy;
+    await tester.scrollUntilVisible(
+      find.text('Game Scale'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Select Play Region'), findsOneWidget);
+    expect(regionTop, lessThan(250));
+
+    await tester.scrollUntilVisible(
+      find.textContaining('Configure Questions'),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(find.textContaining('Configure Questions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Configure Questions'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CustomQuestionsScreen), findsOneWidget);
+
+    final qScroll = find.byType(Scrollable).first;
+    await tester.scrollUntilVisible(find.text('Matching'), 300, scrollable: qScroll);
+    await tester.scrollUntilVisible(
+      find.widgetWithText(SwitchListTile, 'District'),
+      200,
+      scrollable: qScroll,
+    );
+    expect(find.widgetWithText(SwitchListTile, 'District'), findsOneWidget);
+    expect(find.text('City'), findsNothing);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    menuCtrl.dispose();
+
+    // 3. Thermometer locks Point A after GPS set, shows preview GPS locator, and Tap Map does not lock
+    final playCtrl = GameController(locationService: _FakeLocationService());
+    await playCtrl.initialize();
+    await playCtrl.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      15000,
+    );
+    await playCtrl.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+    await playCtrl.completeSetup();
+    await playCtrl.setRole(PlayerRole.seeker, forceDebug: true);
+
+    await tester.pumpWidget(
+      JetLagApp(
+        key: const ValueKey('thermo_play_app'),
+        controller: playCtrl,
+        startOnMainMenu: false,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) =>
+            const SizedBox.expand(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Thermo'));
+    await tester.pumpAndSettle();
+
+    // Set Point A via GPS -> Point A locks and preview shows GPS locator
+    await tester.tap(find.byTooltip('Use current GPS').first);
+    await tester.pumpAndSettle();
+    expect(playCtrl.isDraftThermoStartLocked, isTrue);
+    expect(find.byKey(const Key('point_unlock_btn')), findsOneWidget);
+
+    await tester.tap(find.text('Map').last);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('preview_refresh_gps_btn')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('preview_refresh_gps_btn')));
+    await tester.pumpAndSettle();
+    expect(playCtrl.currentLocation, isNotNull);
+    expect(playCtrl.draftThermoEnd, isNull); // Does NOT auto-set Point B
+
+    // Return to Thermometer sheet, unlock Point A, clear, and place via Tap Map -> not locked, no preview locator
+    await tester.tap(find.byTooltip('Return'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('point_unlock_btn')));
+    await tester.pumpAndSettle();
+    expect(playCtrl.isDraftThermoStartLocked, isFalse);
+
+    playCtrl.clearDraftThermo();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tap Map').first);
+    await tester.pumpAndSettle();
+    playCtrl.handleMapTap(const GeoPoint(47.3769, 8.5417));
+    await tester.pumpAndSettle();
+    expect(playCtrl.isDraftThermoStartLocked, isFalse);
+    await tester.tap(find.byTooltip('Return'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Map').last);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('preview_refresh_gps_btn')), findsNothing);
+    playCtrl.dispose();
+
+    // 4. Non-host Leave Lobby button in Lobby room returns cleanly to Main Menu
+    SharedPreferences.setMockInitialValues({});
+    final guestCtrl = GameController(locationService: _FakeLocationService());
+    await guestCtrl.initialize();
+    await guestCtrl.setStationSourceMode(StationSourceMode.custom);
+    await guestCtrl.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+    await guestCtrl.finishHostSetupAndOpenLobby(
+      roomCode: 'JOIN99',
+      publishSetup: false,
+    );
+    await guestCtrl.updateLobbyConfig(
+      isHost: false,
+      liveSyncEnabled: false,
+      playerName: 'Guest',
+    );
+
+    await tester.pumpWidget(
+      JetLagApp(
+        key: const ValueKey('guest_leave_app'),
+        controller: guestCtrl,
+        startOnMainMenu: false,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) =>
+            const SizedBox.expand(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final leaveFinder = find.text('Leave Lobby');
+    await tester.scrollUntilVisible(
+      leaveFinder,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(leaveFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(leaveFinder);
+    await tester.pumpAndSettle();
+    expect(find.text('Leave Lobby?'), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Leave Lobby'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(guestCtrl.phase, GamePhase.setup);
+    expect(guestCtrl.lobby.enabled, isFalse);
+    expect(find.text('Host Lobby'), findsOneWidget);
+    expect(find.textContaining('Resume:'), findsNothing);
+    guestCtrl.dispose();
+
+    // Host also sees Leave Lobby button alongside End Game in Lobby room
+    SharedPreferences.setMockInitialValues({});
+    final hostCtrl = GameController(locationService: _FakeLocationService());
+    await hostCtrl.initialize();
+    await hostCtrl.setStationSourceMode(StationSourceMode.custom);
+    await hostCtrl.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+    await hostCtrl.finishHostSetupAndOpenLobby(
+      roomCode: 'HOST77',
+      publishSetup: false,
+    );
+
+    await tester.pumpWidget(
+      JetLagApp(
+        key: const ValueKey('host_leave_app'),
+        controller: hostCtrl,
+        startOnMainMenu: false,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) =>
+            const SizedBox.expand(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final hostLeaveBtn = find.text('Leave Lobby');
+    await tester.scrollUntilVisible(
+      hostLeaveBtn,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(hostLeaveBtn);
+    await tester.pumpAndSettle();
+    // Host sees wider Leave Lobby button without "Current Lobby" text, and End Game is hidden before Round 1 starts
+    expect(hostLeaveBtn, findsOneWidget);
+    expect(find.text('Current Lobby'), findsNothing);
+    expect(find.text('Leave while keeping this room active.'), findsNothing);
+    expect(find.text('End Game'), findsNothing);
+    expect(
+      tester.getSize(
+        find.ancestor(of: hostLeaveBtn, matching: find.byType(OutlinedButton)),
+      ).width,
+      greaterThan(220),
+    );
+
+    await tester.tap(hostLeaveBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Leave Lobby'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(hostCtrl.phase, GamePhase.setup);
+    expect(hostCtrl.lobby.enabled, isFalse);
+    expect(find.text('Host Lobby'), findsOneWidget);
+    hostCtrl.dispose();
+  });
+
+  testWidgets(
+      'Station Start endgame de-eliminates hiding zone, single-entry matching categories hide, and Custom Radar picks 2nd point on map & preview',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    const stationLoc = GeoPoint(47.3779, 8.5402);
+    const insideWestHalf = GeoPoint(47.3779, 8.5365); // ~280m west of Zurich HB
+
+    final seed = JetLagGame.createDefault(
+      id: 'g_endgame',
+      name: 'Endgame & Matching & Custom Radar',
+      size: GameSize.medium, // 500m hiding zone
+    ).copyWith(
+      role: PlayerRole.seeker,
+      gameAreaPoints: const [
+        GeoPoint(47.365, 8.525),
+        GeoPoint(47.365, 8.560),
+        GeoPoint(47.390, 8.560),
+        GeoPoint(47.390, 8.525),
+      ],
+      stationSourceMode: StationSourceMode.custom,
+      customStations: const [
+        TrainStation(
+          id: 'st1',
+          name: 'Zurich HB', // 9 letters
+          location: stationLoc,
+          source: StationSource.custom,
+        ),
+        TrainStation(
+          id: 'st2',
+          name: 'Alt-Stett', // also 9 letters -> uniform length; overlaps 500m zone
+          location: GeoPoint(47.3779, 8.5495), // ~700m east of Zurich HB
+          source: StationSource.custom,
+        ),
+      ],
+      districts: const [
+        DistrictBoundary(
+          id: 'd1',
+          name: 'Only District',
+          points: [
+            GeoPoint(47.365, 8.525),
+            GeoPoint(47.365, 8.560),
+            GeoPoint(47.390, 8.560),
+            GeoPoint(47.390, 8.525),
+          ],
+        ),
+      ],
+      cachedLandmarks: const {
+        'hospital': [
+          LandmarkPin(name: 'Only Hospital', location: GeoPoint(47.377, 8.550)),
+        ],
+        'commercialAirport': [
+          LandmarkPin(name: 'Only Airport', location: GeoPoint(47.385, 8.545)),
+        ],
+      },
+      elevationGrid: const ElevationGrid(
+        minLat: 47.36,
+        maxLat: 47.40,
+        minLng: 8.52,
+        maxLng: 8.56,
+        rows: 3,
+        cols: 3,
+        elevationsMeters: [400, 410, 420, 405, 415, 425, 410, 420, 430],
+      ),
+      isSetupComplete: true,
+      phase: GamePhase.playing,
+    );
+
+    final controller = GameController(locationService: _FakeLocationService());
+    await controller.initialize();
+    await controller.importGamesFromJson(GameTransferService().encodeGame(seed));
+    await controller.fetchCurrentLocation();
+
+    // Eliminate west half of Zurich HB's 500m hiding zone via an east-hitting Radar.
+    const outsideEndgamePoint = GeoPoint(47.3779, 8.5480); // ~590m east (valid before endgame)
+    await controller.addRadarQuestion(
+      center: outsideEndgamePoint,
+      radiusMeters: 600,
+      isHit: true,
+    );
+    expect(controller.validActiveStationCount, 2);
+    expect(
+      controller.isStationPointInValidRegion(
+        const TrainStation(
+          id: 'chk',
+          name: 'chk',
+          location: insideWestHalf,
+          source: StationSource.custom,
+        ),
+      ),
+      isFalse,
+    );
+    expect(
+      controller.isStationPointInValidRegion(
+        const TrainStation(
+          id: 'chk_out',
+          name: 'chk_out',
+          location: outsideEndgamePoint,
+          source: StationSource.custom,
+        ),
+      ),
+      isTrue,
+    );
+
+    // Matching single-entry / uniform-length checks
+    expect(controller.activeGame.hasDistrictMatchingData, isFalse);
+    expect(controller.activeGame.hasCommercialAirportMatchingData, isFalse);
+    expect(controller.activeGame.hasStationNameLengthMatchingData, isFalse);
+    expect(
+      controller.activeGame.hasDataForMatchingLandmarkCategory(
+        MeasuringCategory.hospital,
+      ),
+      isFalse,
+    );
+    expect(
+      controller.activeGame.hasDataForMatchingLandmarkCategory(
+        MeasuringCategory.railStation,
+      ),
+      isTrue, // 2 distinct stations
+    );
+
+    void Function(LatLng)? capturedTap;
+    List<Marker> capturedMarkers = const [];
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        startOnMainMenu: false,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) {
+          capturedTap = onTap;
+          capturedMarkers = markers;
+          return const SizedBox.expand();
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Open station pin -> click "Start endgame" -> restores west half of 500m circle
+    final stationMarker = capturedMarkers.firstWhere(
+      (m) =>
+          (m.point.latitude - stationLoc.latitude).abs() < 1e-5 &&
+          (m.point.longitude - stationLoc.longitude).abs() < 1e-5,
+    );
+    (stationMarker.child as GestureDetector).onTap?.call();
+    await tester.pumpAndSettle();
+
+    expect(find.text('Start endgame'), findsOneWidget);
+    await tester.tap(find.text('Start endgame'));
+    await tester.pumpAndSettle();
+
+    expect(controller.activeGame.endgameStation, stationLoc);
+    // Everything outside the 500m endgame circle is eliminated, all other stations invalid,
+    // and previously eliminated area inside the endgame circle is restored.
+    expect(
+      controller.analysis.remainingAreaSqKm,
+      closeTo(0.785, 0.08),
+    );
+    expect(controller.validActiveStationCount, 1);
+    expect(find.text('1/2 stations'), findsOneWidget);
+    expect(
+      controller.isStationPointInValidRegion(
+        const TrainStation(
+          id: 'chk',
+          name: 'chk',
+          location: insideWestHalf,
+          source: StationSource.custom,
+        ),
+      ),
+      isTrue,
+    );
+    expect(
+      controller.isStationPointInValidRegion(
+        const TrainStation(
+          id: 'chk_out',
+          name: 'chk_out',
+          location: outsideEndgamePoint,
+          source: StationSource.custom,
+        ),
+      ),
+      isFalse,
+    );
+
+    // Subsequent endgame Radar narrows down inside the restored circle
+    await controller.addRadarQuestion(
+      center: stationLoc,
+      radiusMeters: 200,
+      isHit: true,
+    );
+    await tester.pumpAndSettle();
+    expect(
+      controller.isStationPointInValidRegion(
+        const TrainStation(
+          id: 'chk',
+          name: 'chk',
+          location: insideWestHalf,
+          source: StationSource.custom,
+        ),
+      ),
+      isFalse,
+    );
+
+    // 2. Single-entry Matching categories are omitted in Matching sheet
+    await tester.tap(find.text('Matching'));
+    await tester.pumpAndSettle();
+    expect(find.text('Transit'), findsNothing);
+    expect(find.text('District & City'), findsNothing);
+    expect(find.text('Landmarks'), findsOneWidget); // 2 Train Stations
+    await tester.tap(find.text('Landmarks'));
+    await tester.pumpAndSettle();
+    expect(find.text('Rail Station'), findsOneWidget);
+    expect(find.text('Hospital'), findsNothing);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+
+    // 3. Custom Radar: pick radius via 2nd point Tap Map & adjust in Map preview
+    await tester.tap(find.text('Radar'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Custom'));
+    await tester.pumpAndSettle();
+    expect(find.text('Size by 2nd Point'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('radar_custom_edge_tap_btn')));
+    await tester.pumpAndSettle();
+
+    expect(controller.activeTool, MapPlacementTool.radarEdge);
+    expect(find.textContaining('Tap map to set radar size'), findsOneWidget);
+    capturedTap!(const LatLng(47.3869, 8.5402)); // ~1 km north of station
+    await tester.pumpAndSettle();
+    expect(controller.draftRadarRadiusMeters, inInclusiveRange(800, 1200));
+
+    // Return to Radar sheet -> switch to Preview Map -> tap again to resize
+    await tester.tap(find.byTooltip('Return'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Map'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('tap map to resize'), findsOneWidget);
+
+    capturedTap!(const LatLng(47.3959, 8.5402)); // ~2.1 km north of GPS
+    await tester.pumpAndSettle();
+    expect(controller.draftRadarRadiusMeters, inInclusiveRange(1800, 2300));
+
+    // Reopen station detail to verify Exit endgame matches Start endgame style (minus extra text, Icons.close icon) and restores pre-endgame state
+    await tester.tap(find.textContaining('tap map to resize'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    (stationMarker.child as GestureDetector).onTap?.call();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Endgame active'), findsNothing);
+    expect(find.text('Exit endgame'), findsOneWidget);
+    expect(find.byIcon(Icons.close), findsOneWidget);
+    final exitButton = tester.widget<FilledButton>(
+      find.ancestor(
+        of: find.text('Exit endgame'),
+        matching: find.byType(FilledButton),
+      ),
+    );
+    expect(
+      exitButton.style?.backgroundColor?.resolve(<WidgetState>{}),
+      Colors.deepOrange.shade700,
+    );
+    await tester.tap(find.text('Exit endgame'));
+    await tester.pumpAndSettle();
+    expect(controller.activeGame.endgameStation, isNull);
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Cached Data & Lobbies lists active lobbies, marks most recent, and leaves them cleanly',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final client = MockClient((req) async => http.Response('null', 200));
+
+    final older = JetLagGame.createDefault(
+      id: 'lobby-alpha',
+      name: 'Alpha Lobby',
+    ).copyWith(
+      updatedAt: DateTime(2026, 6, 1, 9, 0),
+      phase: GamePhase.lobby,
+      role: PlayerRole.seeker,
+      lobby: const GameLobbyState(
+        enabled: true,
+        liveSyncEnabled: true,
+        roomCode: 'ALPH01',
+        localPlayerId: 'dev-1',
+      ),
+    );
+    final newer = JetLagGame.createDefault(
+      id: 'lobby-zeta',
+      name: 'Zeta Lobby',
+    ).copyWith(
+      updatedAt: DateTime(2026, 6, 1, 11, 30),
+      phase: GamePhase.playing,
+      role: PlayerRole.hider,
+      lobby: const GameLobbyState(
+        enabled: true,
+        liveSyncEnabled: true,
+        roomCode: 'ZETA02',
+        localPlayerId: 'dev-1',
+      ),
+    );
+
+    final store = GameStorageService();
+    await store.saveAll([older, newer], newer.id);
+
+    final controller = GameController(
+      storage: store,
+      locationService: _FakeLocationService(),
+      transferService: _NoFileScanTransferService(),
+      lobbySyncService: LobbySyncService(client: client),
+    );
+    await controller.initialize();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CachedDataScreen(controller: controller),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Cached Data & Lobbies'), findsOneWidget);
+    expect(find.text('Active Lobbies'), findsOneWidget);
+    expect(find.text('Zeta Lobby'), findsOneWidget);
+    expect(find.text('Alpha Lobby'), findsOneWidget);
+    expect(find.text('Most Recent'), findsOneWidget);
+    // Zeta Lobby is newer so its top coordinate is above Alpha Lobby
+    expect(
+      tester.getTopLeft(find.text('Zeta Lobby')).dy,
+      lessThan(tester.getTopLeft(find.text('Alpha Lobby')).dy),
+    );
+
+    // Leave Alpha Lobby (the second item)
+    final leaveButtons = find.text('Leave');
+    expect(leaveButtons, findsNWidgets(2));
+    await tester.tap(leaveButtons.at(1));
+    await tester.pumpAndSettle();
+    expect(find.text('Leave Lobby?'), findsOneWidget);
+    await tester.tap(find.text('Leave Lobby'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Alpha Lobby'), findsNothing);
+    expect(find.text('Zeta Lobby'), findsOneWidget);
+    expect(find.text('Most Recent'), findsOneWidget);
+
+    // Leave Zeta Lobby (the most recent / current lobby)
+    await tester.tap(find.text('Leave'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Leave Lobby'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Zeta Lobby'), findsNothing);
+    expect(find.text('No active lobbies on this device.'), findsOneWidget);
+    expect(controller.activeLobbyGames, isEmpty);
 
     controller.dispose();
   });

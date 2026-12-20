@@ -197,7 +197,7 @@ Future<void> showHiderQuestionPopup(
                     spacing: 8,
                     runSpacing: 6,
                     children: [
-                      if (isPhoto)
+                      if (isPhoto) ...[
                         FilledButton.icon(
                           style: FilledButton.styleFrom(
                             backgroundColor: answerBtnBg,
@@ -206,6 +206,7 @@ Future<void> showHiderQuestionPopup(
                           onPressed: () async {
                             final ok = await controller.answerQuestionEarly(
                               current.id,
+                              outcome: true,
                             );
                             if (ok && ctx.mounted) {
                               closeOnce();
@@ -213,12 +214,36 @@ Future<void> showHiderQuestionPopup(
                           },
                           icon: const Icon(Icons.check_circle_outline, size: 16),
                           label: const Text(
-                            'Mark Answered',
+                            'Photo sent',
                             maxLines: 1,
                             softWrap: false,
                           ),
-                        )
-                      else
+                        ),
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: Colors.deepOrange.shade700,
+                            foregroundColor: Colors.white,
+                          ),
+                          onPressed: () async {
+                            final ok = await controller.answerQuestionEarly(
+                              current.id,
+                              cannotSendPhoto: true,
+                            );
+                            if (ok && ctx.mounted) {
+                              closeOnce();
+                            }
+                          },
+                          icon: const Icon(
+                            Icons.no_photography_outlined,
+                            size: 16,
+                          ),
+                          label: const Text(
+                            'Cannot send photo',
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
+                        ),
+                      ] else
                         FilledButton.icon(
                           style: FilledButton.styleFrom(
                             backgroundColor: answerBtnBg,
@@ -480,19 +505,22 @@ Future<void> showAnsweredQuestionPopup(
     costMultiplier,
   );
   final photo = question is PhotoQuestion ? question : null;
-  final isPhotoExpired = photo != null && !photo.isAnswered;
+  final isPhotoExpired = photo != null && !photo.isAnswered && !photo.cannotSend;
+  final isPhotoWarning = photo != null && !photo.isAnswered;
   return showAppDialog<void>(
     context: context,
     builder: (ctx) => AlertDialog(
       title: Row(
         children: [
           Icon(
-            isPhotoExpired
-                ? Icons.timer_off
-                : (isHider || photo != null
-                    ? Icons.check_circle
-                    : Icons.mark_chat_read),
-            color: isPhotoExpired
+            photo?.cannotSend == true
+                ? Icons.no_photography_outlined
+                : isPhotoExpired
+                    ? Icons.timer_off
+                    : (isHider || photo != null
+                        ? Icons.check_circle
+                        : Icons.mark_chat_read),
+            color: isPhotoWarning
                 ? (Theme.of(ctx).brightness == Brightness.dark
                     ? Colors.amber.shade300
                     : Colors.amber.shade800)
@@ -502,7 +530,11 @@ Future<void> showAnsweredQuestionPopup(
           Expanded(
             child: Text(
               photo != null
-                  ? (photo.isAnswered ? 'Photo Answered' : 'Photo Time Ran Out')
+                  ? (photo.isAnswered
+                      ? 'Photo Answered'
+                      : (photo.cannotSend
+                          ? 'Cannot Send Photo'
+                          : 'Photo Time Ran Out'))
                   : (isHider ? 'Question Answered' : 'Answer Arrived'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -553,7 +585,7 @@ Future<void> showAnsweredQuestionPopup(
             width: double.infinity,
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: isPhotoExpired
+              color: isPhotoWarning
                   ? (Theme.of(ctx).brightness == Brightness.dark
                       ? const Color(0xFF3B2B08)
                       : Colors.amber.shade100)
@@ -564,7 +596,7 @@ Future<void> showAnsweredQuestionPopup(
                       ),
               borderRadius: BorderRadius.circular(8),
               border: Theme.of(ctx).brightness == Brightness.dark &&
-                      !isPhotoExpired
+                      !isPhotoWarning
                   ? Border.all(
                       color: Theme.of(ctx)
                           .colorScheme
@@ -576,13 +608,15 @@ Future<void> showAnsweredQuestionPopup(
             child: Text(
               photo != null
                   ? (photo.isAnswered
-                      ? 'Photo sent (cleared early)'
-                      : 'Time ran out (${photo.timeLimitMinutes} min limit)')
+                      ? 'Photo sent'
+                      : (photo.cannotSend
+                          ? 'Cannot send photo'
+                          : 'Time ran out (${photo.timeLimitMinutes} min limit)'))
                   : 'Answer: ${question.answerLabel}',
               style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w700,
-                color: isPhotoExpired
+                color: isPhotoWarning
                     ? (Theme.of(ctx).brightness == Brightness.dark
                         ? Colors.amber.shade200
                         : Colors.amber.shade900)
@@ -592,7 +626,7 @@ Future<void> showAnsweredQuestionPopup(
               ),
             ),
           ),
-          if (photo != null && !photo.isAnswered) ...[
+          if (isPhotoExpired) ...[
             const SizedBox(height: 10),
             Text(
               'Time ran out before this photo question was marked answered.',

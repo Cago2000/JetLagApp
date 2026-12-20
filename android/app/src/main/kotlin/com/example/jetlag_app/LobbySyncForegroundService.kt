@@ -1,5 +1,6 @@
 package com.example.jetlag_app
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,11 +8,15 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -28,11 +33,42 @@ import io.flutter.plugin.common.MethodChannel
  * questions, curses, answers, and phase transitions still deliver push alerts.
  */
 class LobbySyncForegroundService : Service() {
+    private var wakeLock: PowerManager.WakeLock? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun acquireWakeLock() {
+        try {
+            val existing = wakeLock
+            if (existing != null && existing.isHeld) return
+            val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                ?: return
+            val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
+                setReferenceCounted(false)
+                acquire(WAKE_LOCK_TIMEOUT_MS)
+            }
+            wakeLock = wl
+        } catch (_: Throwable) {
+            // Best effort on restrictive OEM power policies.
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            val wl = wakeLock
+            wakeLock = null
+            if (wl != null && wl.isHeld) {
+                wl.release()
+            }
+        } catch (_: Throwable) {
+            // Ignore already-released wake lock.
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val prefs = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(KEY_ACTIVE, false)) {
+            releaseWakeLock()
             stopBackgroundEngine()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -50,16 +86,45 @@ class LobbySyncForegroundService : Service() {
             roleLabel = roleLabel,
             phaseLabel = phaseLabel,
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceCompat.startForeground(
+        val hasLocationPermission =
+            ContextCompat.checkSelfPermission(
                 this,
-                FOREGROUND_NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-            )
-        } else {
-            startForeground(FOREGROUND_NOTIFICATION_ID, notification)
+                Manifest.permission.ACCESS_FINE_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                ) == PackageManager.PERMISSION_GRANTED
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val baseType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                val fullType = if (hasLocationPermission) {
+                    baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                } else {
+                    baseType
+                }
+                try {
+                    ServiceCompat.startForeground(
+                        this,
+                        FOREGROUND_NOTIFICATION_ID,
+                        notification,
+                        fullType,
+                    )
+                } catch (_: SecurityException) {
+                    ServiceCompat.startForeground(
+                        this,
+                        FOREGROUND_NOTIFICATION_ID,
+                        notification,
+                        baseType,
+                    )
+                }
+            } else {
+                startForeground(FOREGROUND_NOTIFICATION_ID, notification)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "startForeground failed during restart", t)
         }
+        acquireWakeLock()
 
         if (!isMainEngineAlive) {
             ensureBackgroundEngineStarted(applicationContext)
@@ -70,24 +135,41 @@ class LobbySyncForegroundService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
         val prefs = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (prefs.getBoolean(KEY_ACTIVE, false) && !isMainEngineAlive) {
+        if (!prefs.getBoolean(KEY_ACTIVE, false)) return
+        if (!isMainEngineAlive) {
             ensureBackgroundEngineStarted(applicationContext)
+        } else {
+            // Activity.onDestroy may run slightly after onTaskRemoved or be skipped
+            // when swiped from Recents; check again shortly if UI engine died.
+            mainHandler.postDelayed({
+                val active = applicationContext
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getBoolean(KEY_ACTIVE, false)
+                if (active && !isMainEngineAlive) {
+                    ensureBackgroundEngineStarted(applicationContext)
+                }
+            }, 450L)
         }
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        releaseWakeLock()
         stopBackgroundEngine()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        releaseWakeLock()
         stopBackgroundEngine()
         super.onDestroy()
     }
 
     companion object {
         const val CHANNEL_NAME = "com.example.jetlag_app/lobby_sync"
+        private const val TAG = "LobbySyncService"
+        private const val WAKE_LOCK_TAG = "JetLag:LobbySyncWakeLock"
+        private const val WAKE_LOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L
         private const val PREFS_NAME = "jetlag_lobby_service"
         private const val KEY_ACTIVE = "lobby_bg_active"
         private const val KEY_ROOM_CODE = "room_code"
@@ -139,6 +221,22 @@ class LobbySyncForegroundService : Service() {
                         "consumeLaunchedFromLobbyNotification" -> {
                             result.success(consumeLaunchedFromLobbyNotification())
                         }
+                        "openUrl" -> {
+                            val url = call.argument<String>("url") ?: ""
+                            if (url.isNotEmpty()) {
+                                try {
+                                    val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    context.applicationContext.startActivity(viewIntent)
+                                    result.success(true)
+                                } catch (_: Throwable) {
+                                    result.success(false)
+                                }
+                            } else {
+                                result.success(false)
+                            }
+                        }
                         else -> result.notImplemented()
                     }
                 }
@@ -161,7 +259,10 @@ class LobbySyncForegroundService : Service() {
                                 Intent(appCtx, LobbySyncForegroundService::class.java),
                             )
                         } catch (_: Throwable) {
-                            // Best effort on restrictive OEM background states.
+                            // Best effort on restrictive OEM background states; if
+                            // startForegroundService is restricted while the service is
+                            // already alive, start the headless engine directly.
+                            ensureBackgroundEngineStarted(appCtx)
                         }
                     }
                 }
@@ -185,7 +286,7 @@ class LobbySyncForegroundService : Service() {
                 .putString(KEY_ROOM_CODE, roomCode)
                 .putString(KEY_ROLE_LABEL, roleLabel)
                 .putString(KEY_PHASE_LABEL, phaseLabel)
-                .apply()
+                .commit()
             try {
                 ContextCompat.startForegroundService(
                     context,
@@ -198,7 +299,7 @@ class LobbySyncForegroundService : Service() {
 
         fun stop(context: Context) {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit().putBoolean(KEY_ACTIVE, false).apply()
+            prefs.edit().putBoolean(KEY_ACTIVE, false).commit()
             stopBackgroundEngine()
             try {
                 context.stopService(Intent(context, LobbySyncForegroundService::class.java))
@@ -224,14 +325,22 @@ class LobbySyncForegroundService : Service() {
                 loader.startInitialization(appContext)
                 loader.ensureInitializationComplete(appContext, null)
                 val engine = FlutterEngine(appContext)
+                backgroundEngine = engine
                 registerMethodChannel(appContext, engine)
                 val entrypoint = DartExecutor.DartEntrypoint(
                     loader.findAppBundlePath(),
+                    "package:jetlag_app/services/notification_background_handler.dart",
                     "jetLagBackgroundSyncMain",
                 )
                 engine.dartExecutor.executeDartEntrypoint(entrypoint)
-                backgroundEngine = engine
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to start background sync engine", t)
+                backgroundEngine?.let {
+                    try {
+                        it.destroy()
+                    } catch (_: Throwable) {
+                    }
+                }
                 backgroundEngine = null
             }
         }

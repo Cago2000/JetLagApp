@@ -111,6 +111,8 @@ class MapGeometryEngine {
     required List<TrackedQuestion> questions,
     ElevationGrid? elevationGrid,
     double hidingZoneRadiusMeters = 500.0,
+    GeoPoint? endgameStation,
+    Set<String> endgameBeforeQuestionIds = const {},
   }) {
     final rawRings = gameAreaPolygons.isNotEmpty
         ? gameAreaPolygons.where((r) => r.length >= 3).toList()
@@ -128,7 +130,7 @@ class MapGeometryEngine {
       for (final q in questions)
         if (q.isActive && q.isAnswerRevealed) q,
     ];
-    if (activeQuestions.isEmpty) {
+    if (activeQuestions.isEmpty && endgameStation == null) {
       return RegionAnalysis(
         validPolygons: base.gamePolygons,
         eliminatedPolygons: const [],
@@ -143,18 +145,43 @@ class MapGeometryEngine {
     final gameGeom = base.gameGeom;
     dts.Geometry validGeom = gameGeom;
 
-    for (final q in activeQuestions) {
-      final next = _applyQuestion(
-        validGeom,
-        gameGeom,
-        q,
-        origin,
-        elevationGrid: elevationGrid,
-        hidingZoneRadiusMeters: hidingZoneRadiusMeters,
-      );
-      if (next != null) {
-        validGeom = _ensureValid(next);
+    void applyList(List<TrackedQuestion> list) {
+      for (final q in list) {
+        final next = _applyQuestion(
+          validGeom,
+          gameGeom,
+          q,
+          origin,
+          elevationGrid: elevationGrid,
+          hidingZoneRadiusMeters: hidingZoneRadiusMeters,
+        );
+        if (next != null) {
+          validGeom = _ensureValid(next);
+        }
       }
+    }
+
+    if (endgameStation != null && hidingZoneRadiusMeters > 0) {
+      final postQuestions = [
+        for (final q in activeQuestions)
+          if (!endgameBeforeQuestionIds.contains(q.id)) q,
+      ];
+      final zoneRing = GeoMath.circleRing(
+        endgameStation,
+        hidingZoneRadiusMeters,
+        segments: 72,
+      );
+      final zonePoly = _ringToDtsPolygon(zoneRing, origin);
+      if (zonePoly != null) {
+        final clippedZone =
+            _safeIntersection(gameGeom, _ensureValid(zonePoly));
+        validGeom = (clippedZone != null && !clippedZone.isEmpty())
+            ? _ensureValid(clippedZone)
+            : _gf.createPolygon();
+      }
+      applyList(postQuestions);
+    } else {
+      applyList(activeQuestions);
     }
 
     final validPolygons = _extractPolygons(validGeom, origin);

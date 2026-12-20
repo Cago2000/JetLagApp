@@ -12,15 +12,10 @@ enum MatchingCategoryGroup {
     Icons.train,
     'Compare nearest commercial airport or station name length.',
   ),
-  district(
-    'District',
+  administrative(
+    'District & City',
     Icons.account_balance,
-    'Is your district the same as mine?',
-  ),
-  city(
-    'City',
-    Icons.location_city,
-    'Is your city the same as mine?',
+    'Is your district or city the same as mine?',
   ),
   landmarks(
     'Landmarks',
@@ -41,6 +36,14 @@ enum TransitMatchingOption {
   const TransitMatchingOption(this.label, this.icon);
   final String label;
   final IconData icon;
+}
+
+enum AdminMatchingOption {
+  district('District'),
+  city('City');
+
+  const AdminMatchingOption(this.label);
+  final String label;
 }
 
 /// Shows the Matching question category selector bottom sheet.
@@ -70,8 +73,8 @@ class _MatchingSheet extends StatefulWidget {
 class _MatchingSheetState extends State<_MatchingSheet> {
   bool _inTransitBuilder = false;
   bool _inLandmarksBuilder = false;
-  bool _inDistrictBuilder = false;
-  bool _inCityBuilder = false;
+  bool _inAdminBuilder = false;
+  AdminMatchingOption _adminOption = AdminMatchingOption.district;
   TransitMatchingOption _transitOption = TransitMatchingOption.commercialAirport;
   bool _confirmedOffTransitAtStation = false;
   MeasuringCategory _landmarkCategory = MeasuringCategory.hospital;
@@ -100,9 +103,11 @@ class _MatchingSheetState extends State<_MatchingSheet> {
           _inTransitBuilder = true;
           _transitOption = TransitMatchingOption.stationNameLength;
         case MatchingPreviewMode.district:
-          _inDistrictBuilder = true;
+          _inAdminBuilder = true;
+          _adminOption = AdminMatchingOption.district;
         case MatchingPreviewMode.city:
-          _inCityBuilder = true;
+          _inAdminBuilder = true;
+          _adminOption = AdminMatchingOption.city;
         case MatchingPreviewMode.landmarks:
           _inLandmarksBuilder = true;
           final cat = widget.controller.draftMatchingLandmarkCategory;
@@ -115,11 +120,11 @@ class _MatchingSheetState extends State<_MatchingSheet> {
   }
 
   void _syncMatchingPreviewContext() {
-    if (_inDistrictBuilder || _inCityBuilder) {
+    if (_inAdminBuilder) {
       final seeker = widget.controller.draftMeasuringSeeker ??
           widget.controller.effectiveSeekerGroupLocation ??
           widget.controller.currentLocation;
-      if (_inCityBuilder) {
+      if (_adminOption == AdminMatchingOption.city) {
         final city =
             seeker == null ? null : widget.controller.findCityForPoint(seeker);
         widget.controller.setDraftMatchingContext(
@@ -230,11 +235,8 @@ class _MatchingSheetState extends State<_MatchingSheet> {
   Widget build(BuildContext context) {
     if (_inTransitBuilder) return _buildTransitBuilder(context);
     if (_inLandmarksBuilder) return _buildLandmarksBuilder(context);
-    if (_inDistrictBuilder) {
-      return _buildAdministrativeBoundaryBuilder(context, isCity: false);
-    }
-    if (_inCityBuilder) {
-      return _buildAdministrativeBoundaryBuilder(context, isCity: true);
+    if (_inAdminBuilder) {
+      return _buildAdministrativeBoundaryBuilder(context);
     }
     return _buildCategorySelector(context);
   }
@@ -246,8 +248,8 @@ class _MatchingSheetState extends State<_MatchingSheet> {
       if (game.hasCommercialAirportMatchingData ||
           game.hasStationNameLengthMatchingData)
         MatchingCategoryGroup.transit,
-      if (game.hasDistrictMatchingData) MatchingCategoryGroup.district,
-      if (game.hasCityMatchingData) MatchingCategoryGroup.city,
+      if (game.hasDistrictMatchingData || game.hasCityMatchingData)
+        MatchingCategoryGroup.administrative,
       if (game.availableMatchingLandmarkCategories.isNotEmpty)
         MatchingCategoryGroup.landmarks,
     ];
@@ -304,16 +306,24 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                     _transitOption = enabledTransit.first;
                   }
                   _confirmedOffTransitAtStation = false;
+                } else if (group == MatchingCategoryGroup.administrative) {
+                  final enabledAdmin = [
+                    if (game.hasDistrictMatchingData)
+                      AdminMatchingOption.district,
+                    if (game.hasCityMatchingData) AdminMatchingOption.city,
+                  ];
+                  if (enabledAdmin.isNotEmpty &&
+                      !enabledAdmin.contains(_adminOption)) {
+                    _adminOption = enabledAdmin.first;
+                  }
                 }
                 setState(() {
                   if (group == MatchingCategoryGroup.transit) {
                     _inTransitBuilder = true;
                   } else if (group == MatchingCategoryGroup.landmarks) {
                     _inLandmarksBuilder = true;
-                  } else if (group == MatchingCategoryGroup.district) {
-                    _inDistrictBuilder = true;
-                  } else if (group == MatchingCategoryGroup.city) {
-                    _inCityBuilder = true;
+                  } else if (group == MatchingCategoryGroup.administrative) {
+                    _inAdminBuilder = true;
                   }
                 });
                 _syncMatchingPreviewContext();
@@ -851,21 +861,28 @@ class _MatchingSheetState extends State<_MatchingSheet> {
     );
   }
 
-  Widget _buildAdministrativeBoundaryBuilder(
-    BuildContext context, {
-    required bool isCity,
-  }) {
-    final nounLower = isCity ? 'city' : 'district';
-    final nounTitle = isCity ? 'City' : 'District';
+  Widget _buildAdministrativeBoundaryBuilder(BuildContext context) {
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
+        final game = widget.controller.activeGame;
+        final enabledOptions = [
+          if (game.hasDistrictMatchingData) AdminMatchingOption.district,
+          if (game.hasCityMatchingData) AdminMatchingOption.city,
+        ];
+        if (enabledOptions.isNotEmpty &&
+            !enabledOptions.contains(_adminOption)) {
+          _adminOption = enabledOptions.first;
+        }
+        final isCity = _adminOption == AdminMatchingOption.city;
+        final nounLower = isCity ? 'city' : 'district';
+        final nounTitle = isCity ? 'City' : 'District';
         final seeker = widget.controller.draftMeasuringSeeker ??
             widget.controller.effectiveSeekerGroupLocation ??
             widget.controller.currentLocation;
         final boundaries = isCity
-            ? widget.controller.activeGame.effectiveCitiesForMatching
-            : widget.controller.activeGame.districts;
+            ? game.effectiveCitiesForMatching
+            : game.districts;
         final selectedBoundary = seeker == null
             ? null
             : (isCity
@@ -884,7 +901,8 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                 overrideSeekerDistrict: selectedBoundary,
               )
             : null;
-        final canSubmit = seeker != null && selectedBoundary != null;
+        final canSubmit =
+            enabledOptions.isNotEmpty && seeker != null && selectedBoundary != null;
 
         return QuestionSheetShell(
           children: [
@@ -899,17 +917,50 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                     : TrackedQuestion.districtMatchingCostKey(),
               ),
               onBack: () {
-                setState(() {
-                  if (isCity) {
-                    _inCityBuilder = false;
-                  } else {
-                    _inDistrictBuilder = false;
-                  }
-                });
+                setState(() => _inAdminBuilder = false);
                 _syncMatchingPreviewContext();
               },
             ),
             const SizedBox(height: 12),
+            if (enabledOptions.isNotEmpty) ...[
+              DropdownButtonFormField<AdminMatchingOption>(
+                key: ValueKey('matching_admin_${_adminOption.name}'),
+                isExpanded: true,
+                initialValue: _adminOption,
+                decoration: const InputDecoration(
+                  labelText: 'Division Type',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                items: [
+                  for (final opt in enabledOptions)
+                    DropdownMenuItem(
+                      value: opt,
+                      child: Text(
+                        () {
+                          final optKey = opt == AdminMatchingOption.city
+                              ? TrackedQuestion.cityMatchingCostKey()
+                              : TrackedQuestion.districtMatchingCostKey();
+                          final optMult = widget.controller
+                              .nextQuestionCostMultiplier(optKey);
+                          return optMult > 1
+                              ? '${opt.label} (${optMult}x)'
+                              : opt.label;
+                        }(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+                onChanged: (val) {
+                  if (val != null) {
+                    setState(() => _adminOption = val);
+                    _syncMatchingPreviewContext();
+                  }
+                },
+              ),
+              const SizedBox(height: 12),
+            ],
             QuestionPointSelectorRow(
               label: 'Seeker Position',
               point: seeker,

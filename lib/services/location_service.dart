@@ -40,6 +40,16 @@ class LocationService {
     return permission;
   }
 
+  /// Returns `true` when system location services are enabled and location
+  /// permission is already granted without showing a system prompt.
+  Future<bool> hasLocationPermission() async {
+    try {
+      return (await _ensurePermission(requestIfDenied: false)) != null;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<LocationResult> getCurrentLocation() async {
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();

@@ -16,8 +16,12 @@ import 'notification_action_bridge.dart';
 @pragma('vm:entry-point')
 Future<void> jetLagBackgroundSyncMain() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final notifService = LocalNotificationService();
-  final controller = GameController(notificationService: notifService);
+  final notifService = LocalNotificationService(requestPermissionOnInit: false);
+  await notifService.initialize();
+  final controller = GameController(
+    notificationService: notifService,
+    isHeadlessBackground: true,
+  );
   registerMainNotificationActionHandler(
     (payload, actionId) => controller.handleNotificationAction(
       payload: payload,
@@ -66,6 +70,7 @@ Future<void> jetLagNotificationTapBackground(
   final isPendingAction = payload != null &&
       payload.startsWith('pending:') &&
       (actionId == LocalNotificationService.answerQuestionActionId ||
+          actionId == LocalNotificationService.cannotSendPhotoActionId ||
           actionId == LocalNotificationService.waitQuestionActionId ||
           actionId == LocalNotificationService.vetoQuestionActionId ||
           actionId == LocalNotificationService.confirmVetoQuestionActionId ||
@@ -96,8 +101,12 @@ Future<void> jetLagNotificationTapBackground(
   }
 
   // 2. Headless fallback when the main app process was terminated by the OS.
-  final notifService = LocalNotificationService();
-  final controller = GameController(notificationService: notifService);
+  final notifService = LocalNotificationService(requestPermissionOnInit: false);
+  await notifService.initialize();
+  final controller = GameController(
+    notificationService: notifService,
+    isHeadlessBackground: true,
+  );
   try {
     await controller.initialize(restorePendingNotifications: false);
     final ok = await controller.handleNotificationAction(
@@ -106,6 +115,7 @@ Future<void> jetLagNotificationTapBackground(
     );
     final isOneTapResolve =
         actionId == LocalNotificationService.answerQuestionActionId ||
+            actionId == LocalNotificationService.cannotSendPhotoActionId ||
             actionId == LocalNotificationService.confirmVetoQuestionActionId ||
             actionId ==
                 LocalNotificationService.confirmRandomizeQuestionActionId;

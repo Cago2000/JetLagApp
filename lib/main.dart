@@ -12,6 +12,8 @@ import 'services/lobby_sync_service.dart';
 import 'services/local_notification_service.dart';
 import 'services/notification_action_bridge.dart';
 import 'state/game_controller.dart';
+export 'services/notification_background_handler.dart'
+    show jetLagBackgroundSyncMain, jetLagNotificationTapBackground;
 import 'widgets/debug_menu_sheet.dart';
 import 'widgets/game_podium_screen.dart';
 import 'widgets/hider_question_dialog.dart';

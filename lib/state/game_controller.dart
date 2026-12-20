@@ -39,6 +39,7 @@ enum MapPlacementTool {
   none,
   drawGameArea,
   radarCenter,
+  radarEdge,
   thermometerStart,
   thermometerEnd,
   measuringSeeker,
@@ -102,6 +103,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     LobbySyncService? lobbySyncService,
     LocalNotificationService? notificationService,
     ApiCache? apiCache,
+    this.isHeadlessBackground = false,
   })  : _storage = storage ?? GameStorageService(),
         _locationService = locationService ?? LocationService(),
         _stationService = stationService ?? TrainStationService(),
@@ -124,6 +126,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   final LobbySyncService _lobbySyncService;
   final LocalNotificationService _notificationService;
   final ApiCache _apiCache;
+  final bool isHeadlessBackground;
 
   List<JetLagGame> _games = [];
   List<CachedRegionData> _cachedRegions = [];
@@ -182,6 +185,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
 
   // Lobby sync state
   final String _lobbyClientId = _uuid.v4();
+  int _lobbySessionEpoch = 0;
   String _defaultRelayBaseUrl = GameLobbyState.defaultRelayBaseUrl;
   bool _isSyncingLobby = false;
   StreamSubscription<void>? _firebaseStreamSub;
@@ -200,13 +204,23 @@ abstract class _GameControllerBase extends ChangeNotifier {
   int _lastSyncedQuestionsUpdatedAtMs = 0;
   final Set<String> _appliedQuestionsBatchIds = <String>{};
   bool _hasPendingQuestionsPublish = false;
+  bool _isPublishingQuestions = false;
+  bool _questionsPublishResyncNeeded = false;
+  Timer? _questionsRetryTimer;
+  int _localQuestionsMutationEpoch = 0;
+  int _pollStartedQuestionsEpoch = 0;
+  bool _awaitingInitialLobbyQuestionPull = false;
   int _lastSyncedCardsUpdatedAtMs = 0;
   final Set<String> _appliedCardsBatchIds = <String>{};
   bool _hasPendingCardsPublish = false;
+  bool _isPublishingCards = false;
+  bool _cardsPublishResyncNeeded = false;
   Timer? _cardsRetryTimer;
   bool _firebaseResyncPending = false;
   int _lastAppliedControlTs = 0;
   final Set<String> _appliedControlEventIds = <String>{};
+  final Map<String, int> _leftPlayersAtMs = <String, int>{};
+  final Map<String, int> _lastLeftAtMsByRoom = <String, int>{};
   LobbyControlEvent? _pendingControlEvent;
   bool _hasPendingSetupPublish = false;
   bool _hasPendingPresencePublish = false;
@@ -219,8 +233,10 @@ abstract class _GameControllerBase extends ChangeNotifier {
   MapPlacementTool _activeTool = MapPlacementTool.none;
   List<GeoPoint> _draftAreaPoints = [];
   GeoPoint? _draftRadarCenter;
+  GeoPoint? _draftRadarEdge;
   GeoPoint? _draftThermoStart;
   GeoPoint? _draftThermoEnd;
+  bool _draftThermoStartLockedByGps = false;
   double? _draftThermoTargetMeters;
   GeoPoint? _draftMeasuringSeeker;
   final List<GeoPoint> _draftMeasuringLandmarks = [];
@@ -322,10 +338,12 @@ abstract class _GameControllerBase extends ChangeNotifier {
   MapPlacementTool get activeTool => _activeTool;
   List<GeoPoint> get draftAreaPoints => List.unmodifiable(_draftAreaPoints);
   GeoPoint? get draftRadarCenter => _draftRadarCenter;
+  GeoPoint? get draftRadarEdge => _draftRadarEdge;
   double? get draftRadarRadiusMeters => _draftRadarRadiusMeters;
   bool get draftRadarIsCustom => _draftRadarIsCustom;
   GeoPoint? get draftThermoStart => _draftThermoStart;
   GeoPoint? get draftThermoEnd => _draftThermoEnd;
+  bool get isDraftThermoStartLocked => _draftThermoStartLockedByGps;
   double? get draftThermoTargetMeters => _draftThermoTargetMeters;
   GeoPoint? get draftMeasuringSeeker => _draftMeasuringSeeker;
   List<GeoPoint> get draftMeasuringLandmarks =>
@@ -444,6 +462,10 @@ abstract class _GameControllerBase extends ChangeNotifier {
     if (actionId == LocalNotificationService.answerQuestionActionId) {
       _armedPushActionByQuestion.remove(qId);
       return answerQuestionEarly(qId);
+    }
+    if (actionId == LocalNotificationService.cannotSendPhotoActionId) {
+      _armedPushActionByQuestion.remove(qId);
+      return answerQuestionEarly(qId, cannotSendPhoto: true);
     }
     if (actionId == LocalNotificationService.vetoQuestionActionId) {
       final q = _activeGame.questions.where((e) => e.id == qId).firstOrNull;
@@ -1065,6 +1087,11 @@ abstract class _GameControllerBase extends ChangeNotifier {
 
   bool isStationInValidRegion(TrainStation station) {
     if (!_activeGame.hasGameArea) return true;
+    final endgame = _activeGame.endgameStation;
+    if (endgame != null &&
+        GeoMath.haversineMeters(station.location, endgame) >= 1.0) {
+      return false;
+    }
     return MapGeometryEngine.isCircleIntersectingValidRegion(
       station.location,
       _activeGame.effectiveHidingZoneRadiusMeters,
@@ -1210,6 +1237,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
           .toList();
     }
 
+    _gpsSharingEnabled = _activeGame.lobby.gpsSharingEnabled;
+    _gpsSharingOptedOut = _activeGame.lobby.gpsSharingOptedOut;
     for (final c in _activeGame.cards) {
       if (c.type == DeckCardType.curse) {
         if (!c.isPlayed) {
@@ -1236,6 +1265,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
         l.roomCode.trim().isNotEmpty &&
         _activeGame.phase != GamePhase.setup &&
         _activeGame.phase != GamePhase.gameOver) {
+      _awaitingInitialLobbyQuestionPull = true;
       unawaited(syncLobbyNow(fetchLocationFirst: false, forcePoll: true));
     }
   }
@@ -1245,6 +1275,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     _isDisposed = true;
     _ticker?.cancel();
     _lobbyTimer?.cancel();
+    _questionsRetryTimer?.cancel();
     _cardsRetryTimer?.cancel();
     _firebaseDeleteTimer?.cancel();
     _stopFirebaseStream();
@@ -1269,6 +1300,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
         _activeGame.phase != GamePhase.gameOver &&
         !_isSyncingLobby &&
         !_isLobbyBackedOff) {
+      _awaitingInitialLobbyQuestionPull = true;
       unawaited(syncLobbyNow(fetchLocationFirst: false));
     }
   }
@@ -1309,6 +1341,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   void _reconcilePendingQuestionNotifications({
     bool restoreMissingForHider = false,
   });
+  void _resetLobbySyncStateForNewSession();
   Future<void> _seedCachedRegionsFromGames();
   Future<void> _recordOwnGroupLocation(
     GeoPoint point, {
@@ -1318,6 +1351,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     bool publishToLobby = true,
   });
   bool _shouldPublishLocation(String roomCode, PlayerRole team, GeoPoint point);
+  bool get _shouldRunBackgroundLocationTracking;
   Future<void> _stopBackgroundLocationTracking();
   void _syncBackgroundLocationTracking();
   void _turnOffLiveGpsForMock();
@@ -1403,6 +1437,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   Future<bool> answerQuestionEarly(
     String questionId, {
     bool? outcome,
+    bool cannotSendPhoto = false,
   });
   bool canRandomizeQuestion(TrackedQuestion question);
   Future<bool> vetoQuestion(String questionId);
@@ -1435,6 +1470,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   Future<LobbyPublishResult> publishLobbyPresence({bool force = false});
   Future<void> revealPendingQuestionAnswersNow({
     bool publishToLobby = true,
+    bool fromAutoTick = false,
   });
   Future<void> setGroupGpsManual({
     required PlayerRole team,
@@ -1471,6 +1507,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   void _recomputeRegion() {
+    _cachedValidStationAnalysis = null;
     try {
       _analysis = MapGeometryEngine.analyze(
         gameAreaOuter: _activeGame.gameAreaPoints,
@@ -1478,6 +1515,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
         questions: effectiveQuestionsForMap,
         elevationGrid: _activeGame.elevationGrid,
         hidingZoneRadiusMeters: _activeGame.effectiveHidingZoneRadiusMeters,
+        endgameStation: _activeGame.endgameStation,
+        endgameBeforeQuestionIds: _activeGame.endgameBeforeQuestionIds,
       );
     } catch (e) {
       debugPrint('Region recompute fallback after geometry error: $e');
@@ -1522,7 +1561,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
               nowMs >= q.answerAvailableAtEpochMs!,
         );
         if (readyToReveal) {
-          unawaited(revealPendingQuestionAnswersNow());
+          unawaited(revealPendingQuestionAnswersNow(fromAutoTick: true));
         } else {
           _notifyWithoutOverlayInvalidation();
         }
@@ -1578,7 +1617,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
           if (_isSyncingLobby) {
             _firebaseResyncPending = true;
           } else {
-            unawaited(syncLobbyNow());
+            unawaited(syncLobbyNow(fetchLocationFirst: false));
           }
         });
       },
@@ -1621,7 +1660,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
     final room = LobbySyncService.normalizeRoomCode(l.roomCode);
     final roleLabel = _activeGame.role.label;
     final phaseLabel = _activeGame.phase.label;
-    final sig = '$room|$roleLabel|$phaseLabel';
+    final gpsTrackFlag = _locationStreamSub != null ? 'gps' : 'nogps';
+    final sig = '$room|$roleLabel|$phaseLabel|$gpsTrackFlag';
     if (sig == _lastForegroundSyncSignature) return;
     _lastForegroundSyncSignature = sig;
     unawaited(
@@ -1670,7 +1710,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
         .toList()
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     if (recompute) {
-      for (final c in _activeGame.cards) {
+      _gpsSharingEnabled = _activeGame.lobby.gpsSharingEnabled;
+    _gpsSharingOptedOut = _activeGame.lobby.gpsSharingOptedOut;
+    for (final c in _activeGame.cards) {
       if (c.type == DeckCardType.curse) {
         if (!c.isPlayed) {
           _notifiedSeekerCurseIds.add(c.id);
@@ -1717,6 +1759,7 @@ class GameController extends _GameControllerBase
     super.lobbySyncService,
     super.notificationService,
     super.apiCache,
+    super.isHeadlessBackground,
   });
 
   static int pendingQuestionNotificationId(String questionId) =>

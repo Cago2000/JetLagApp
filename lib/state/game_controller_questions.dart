@@ -32,6 +32,7 @@ mixin _GameControllerQuestions on _GameControllerBase {
     );
     await _appendQuestion(question);
     _draftRadarCenter = null;
+    _draftRadarEdge = null;
     _draftRadarRadiusMeters = null;
     _draftRadarIsCustom = false;
     if (_activeQuestionPreview == QuestionMapPreviewType.radar) {
@@ -66,6 +67,7 @@ mixin _GameControllerQuestions on _GameControllerBase {
     await _appendQuestion(question);
     _draftThermoStart = null;
     _draftThermoEnd = null;
+    _draftThermoStartLockedByGps = false;
     _draftThermoTargetMeters = null;
     if (_activeQuestionPreview == QuestionMapPreviewType.thermometer) {
       _activeQuestionPreview = null;

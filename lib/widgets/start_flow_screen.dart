@@ -1,7 +1,9 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/game_models.dart';
 import '../models/lobby_invite.dart';
+import '../services/background_lobby_service.dart';
 import '../state/game_controller.dart';
 import 'cached_data_screen.dart';
 import 'debug_menu_sheet.dart';
@@ -271,6 +273,36 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
     }
   }
 
+  static const String _githubUrl = 'https://github.com/Cago2000/JetLagApp';
+
+  String _buildCachedDataSummary() {
+    final regionCount = widget.controller.cachedRegions.length;
+    final lobbyCount = widget.controller.activeLobbyGames.length;
+    if (regionCount == 0 && lobbyCount == 0) {
+      return 'Inspect cached regions or view and leave active lobbies.';
+    }
+    final parts = <String>[
+      if (regionCount > 0)
+        '$regionCount cached ${regionCount == 1 ? 'region' : 'regions'}',
+      if (lobbyCount > 0)
+        '$lobbyCount active ${lobbyCount == 1 ? 'lobby' : 'lobbies'}',
+    ];
+    return parts.join(' • ');
+  }
+
+  Future<void> _openGithubRepo() async {
+    final launched = await BackgroundLobbyService.openExternalUrl(_githubUrl);
+    if (!launched) {
+      await Clipboard.setData(const ClipboardData(text: _githubUrl));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('GitHub link copied: $_githubUrl'),
+        ),
+      );
+    }
+  }
+
   Widget _buildLobbyRoleChoice(BuildContext context) {
     final theme = Theme.of(context);
     final isJetLag = isJetLagHudTheme(theme);
@@ -341,12 +373,57 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
               const SizedBox(height: 12),
               _ModeChoiceCard(
                 icon: Icons.storage_outlined,
-                title: 'Cached Data',
-                subtitle: widget.controller.cachedRegions.isEmpty
-                    ? 'Inspect, edit, or clear offline cached region data.'
-                    : '${widget.controller.cachedRegions.length} cached ${widget.controller.cachedRegions.length == 1 ? 'region' : 'regions'} • Edit or clear offline data',
+                title: 'Cached Data & Lobbies',
+                subtitle: _buildCachedDataSummary(),
                 color: theme.colorScheme.primary,
                 onTap: () => openCachedDataPage(context, widget.controller),
+              ),
+              const SizedBox(height: 16),
+              Center(
+                child: InkWell(
+                  key: const Key('main_menu_github_link'),
+                  borderRadius: BorderRadius.circular(20),
+                  onTap: _openGithubRepo,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.code,
+                          size: 15,
+                          color: isJetLag
+                              ? const Color(0xFFBFD2E6)
+                              : theme.colorScheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              'github.com/Cago2000/JetLagApp',
+                              maxLines: 1,
+                              softWrap: false,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: isJetLag
+                                    ? const Color(0xFFBFD2E6)
+                                    : theme.colorScheme.onSurfaceVariant,
+                                decoration: TextDecoration.underline,
+                                decorationColor: isJetLag
+                                    ? const Color(0xFFBFD2E6)
+                                    : theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
             ],
           ),
@@ -628,6 +705,8 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                 LobbyPanel(
                   controller: widget.controller,
                   showRoomCodeSection: true,
+                  onLeftLobby: () =>
+                      setState(() => _step = StartFlowStep.lobbyRoleChoice),
                 ),
               ],
             ),

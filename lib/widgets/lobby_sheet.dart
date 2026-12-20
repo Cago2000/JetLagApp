@@ -93,11 +93,13 @@ class LobbyPanel extends StatefulWidget {
     required this.controller,
     this.showRoomCodeSection = true,
     this.embedInCard = true,
+    this.onLeftLobby,
   });
 
   final GameController controller;
   final bool showRoomCodeSection;
   final bool embedInCard;
+  final VoidCallback? onLeftLobby;
 
   @override
   State<LobbyPanel> createState() => _LobbyPanelState();
@@ -238,8 +240,8 @@ class _LobbyPanelState extends State<LobbyPanel> {
   Future<void> _confirmEndGame(BuildContext context) async {
     final rounds = widget.controller.roundHistory.length;
     final detail = rounds == 0
-        ? 'No completed rounds have been recorded yet. Ending the game will close the lobby and delete the room from Firebase.'
-        : 'All players will see the Top ${rounds >= 3 ? 3 : rounds} podium and the room will be deleted from Firebase.';
+        ? 'No completed rounds have been recorded yet. Ending the game will close the lobby.'
+        : 'All players will see the Top ${rounds >= 3 ? 3 : rounds} podium and the lobby will be closed.';
     final nav = Navigator.of(context);
     final confirmed = await showAppDialog<bool>(
       context: context,
@@ -274,6 +276,110 @@ class _LobbyPanelState extends State<LobbyPanel> {
       nav.pop();
     }
     await widget.controller.endGameAndDeleteFromRelay();
+  }
+
+  Future<void> _confirmEndRound(BuildContext context) async {
+    final controller = widget.controller;
+    final roundNum = controller.roundNumber;
+    final nav = Navigator.of(context);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final confirmed = await showAppDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: Icon(
+          Icons.warning_amber_rounded,
+          color: Theme.of(ctx).brightness == Brightness.dark
+              ? Colors.red.shade300
+              : Colors.red.shade700,
+          size: 32,
+        ),
+        title: Text('End Round $roundNum?'),
+        content: Text(
+          'Are you sure you want to end Round $roundNum?\n\n'
+          'Current questions, curses, and the hiding zone will be cleared once the Hider enters any time bonus, teams will be rotated round-robin, and everyone will return to the Lobby for Round ${roundNum + 1}.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Confirm'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    if (!widget.embedInCard && nav.canPop()) {
+      nav.pop();
+    }
+    final res = await controller.beginRoundOverTimeBonus(
+      baseElapsedSeconds: controller.effectiveRunElapsedSeconds,
+    );
+    if (!res.isSuccess &&
+        controller.phase != GamePhase.endingRound &&
+        controller.phase != GamePhase.lobby) {
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(res.errorMessage ?? 'Could not end round.'),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+    }
+  }
+
+  Future<void> _confirmLeaveLobby(BuildContext context) async {
+    final lobby = widget.controller.lobby;
+    final room = lobby.roomCode;
+    final isHost = lobby.isHost;
+    final nav = Navigator.of(context);
+    final confirmed = await showAppDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: Icon(
+          Icons.logout,
+          color: Theme.of(ctx).brightness == Brightness.dark
+              ? Colors.red.shade300
+              : Colors.red.shade700,
+          size: 30,
+        ),
+        title: const Text('Leave Lobby?'),
+        content: Text(
+          isHost
+              ? (room.isEmpty
+                  ? 'Leave this lobby and stop push notifications? The lobby will stay open.'
+                  : 'Leave lobby $room and stop push notifications? The lobby will stay open even when empty.')
+              : (room.isEmpty
+                  ? 'Leave this lobby and stop push notifications?'
+                  : 'Leave lobby $room and stop push notifications?'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Leave Lobby'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    if (!widget.embedInCard && nav.canPop()) {
+      nav.pop();
+    }
+    await widget.controller.leaveLobby();
+    widget.onLeftLobby?.call();
   }
 
   @override
@@ -594,7 +700,54 @@ class _LobbyPanelState extends State<LobbyPanel> {
                   ],
                 ),
               ),
-              if (isHostMode || !lobby.enabled) ...[
+              if (controller.phase == GamePhase.playing) ...[
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.red.shade700,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                    ),
+                    onPressed: () => _confirmEndRound(context),
+                    icon: const Icon(Icons.flag, size: 18),
+                    label: const Text('End round'),
+                  ),
+                ),
+              ],
+              if (lobby.enabled) ...[
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: isDark
+                          ? Colors.orange.shade200
+                          : Colors.orange.shade900,
+                      side: BorderSide(
+                        color: isDark
+                            ? Colors.orange.shade300.withValues(alpha: 0.6)
+                            : Colors.orange.shade700.withValues(alpha: 0.6),
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                    ),
+                    onPressed: () => _confirmLeaveLobby(context),
+                    icon: const Icon(Icons.logout, size: 18),
+                    label: const Text('Leave Lobby'),
+                  ),
+                ),
+              ],
+              if ((isHostMode || !lobby.enabled) &&
+                  controller.phase == GamePhase.lobby &&
+                  (controller.activeGame.roundHistory.isNotEmpty ||
+                      controller.activeGame.roundNumber > 1)) ...[
                 const SizedBox(height: 12),
                 Container(
                   padding: const EdgeInsets.all(10),
@@ -633,7 +786,7 @@ class _LobbyPanelState extends State<LobbyPanel> {
                               ),
                             ),
                             Text(
-                              'Finish game & show Top 3 podium.',
+                              'Finish game & show top 3 runs',
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.bodySmall,

@@ -130,6 +130,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
   Future<void> _resolveAwaitingGpsQuestionsIfPossible({
     bool publishToLobby = true,
   }) async {
+    if (_awaitingInitialLobbyQuestionPull) return;
     final hiderPos = effectiveHiderGroupLocation;
     if (hiderPos == null) return;
     final hasReadyHeld = _activeGame.questions.any(
@@ -666,35 +667,72 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     final l = _activeGame.lobby;
     if (!l.enabled || l.roomCode.trim().isEmpty) {
       _hasPendingQuestionsPublish = false;
+      _questionsPublishResyncNeeded = false;
+      _questionsRetryTimer?.cancel();
+      return;
+    }
+    _localQuestionsMutationEpoch++;
+    if (_isPublishingQuestions) {
+      _questionsPublishResyncNeeded = true;
+      _hasPendingQuestionsPublish = true;
       return;
     }
     if (_isLobbyBackedOff) {
       _hasPendingQuestionsPublish = true;
       return;
     }
-    final batchId = _uuid.v4();
-    final sentAtMs = DateTime.now().millisecondsSinceEpoch;
-    final res = await _lobbySyncService.publishQuestions(
-      roomCode: l.roomCode,
-      questions: _activeGame.questions,
-      clientId: _lobbyClientId,
-      batchId: batchId,
-      relayBaseUrl: l.relayBaseUrl,
-    );
-    if (res.isSuccess) {
-      _hasPendingQuestionsPublish = false;
-      _appliedQuestionsBatchIds.add(batchId);
-      if (sentAtMs > _lastSyncedQuestionsUpdatedAtMs) {
-        _lastSyncedQuestionsUpdatedAtMs = sentAtMs;
+    _isPublishingQuestions = true;
+    try {
+      while (!_isDisposed) {
+        _questionsPublishResyncNeeded = false;
+        _questionsRetryTimer?.cancel();
+        final currentLobby = _activeGame.lobby;
+        if (!currentLobby.enabled || currentLobby.roomCode.trim().isEmpty) {
+          _hasPendingQuestionsPublish = false;
+          return;
+        }
+        final snapshotQuestions =
+            List<TrackedQuestion>.from(_activeGame.questions);
+        final batchId = _uuid.v4();
+        final sentAtMs = DateTime.now().millisecondsSinceEpoch;
+        final res = await _lobbySyncService.publishQuestions(
+          roomCode: currentLobby.roomCode,
+          questions: snapshotQuestions,
+          clientId: _lobbyClientId,
+          batchId: batchId,
+          roundNumber: _activeGame.roundNumber,
+          relayBaseUrl: currentLobby.relayBaseUrl,
+        );
+        if (_isDisposed) return;
+        if (res.isSuccess) {
+          _appliedQuestionsBatchIds.add(batchId);
+          if (sentAtMs > _lastSyncedQuestionsUpdatedAtMs) {
+            _lastSyncedQuestionsUpdatedAtMs = sentAtMs;
+          }
+          if (!_questionsPublishResyncNeeded) {
+            _hasPendingQuestionsPublish = false;
+            return;
+          }
+          continue;
+        }
+        _hasPendingQuestionsPublish = true;
+        if (res.isRateLimited) {
+          _applyLobbyRateLimit(res.retryAfterSeconds);
+        } else {
+          _lobbySyncError = res.errorMessage;
+          _questionsRetryTimer = Timer(const Duration(seconds: 2), () {
+            if (!_isDisposed &&
+                _hasPendingQuestionsPublish &&
+                !_isLobbyBackedOff) {
+              unawaited(_publishQuestionsToLobby());
+            }
+          });
+        }
+        notifyListeners();
+        return;
       }
-    } else {
-      _hasPendingQuestionsPublish = true;
-      if (res.isRateLimited) {
-        _applyLobbyRateLimit(res.retryAfterSeconds);
-      } else {
-        _lobbySyncError = res.errorMessage;
-      }
-      notifyListeners();
+    } finally {
+      _isPublishingQuestions = false;
     }
   }
 
@@ -703,43 +741,70 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     final l = _activeGame.lobby;
     if (!l.enabled || l.roomCode.trim().isEmpty) {
       _hasPendingCardsPublish = false;
+      _cardsPublishResyncNeeded = false;
       _cardsRetryTimer?.cancel();
+      return;
+    }
+    if (_isPublishingCards) {
+      _cardsPublishResyncNeeded = true;
+      _hasPendingCardsPublish = true;
       return;
     }
     if (_isLobbyBackedOff) {
       _hasPendingCardsPublish = true;
       return;
     }
-    _cardsRetryTimer?.cancel();
-    final batchId = _uuid.v4();
-    final sentAtMs = DateTime.now().millisecondsSinceEpoch;
-    final res = await _lobbySyncService.publishCards(
-      roomCode: l.roomCode,
-      cards: _activeGame.cards,
-      clientId: _lobbyClientId,
-      batchId: batchId,
-      relayBaseUrl: l.relayBaseUrl,
-    );
-    if (_isDisposed) return;
-    if (res.isSuccess) {
-      _hasPendingCardsPublish = false;
-      _appliedCardsBatchIds.add(batchId);
-      if (sentAtMs > _lastSyncedCardsUpdatedAtMs) {
-        _lastSyncedCardsUpdatedAtMs = sentAtMs;
-      }
-    } else {
-      _hasPendingCardsPublish = true;
-      if (res.isRateLimited) {
-        _applyLobbyRateLimit(res.retryAfterSeconds);
-      } else {
-        _lobbySyncError = res.errorMessage;
-        _cardsRetryTimer = Timer(const Duration(seconds: 2), () {
-          if (!_isDisposed && _hasPendingCardsPublish && !_isLobbyBackedOff) {
-            unawaited(_publishCardsToLobby());
+    _isPublishingCards = true;
+    try {
+      while (!_isDisposed) {
+        _cardsPublishResyncNeeded = false;
+        _cardsRetryTimer?.cancel();
+        final currentLobby = _activeGame.lobby;
+        if (!currentLobby.enabled || currentLobby.roomCode.trim().isEmpty) {
+          _hasPendingCardsPublish = false;
+          return;
+        }
+        final snapshotCards = List<HiderCard>.from(_activeGame.cards);
+        final batchId = _uuid.v4();
+        final sentAtMs = DateTime.now().millisecondsSinceEpoch;
+        final res = await _lobbySyncService.publishCards(
+          roomCode: currentLobby.roomCode,
+          cards: snapshotCards,
+          clientId: _lobbyClientId,
+          batchId: batchId,
+          roundNumber: _activeGame.roundNumber,
+          relayBaseUrl: currentLobby.relayBaseUrl,
+        );
+        if (_isDisposed) return;
+        if (res.isSuccess) {
+          _appliedCardsBatchIds.add(batchId);
+          if (sentAtMs > _lastSyncedCardsUpdatedAtMs) {
+            _lastSyncedCardsUpdatedAtMs = sentAtMs;
           }
-        });
+          if (!_cardsPublishResyncNeeded) {
+            _hasPendingCardsPublish = false;
+            return;
+          }
+          continue;
+        }
+        _hasPendingCardsPublish = true;
+        if (res.isRateLimited) {
+          _applyLobbyRateLimit(res.retryAfterSeconds);
+        } else {
+          _lobbySyncError = res.errorMessage;
+          _cardsRetryTimer = Timer(const Duration(seconds: 2), () {
+            if (!_isDisposed &&
+                _hasPendingCardsPublish &&
+                !_isLobbyBackedOff) {
+              unawaited(_publishCardsToLobby());
+            }
+          });
+        }
+        notifyListeners();
+        return;
       }
-      notifyListeners();
+    } finally {
+      _isPublishingCards = false;
     }
   }
 
@@ -750,7 +815,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
   @override
   Future<void> revealPendingQuestionAnswersNow({
     bool publishToLobby = true,
+    bool fromAutoTick = false,
   }) async {
+    if (fromAutoTick && _awaitingInitialLobbyQuestionPull) return;
     if (_isRevealingPendingQuestions) return;
     final hasAnyPendingField =
         _activeGame.questions.any((q) => q.answerAvailableAtEpochMs != null);
@@ -900,9 +967,11 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     _armedPushActionByQuestion.remove(questionId);
     final id = _activePendingNotificationIds.remove(questionId);
     _notifiedHeldGpsQuestionIds.remove(questionId);
-    if (id != null) {
-      unawaited(_notificationService.cancel(id));
-    }
+    unawaited(
+      _notificationService.cancel(
+        id ?? GameController.pendingQuestionNotificationId(questionId),
+      ),
+    );
   }
 
   void _forceCancelPendingQuestionNotification(String questionId) {
@@ -954,6 +1023,30 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     bool fromLobbySync = false,
   }) {
     final prevById = {for (final q in previous) q.id: q};
+    final nextIds = {for (final q in next) q.id};
+    for (final q in previous) {
+      if (!nextIds.contains(q.id)) {
+        _cancelPendingQuestionNotification(q.id);
+        unawaited(
+          _notificationService.cancel(
+            GameController.answeredQuestionNotificationId(q.id),
+          ),
+        );
+        _hiderPreviewPendingQuestionIds.remove(q.id);
+        _notifiedHiderQuestionIds.remove(q.id);
+        _notifiedSeekerPendingQuestionIds.remove(q.id);
+        _notifiedHiderAnswerIds.remove(q.id);
+        _notifiedSeekerAnswerIds.remove(q.id);
+        _notifiedSeekerVetoIds.remove(q.id);
+        _notifiedSeekerRandomizedIds.remove(q.id);
+      }
+    }
+    _pendingHiderAnswerAlerts.removeWhere((q) => !nextIds.contains(q.id));
+    _pendingSeekerAnswerAlerts.removeWhere((q) => !nextIds.contains(q.id));
+    _pendingSeekerVetoAlerts.removeWhere((q) => !nextIds.contains(q.id));
+    _pendingSeekerRandomizedAlerts.removeWhere(
+      (a) => !nextIds.contains(a.replacement.id),
+    );
     if (_activeGame.role == PlayerRole.hider) {
       for (final q in next) {
         final prev = prevById[q.id];
@@ -1095,7 +1188,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     required bool isHider,
   }) {
     if (photo != null) {
-      return photo.isAnswered ? 'Photo Answered' : 'Photo Time Ran Out';
+      if (photo.isAnswered) return 'Photo Answered';
+      if (photo.cannotSend) return 'Cannot Send Photo';
+      return 'Photo Time Ran Out';
     }
     return isHider ? 'Question Answered' : 'Answer Arrived';
   }
@@ -1105,9 +1200,11 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     PhotoQuestion? photo,
   ) {
     if (photo != null) {
-      return photo.isAnswered
-          ? 'Sent Photo of: ${photo.category.label}'
-          : 'Time ran out for ${photo.popupTitle} (${photo.timeLimitMinutes} min).';
+      if (photo.isAnswered) return 'Sent Photo of: ${photo.category.label}';
+      if (photo.cannotSend) {
+        return 'Cannot send photo of: ${photo.category.label}';
+      }
+      return 'Time ran out for ${photo.popupTitle} (${photo.timeLimitMinutes} min).';
     }
     return '${q.popupTitle}: ${q.answerLabel}';
   }
@@ -1132,6 +1229,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
   Future<bool> answerQuestionEarly(
     String questionId, {
     bool? outcome,
+    bool cannotSendPhoto = false,
   }) async {
     if (_activeGame.role != PlayerRole.hider) return false;
     final target = _activeGame.questions
@@ -1140,10 +1238,12 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     if (target == null) return false;
 
     if (target is PhotoQuestion) {
+      final markCannotSend = cannotSendPhoto || outcome == false;
       final updated = _activeGame.questions.map((q) {
         if (q.id != questionId) return q;
-        return q.copyWith(
-          positiveOutcome: outcome ?? true,
+        return (q as PhotoQuestion).copyWith(
+          positiveOutcome: !markCannotSend,
+          cannotSend: markCannotSend,
           isAwaitingHiderGps: false,
           clearAnswerWait: true,
         );
