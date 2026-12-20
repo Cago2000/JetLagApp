@@ -28,6 +28,14 @@ class MainActivity : FlutterActivity() {
         LobbySyncForegroundService.registerMethodChannel(applicationContext, flutterEngine)
     }
 
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        val changingConfig = isChangingConfigurations
+        super.cleanUpFlutterEngine(flutterEngine)
+        if (!changingConfig) {
+            LobbySyncForegroundService.onMainEngineDetached(applicationContext)
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

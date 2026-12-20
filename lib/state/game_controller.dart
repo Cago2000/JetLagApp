@@ -149,6 +149,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
   GeoPoint _mockGpsLocation = GeoMath.defaultCenter;
   StreamSubscription<GeoPoint>? _locationStreamSub;
   bool _isStartingLocationStream = false;
+  DateTime? _lastGpsPersistAt;
+  bool _fgsLocationPermSynced = false;
 
   // Train station fetching state
   bool _isFetchingStations = false;
@@ -292,9 +294,11 @@ abstract class _GameControllerBase extends ChangeNotifier {
   double? _cachedValidStationRadiusMeters;
   final ValueNotifier<AppThemeMode> _themeModeNotifier =
       ValueNotifier<AppThemeMode>(AppThemeMode.jetLag);
+  final ValueNotifier<int> _clockTickNotifier = ValueNotifier<int>(0);
 
   bool get isInitialized => _isInitialized;
   int get mapOverlayRevision => _mapOverlayRevision;
+  ValueListenable<int> get clockTickListenable => _clockTickNotifier;
   AppThemeMode get themeMode => _themeModeNotifier.value;
   ValueListenable<AppThemeMode> get themeModeListenable => _themeModeNotifier;
 
@@ -1280,6 +1284,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     _firebaseDeleteTimer?.cancel();
     _stopFirebaseStream();
     unawaited(_stopBackgroundLocationTracking());
+    _clockTickNotifier.dispose();
     _themeModeNotifier.dispose();
     super.dispose();
   }
@@ -1346,6 +1351,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   Future<void> _recordOwnGroupLocation(
     GeoPoint point, {
     required bool publishIfLive,
+    bool persist = true,
   });
   Future<void> _resolveAwaitingGpsQuestionsIfPossible({
     bool publishToLobby = true,
@@ -1461,7 +1467,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     int bonusMinutes = 0,
     int? baseElapsedSeconds,
   });
-  Future<GeoPoint?> fetchCurrentLocation();
+  Future<GeoPoint?> fetchCurrentLocation({bool silent = false});
   DistrictBoundary? findDistrictForPoint(GeoPoint point);
   DistrictBoundary? findCityForPoint(GeoPoint point);
   Future<RegionDataLoadResult> loadSelectedRegionData({
@@ -1567,7 +1573,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
         if (readyToReveal) {
           unawaited(revealPendingQuestionAnswersNow(fromAutoTick: true));
         } else {
-          _notifyWithoutOverlayInvalidation();
+          _clockTickNotifier.value = _clockTickNotifier.value + 1;
         }
       });
     } else if (!needsTick) {
@@ -1664,7 +1670,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
     final room = LobbySyncService.normalizeRoomCode(l.roomCode);
     final roleLabel = _activeGame.role.label;
     final phaseLabel = _activeGame.phase.label;
-    final gpsTrackFlag = _locationStreamSub != null ? 'gps' : 'nogps';
+    final gpsTrackFlag = _locationStreamSub != null
+        ? 'gps'
+        : (_fgsLocationPermSynced ? 'perm' : 'nogps');
     final sig = '$room|$roleLabel|$phaseLabel|$gpsTrackFlag';
     if (sig == _lastForegroundSyncSignature) return;
     _lastForegroundSyncSignature = sig;
@@ -1707,6 +1715,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   Future<void> _updateActiveGame(
     JetLagGame updated, {
     bool recompute = false,
+    bool persist = true,
   }) async {
     _activeGame = updated.copyWith(updatedAt: DateTime.now());
     _games = _games
@@ -1730,7 +1739,10 @@ abstract class _GameControllerBase extends ChangeNotifier {
       await _seedCachedRegionsFromGames();
     }
     }
-    await _persist();
+    if (persist) {
+      _lastGpsPersistAt = DateTime.now();
+      await _persist();
+    }
   }
 
   Future<void> _persist() async {

@@ -1083,30 +1083,36 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
             });
           }
           _lastPhase = game.phase;
+          final resumable = _controller.resumableGame;
+          final resumeCallback = resumable != null
+              ? () {
+                  unawaited(() async {
+                    await _controller.activateResumableGame();
+                    if (!mounted) return;
+                    setState(() => _showingHome = false);
+                    final resumed = _controller.activeGame;
+                    if (resumed.lobby.enabled &&
+                        resumed.lobby.liveSyncEnabled &&
+                        resumed.lobby.roomCode.trim().isNotEmpty) {
+                      unawaited(
+                        _controller.syncLobbyNow(
+                          fetchLocationFirst: false,
+                          forcePoll: true,
+                        ),
+                      );
+                    }
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted) _maybeShowAlertPopup();
+                    });
+                  }());
+                }
+              : null;
           if (_showingHome) {
             return StartFlowScreen(
               controller: _controller,
               mapBuilder: widget.mapBuilder,
               initialStep: StartFlowStep.lobbyRoleChoice,
-              onResumeActiveGame: game.phase != GamePhase.setup &&
-                      game.phase != GamePhase.gameOver
-                  ? () {
-                      setState(() => _showingHome = false);
-                      if (game.lobby.enabled &&
-                          game.lobby.liveSyncEnabled &&
-                          game.lobby.roomCode.trim().isNotEmpty) {
-                        unawaited(
-                          _controller.syncLobbyNow(
-                            fetchLocationFirst: false,
-                            forcePoll: true,
-                          ),
-                        );
-                      }
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted) _maybeShowAlertPopup();
-                      });
-                    }
-                  : null,
+              onResumeActiveGame: resumeCallback,
               onExitHome: () {
                 if (_showingHome) {
                   setState(() => _showingHome = false);
@@ -1121,6 +1127,8 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
               initialStep: game.phase == GamePhase.lobby
                   ? StartFlowStep.lobbyRoom
                   : StartFlowStep.lobbyRoleChoice,
+              onResumeActiveGame:
+                  game.phase == GamePhase.setup ? resumeCallback : null,
               onReturnToMainMenu: game.phase == GamePhase.lobby
                   ? () => setState(() => _showingHome = true)
                   : null,
@@ -1169,6 +1177,7 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
           final activeCurses = game.activeCurses.length;
 
           final playingScaffold = Scaffold(
+            resizeToAvoidBottomInset: false,
             appBar: AppBar(
               leading: IconButton(
                 tooltip: 'Main Menu',

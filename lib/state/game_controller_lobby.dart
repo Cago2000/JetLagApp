@@ -591,6 +591,44 @@ mixin _GameControllerLobby on _GameControllerBase {
     return List.unmodifiable(active);
   }
 
+  /// The game offered by the Main Menu Resume card: the current game when
+  /// active, otherwise the most recent active lobby stored on this device.
+  JetLagGame? get resumableGame {
+    if (_activeGame.phase != GamePhase.setup &&
+        _activeGame.phase != GamePhase.gameOver) {
+      return _activeGame;
+    }
+    return activeLobbyGames.firstOrNull;
+  }
+
+  /// Activates [resumableGame] (for instance when returning to the most recent
+  /// saved active lobby while [_activeGame] holds an unstarted setup slot).
+  Future<void> activateResumableGame() async {
+    final target = resumableGame;
+    if (target == null || target.id == _activeGame.id) return;
+    final prevId = _activeGame.id;
+    final dropPlaceholder = _activeGame.phase == GamePhase.setup &&
+        !_activeGame.isSetupComplete &&
+        !_activeGame.lobby.enabled &&
+        _activeGame.questions.isEmpty;
+    _stashedRunningGameId = null;
+    _draftHostGameId = null;
+    _draftJoinGameId = null;
+    _resetLobbySyncStateForNewSession();
+    _activeGame = target;
+    if (dropPlaceholder) {
+      _games = _games.where((g) => g.id != prevId).toList();
+    }
+    _gpsSharingEnabled = _activeGame.lobby.gpsSharingEnabled;
+    _gpsSharingOptedOut = _activeGame.lobby.gpsSharingOptedOut;
+    _recomputeRegion();
+    _syncTicker();
+    _syncLobbyTicker();
+    _reconcilePendingQuestionNotifications(restoreMissingForHider: true);
+    await _persist();
+    notifyListeners();
+  }
+
   Future<void> _publishLeaveForGame(JetLagGame target) async {
     final l = target.lobby;
     final roomCode = LobbySyncService.normalizeRoomCode(l.roomCode);
@@ -933,7 +971,7 @@ mixin _GameControllerLobby on _GameControllerBase {
         _lastPublishedAt == null) {
       return true;
     }
-    if (now.difference(_lastPublishedAt!) >= const Duration(seconds: 180)) {
+    if (now.difference(_lastPublishedAt!) >= const Duration(seconds: 45)) {
       return true;
     }
     return GeoMath.haversineMeters(_lastPublishedLocation!, point) >= 10.0;
@@ -1152,15 +1190,16 @@ mixin _GameControllerLobby on _GameControllerBase {
     if (isHeadlessBackground && !_shouldRunBackgroundLocationTracking) {
       return null;
     }
+    _syncBackgroundLocationTracking();
     final isStale = _lastLocationFetchedAt == null ||
         DateTime.now().difference(_lastLocationFetchedAt!) >=
-            const Duration(seconds: 60);
+            const Duration(seconds: 30);
     final needsFreshFetch = !_useMockGps &&
-        _locationStreamSub == null &&
-        (_currentLocation == null || isStale);
+        (_currentLocation == null ||
+            (_shouldRunBackgroundLocationTracking && isStale));
     final loc = needsFreshFetch
-        ? (await fetchCurrentLocation() ?? currentLocation)
-        : (currentLocation ?? await fetchCurrentLocation());
+        ? (await fetchCurrentLocation(silent: true) ?? currentLocation)
+        : (currentLocation ?? await fetchCurrentLocation(silent: true));
     if (loc == null) return null;
 
     await _recordOwnGroupLocation(loc, publishIfLive: false);

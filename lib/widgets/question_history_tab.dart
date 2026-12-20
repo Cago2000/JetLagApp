@@ -26,9 +26,6 @@ class QuestionHistoryTab extends StatelessWidget {
         final hidePendingAnswer =
             controller.activeGame.role == PlayerRole.seeker &&
                 !controller.debugRevealHiderToSeeker;
-        final waitSecs = controller.questionWaitRemainingSeconds;
-        final waitMins = (waitSecs ~/ 60).toString().padLeft(2, '0');
-        final waitRemSecs = (waitSecs % 60).toString().padLeft(2, '0');
         final isJetLag = controller.themeMode == AppThemeMode.jetLag;
         final canDebugEditQuestions = !isHider && controller.isDebugModeEnabled;
 
@@ -148,6 +145,8 @@ class QuestionHistoryTab extends StatelessWidget {
               onDelete: canDebugEditQuestions
                   ? () => controller.removeQuestion(q.id)
                   : null,
+              clockTickListenable:
+                  q.isWaitingForAnswer ? controller.clockTickListenable : null,
             );
           }
 
@@ -240,13 +239,24 @@ class QuestionHistoryTab extends StatelessWidget {
                               ),
                               const SizedBox(width: 8),
                               Expanded(
-                                child: Text(
-                                  'Waiting for answer ($waitMins:$waitRemSecs)',
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: bannerFg,
-                                  ),
+                                child: ListenableBuilder(
+                                  listenable: controller.clockTickListenable,
+                                  builder: (_, _) {
+                                    final waitSecs =
+                                        controller.questionWaitRemainingSeconds;
+                                    final waitMins =
+                                        (waitSecs ~/ 60).toString().padLeft(2, '0');
+                                    final waitRemSecs =
+                                        (waitSecs % 60).toString().padLeft(2, '0');
+                                    return Text(
+                                      'Waiting for answer ($waitMins:$waitRemSecs)',
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: bannerFg,
+                                      ),
+                                    );
+                                  },
                                 ),
                               ),
                             ],
@@ -352,6 +362,7 @@ class _QuestionCard extends StatelessWidget {
     this.onCannotSendPhoto,
     required this.onToggle,
     required this.onDelete,
+    this.clockTickListenable,
   });
 
   final int number;
@@ -373,6 +384,7 @@ class _QuestionCard extends StatelessWidget {
   final VoidCallback? onCannotSendPhoto;
   final VoidCallback onToggle;
   final VoidCallback? onDelete;
+  final Listenable? clockTickListenable;
 
   @override
   Widget build(BuildContext context) {
@@ -431,33 +443,55 @@ class _QuestionCard extends StatelessWidget {
 
     final timeStr =
         '${question.createdAt.hour.toString().padLeft(2, '0')}:${question.createdAt.minute.toString().padLeft(2, '0')}';
-    final waitSecs = question.answerWaitRemainingSeconds;
-    final waitLabel =
-        '${(waitSecs ~/ 60).toString().padLeft(2, '0')}:${(waitSecs % 60).toString().padLeft(2, '0')}';
     final hiderPreview = liveHiderAnswerLabel;
-    final (String? answerText, String statusText) = question.isVetoed
-        ? ('Vetoed', 'Next ask costs 2x  •  $timeStr')
-        : question.isRandomizedReplaced
-            ? ('Randomized', timeStr)
-            : isPhoto
-                ? (question.isWaitingForAnswer
-                    ? (null, 'Time left: $waitLabel  •  Send via chat  •  $timeStr')
-                    : (question.answerLabel, timeStr))
-                : question.isHeldForMissingGps
-                    ? (null, 'Held — waiting for Hider GPS  •  $timeStr')
-                    : isMissingGps
-                        ? (null, 'Waiting ($waitLabel)  •  Awaiting Hider GPS')
-                        : question.isWaitingForAnswer
-                            ? (hidePendingAnswer
-                                ? (null, 'Waiting ($waitLabel)  •  $timeStr')
-                                : (
-                                    hiderPreview ?? question.answerLabel,
-                                    'Sends in $waitLabel',
-                                  ))
-                            : (question.answerLabel, timeStr);
     final mutedStyle = Theme.of(context).textTheme.bodySmall?.copyWith(
           color: Theme.of(context).colorScheme.onSurfaceVariant,
         );
+
+    Widget buildStatusLine() {
+      final waitSecs = question.answerWaitRemainingSeconds;
+      final waitLabel =
+          '${(waitSecs ~/ 60).toString().padLeft(2, '0')}:${(waitSecs % 60).toString().padLeft(2, '0')}';
+      final (String? answerText, String statusText) = question.isVetoed
+          ? ('Vetoed', 'Next ask costs 2x  •  $timeStr')
+          : question.isRandomizedReplaced
+              ? ('Randomized', timeStr)
+              : isPhoto
+                  ? (question.isWaitingForAnswer
+                      ? (null,
+                          'Time left: $waitLabel  •  Send via chat  •  $timeStr')
+                      : (question.answerLabel, timeStr))
+                  : question.isHeldForMissingGps
+                      ? (null, 'Held — waiting for Hider GPS  •  $timeStr')
+                      : isMissingGps
+                          ? (null, 'Waiting ($waitLabel)  •  Awaiting Hider GPS')
+                          : question.isWaitingForAnswer
+                              ? (hidePendingAnswer
+                                  ? (null, 'Waiting ($waitLabel)  •  $timeStr')
+                                  : (
+                                      hiderPreview ?? question.answerLabel,
+                                      'Sends in $waitLabel',
+                                    ))
+                              : (question.answerLabel, timeStr);
+      return Text.rich(
+        TextSpan(
+          style: mutedStyle,
+          children: [
+            if (answerText != null)
+              TextSpan(
+                text: answerText,
+                style: mutedStyle?.copyWith(
+                  color: const Color(0xFFF57A3C),
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            if (answerText != null && statusText.isNotEmpty)
+              const TextSpan(text: '  •  '),
+            if (statusText.isNotEmpty) TextSpan(text: statusText),
+          ],
+        ),
+      );
+    }
 
     final switchValue = !question.isVetoed &&
         !question.isRandomizedReplaced &&
@@ -564,25 +598,13 @@ class _QuestionCard extends StatelessWidget {
                           ],
                         ),
                         const SizedBox(height: 2),
-                        Text.rich(
-                          TextSpan(
-                            style: mutedStyle,
-                            children: [
-                              if (answerText != null)
-                                TextSpan(
-                                  text: answerText,
-                                  style: mutedStyle?.copyWith(
-                                    color: const Color(0xFFF57A3C),
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              if (answerText != null && statusText.isNotEmpty)
-                                const TextSpan(text: '  •  '),
-                              if (statusText.isNotEmpty)
-                                TextSpan(text: statusText),
-                            ],
-                          ),
-                        ),
+                        if (clockTickListenable != null)
+                          ListenableBuilder(
+                            listenable: clockTickListenable!,
+                            builder: (_, _) => buildStatusLine(),
+                          )
+                        else
+                          buildStatusLine(),
                         const SizedBox(height: 2),
                         Text(
                           costLabel,

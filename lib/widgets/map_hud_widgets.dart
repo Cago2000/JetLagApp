@@ -20,12 +20,20 @@ bool isJetLagHudTheme(ThemeData theme) =>
 
 bool _isJetLagHudTheme(ThemeData theme) => isJetLagHudTheme(theme);
 
+final Expando<Map<int, ThemeData>> _jetLagDarkBlueThemeCache =
+    Expando<Map<int, ThemeData>>();
+
 /// Localized dark-blue theme used by JetLag panels, sheets, and lighter-blue tags.
 ThemeData jetLagDarkBlueTheme(
   BuildContext context, {
   Color cardColor = _jetLagHudNavy,
 }) {
   final base = Theme.of(context);
+  final byColor = _jetLagDarkBlueThemeCache[base] ??= <int, ThemeData>{};
+  final colorKey = cardColor.toARGB32();
+  final existing = byColor[colorKey];
+  if (existing != null) return existing;
+
   final cs = base.colorScheme.copyWith(
     brightness: Brightness.dark,
     surface: _jetLagHudNavy,
@@ -39,7 +47,7 @@ ThemeData jetLagDarkBlueTheme(
     outline: const Color(0xFF6B84A0),
     outlineVariant: const Color(0xFF38506B),
   );
-  return base.copyWith(
+  return byColor[colorKey] = base.copyWith(
     brightness: Brightness.dark,
     colorScheme: cs,
     disabledColor: const Color(0x99FFFFFF),
@@ -355,6 +363,8 @@ class AreaStatusCard extends StatelessWidget {
     this.isSyncingLobby = false,
     this.onSyncLobby,
     this.roundElapsedSeconds,
+    this.roundElapsedSecondsProvider,
+    this.clockTickListenable,
     this.showRoundTime = false,
   });
 
@@ -376,6 +386,8 @@ class AreaStatusCard extends StatelessWidget {
   final bool isSyncingLobby;
   final VoidCallback? onSyncLobby;
   final int? roundElapsedSeconds;
+  final int Function()? roundElapsedSecondsProvider;
+  final Listenable? clockTickListenable;
   final bool showRoundTime;
 
   @override
@@ -398,9 +410,19 @@ class AreaStatusCard extends StatelessWidget {
         : stationText == null
             ? 'Configure region in Game Setup'
             : 'Configure region in Game Setup • $stationText';
-    final roundTimeText = showRoundTime && roundElapsedSeconds != null
-        ? JetLagGame.formatRoundDuration(roundElapsedSeconds!)
-        : null;
+    final effectiveElapsed =
+        roundElapsedSecondsProvider?.call() ?? roundElapsedSeconds;
+    final hasRoundTime = showRoundTime && effectiveElapsed != null;
+    Widget buildRoundTimeText(int secs) => Text(
+          JetLagGame.formatRoundDuration(secs),
+          maxLines: 1,
+          softWrap: false,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: primaryFg,
+            fontWeight: FontWeight.w700,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        );
 
     return Card(
       elevation: 4,
@@ -431,7 +453,7 @@ class AreaStatusCard extends StatelessWidget {
                             color: primaryFg,
                           ),
                         ),
-                        if (subtitle != null || roundTimeText != null) ...[
+                        if (subtitle != null || hasRoundTime) ...[
                           const SizedBox(height: 2),
                           Align(
                             alignment: Alignment.centerLeft,
@@ -450,7 +472,7 @@ class AreaStatusCard extends StatelessWidget {
                                         color: secondaryFg,
                                       ),
                                     ),
-                                  if (subtitle != null && roundTimeText != null)
+                                  if (subtitle != null && hasRoundTime)
                                     Text(
                                       ' • ',
                                       maxLines: 1,
@@ -459,7 +481,7 @@ class AreaStatusCard extends StatelessWidget {
                                         color: secondaryFg,
                                       ),
                                     ),
-                                  if (roundTimeText != null) ...[
+                                  if (hasRoundTime) ...[
                                     Icon(
                                       Icons.timer_outlined,
                                       size: 13,
@@ -468,18 +490,16 @@ class AreaStatusCard extends StatelessWidget {
                                           : theme.colorScheme.primary,
                                     ),
                                     const SizedBox(width: 3),
-                                    Text(
-                                      roundTimeText,
-                                      maxLines: 1,
-                                      softWrap: false,
-                                      style: theme.textTheme.bodySmall?.copyWith(
-                                        color: primaryFg,
-                                        fontWeight: FontWeight.w700,
-                                        fontFeatures: const [
-                                          FontFeature.tabularFigures(),
-                                        ],
-                                      ),
-                                    ),
+                                    if (clockTickListenable != null &&
+                                        roundElapsedSecondsProvider != null)
+                                      ListenableBuilder(
+                                        listenable: clockTickListenable!,
+                                        builder: (_, _) => buildRoundTimeText(
+                                          roundElapsedSecondsProvider!(),
+                                        ),
+                                      )
+                                    else
+                                      buildRoundTimeText(effectiveElapsed),
                                   ],
                                 ],
                               ),
@@ -1243,6 +1263,13 @@ class QuestionWaitBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([controller, controller.clockTickListenable]),
+      builder: (context, _) => _buildBanner(context),
+    );
+  }
+
+  Widget _buildBanner(BuildContext context) {
     final secs = controller.questionWaitRemainingSeconds;
     final mins = (secs ~/ 60).toString().padLeft(2, '0');
     final rem = (secs % 60).toString().padLeft(2, '0');

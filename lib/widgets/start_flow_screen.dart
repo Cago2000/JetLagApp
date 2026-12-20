@@ -306,7 +306,7 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
   Widget _buildLobbyRoleChoice(BuildContext context) {
     final theme = Theme.of(context);
     final isJetLag = isJetLagHudTheme(theme);
-    final activeGame = widget.controller.activeGame;
+    final resumable = widget.controller.resumableGame;
     return Scaffold(
       appBar: AppBar(
         backgroundColor: Colors.transparent,
@@ -342,12 +342,12 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                 ),
               ),
               const SizedBox(height: 24),
-              if (widget.onResumeActiveGame != null) ...[
+              if (widget.onResumeActiveGame != null && resumable != null) ...[
                 _ModeChoiceCard(
                   icon: Icons.play_arrow,
-                  title: 'Resume: ${activeGame.name}',
+                  title: 'Resume: ${resumable.name}',
                   subtitle:
-                      'Round ${activeGame.roundNumber} • ${activeGame.phase.label} • ${activeGame.size.label}${activeGame.lobby.enabled && activeGame.lobby.roomCode.trim().isNotEmpty ? ' • ${activeGame.lobby.roomCode}' : ''}',
+                      'Round ${resumable.roundNumber} • ${resumable.phase.label} • ${resumable.size.label}${resumable.lobby.enabled && resumable.lobby.roomCode.trim().isNotEmpty ? ' • ${resumable.lobby.roomCode}' : ''}',
                   color: theme.colorScheme.primary,
                   onTap: widget.onResumeActiveGame!,
                 ),
@@ -731,6 +731,10 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                     children: [
                     if (isHost)
                       FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.red.shade700,
+                          foregroundColor: Colors.white,
+                        ),
                         onPressed: widget.controller.canHostStartGame
                             ? _startGame
                             : null,

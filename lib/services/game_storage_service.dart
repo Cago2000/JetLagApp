@@ -143,9 +143,31 @@ class GameStorageService {
     }
   }
 
+  final Map<String, ({JetLagGame ref, int updatedAtUs, String jsonChunk})>
+      _serializedGameCache = {};
+
+  String _encodeGameCached(JetLagGame g) {
+    final tsUs = g.updatedAt.microsecondsSinceEpoch;
+    final cached = _serializedGameCache[g.id];
+    if (cached != null &&
+        identical(cached.ref, g) &&
+        cached.updatedAtUs == tsUs) {
+      return cached.jsonChunk;
+    }
+    final encoded = jsonEncode(g.toJson());
+    _serializedGameCache[g.id] = (
+      ref: g,
+      updatedAtUs: tsUs,
+      jsonChunk: encoded,
+    );
+    return encoded;
+  }
+
   Future<void> saveAll(List<JetLagGame> games, String activeGameId) async {
     final prefs = await SharedPreferences.getInstance();
-    final encoded = jsonEncode(games.map((g) => g.toJson()).toList());
+    final activeIds = {for (final g in games) g.id};
+    _serializedGameCache.removeWhere((id, _) => !activeIds.contains(id));
+    final encoded = '[${games.map(_encodeGameCached).join(',')}]';
     await prefs.setString(_gamesKey, encoded);
     await prefs.setString(_activeGameIdKey, activeGameId);
   }

@@ -26,7 +26,8 @@ Future<void> showHiderQuestionPopup(
       }
 
       return ListenableBuilder(
-        listenable: controller,
+        listenable:
+            Listenable.merge([controller, controller.clockTickListenable]),
         builder: (ctx, _) {
           final match = controller.activeGame.questions
               .where((q) => q.id == question.id)

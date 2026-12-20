@@ -9,6 +9,22 @@ import '../state/game_controller.dart';
 import 'lobby_invite_sheet.dart';
 import 'map_hud_widgets.dart';
 
+/// Bottom spacer that subscribes ONLY itself to keyboard `viewInsets` so
+/// typing/opening the IME does not rebuild outer sheets or lists.
+class _ModalKeyboardSpacer extends StatelessWidget {
+  const _ModalKeyboardSpacer({this.extra = 16});
+
+  final double extra;
+
+  @override
+  Widget build(BuildContext context) {
+    final insetBottom = MediaQuery.viewInsetsOf(context).bottom;
+    final viewBottom = MediaQuery.viewPaddingOf(context).bottom;
+    final systemBottom = insetBottom > 0 ? 0.0 : viewBottom;
+    return SizedBox(height: insetBottom + systemBottom + extra);
+  }
+}
+
 Future<void> showLobbySheet(BuildContext context, GameController controller) {
   final isJetLag = isJetLagHudTheme(Theme.of(context));
   return showModalBottomSheet<void>(
@@ -26,18 +42,10 @@ Future<void> showLobbySheet(BuildContext context, GameController controller) {
               return ListenableBuilder(
                 listenable: controller,
                 builder: (context, _) {
-                  final mq = MediaQuery.of(context);
-                  final systemBottom =
-                      mq.viewInsets.bottom > 0 ? 0.0 : mq.viewPadding.bottom;
                   final dark = Theme.of(context).brightness == Brightness.dark;
                   return ListView(
                     controller: scrollController,
-                    padding: EdgeInsets.fromLTRB(
-                      16,
-                      12,
-                      16,
-                      mq.viewInsets.bottom + systemBottom + 24,
-                    ),
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                     children: [
                       Row(
                         children: [
@@ -71,6 +79,7 @@ Future<void> showLobbySheet(BuildContext context, GameController controller) {
                         controller: controller,
                         embedInCard: false,
                       ),
+                      const _ModalKeyboardSpacer(extra: 24),
                     ],
                   );
                 },
@@ -898,6 +907,13 @@ class LobbyRoundHistorySection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: controller.clockTickListenable,
+      builder: (context, _) => _buildLeaderboard(context),
+    );
+  }
+
+  Widget _buildLeaderboard(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark ||
         isJetLagHudTheme(theme);

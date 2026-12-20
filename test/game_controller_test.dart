@@ -786,4 +786,36 @@ void main() {
     expect(reloaded.activeGame.cities.length, 2);
     reloaded.dispose();
   });
+
+  test('GameStorageService cached serialization accurately persists multiple updated games',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = GameStorageService();
+    final g1 = JetLagGame.createDefault(id: 'g1', name: 'Untouched Alpha').copyWith(
+      updatedAt: DateTime(2026, 6, 1, 10),
+      gameAreaPoints: const [
+        GeoPoint(47.37, 8.53),
+        GeoPoint(47.38, 8.53),
+        GeoPoint(47.38, 8.55),
+      ],
+    );
+    var g2 = JetLagGame.createDefault(id: 'g2', name: 'Updated Beta').copyWith(
+      updatedAt: DateTime(2026, 6, 1, 11),
+    );
+
+    await store.saveAll([g1, g2], g2.id);
+    g2 = g2.copyWith(
+      name: 'Updated Beta v2',
+      updatedAt: DateTime(2026, 6, 1, 12),
+    );
+    await store.saveAll([g1, g2], g2.id);
+
+    final loaded = await store.loadAll();
+    expect(loaded.activeGameId, 'g2');
+    expect(loaded.games.length, 2);
+    expect(loaded.games.first.id, 'g2');
+    expect(loaded.games.first.name, 'Updated Beta v2');
+    expect(loaded.games.last.id, 'g1');
+    expect(loaded.games.last.gameAreaPoints.length, 3);
+  });
 }

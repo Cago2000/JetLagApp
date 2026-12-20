@@ -10,6 +10,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.location.Location
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -20,6 +22,9 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
+import androidx.core.os.CancellationSignal
+import androidx.core.util.Consumer
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
@@ -134,21 +139,27 @@ class LobbySyncForegroundService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        val prefs = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean(KEY_ACTIVE, false)) return
+        val appCtx = applicationContext
+        if (!isServiceActiveInPrefs(appCtx)) return
         if (!isMainEngineAlive) {
-            ensureBackgroundEngineStarted(applicationContext)
-        } else {
-            // Activity.onDestroy may run slightly after onTaskRemoved or be skipped
-            // when swiped from Recents; check again shortly if UI engine died.
+            ensureBackgroundEngineStarted(appCtx)
+            return
+        }
+        // Re-assert foreground service and probe shortly in case onDestroy/
+        // cleanUpFlutterEngine runs slightly after task removal or is delayed by OEMs.
+        try {
+            ContextCompat.startForegroundService(
+                appCtx,
+                Intent(appCtx, LobbySyncForegroundService::class.java),
+            )
+        } catch (_: Throwable) {
+        }
+        for (delayMs in longArrayOf(250L, 700L, 1500L)) {
             mainHandler.postDelayed({
-                val active = applicationContext
-                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .getBoolean(KEY_ACTIVE, false)
-                if (active && !isMainEngineAlive) {
-                    ensureBackgroundEngineStarted(applicationContext)
+                if (!isMainEngineAlive && isServiceActiveInPrefs(appCtx)) {
+                    ensureBackgroundEngineStarted(appCtx)
                 }
-            }, 450L)
+            }, delayMs)
         }
     }
 
@@ -237,6 +248,9 @@ class LobbySyncForegroundService : Service() {
                                 result.success(false)
                             }
                         }
+                        "getBackgroundLocation" -> {
+                            fetchBackgroundLocation(context.applicationContext, result)
+                        }
                         else -> result.notImplemented()
                     }
                 }
@@ -272,6 +286,113 @@ class LobbySyncForegroundService : Service() {
         fun isServiceActiveInPrefs(context: Context): Boolean {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             return prefs.getBoolean(KEY_ACTIVE, false)
+        }
+
+        private fun fetchBackgroundLocation(
+            appContext: Context,
+            result: MethodChannel.Result,
+        ) {
+            val hasFine = ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED
+            val hasCoarse = ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasFine && !hasCoarse) {
+                result.success(null)
+                return
+            }
+            val lm = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            if (lm == null) {
+                result.success(null)
+                return
+            }
+
+            val providers = buildList {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    add(LocationManager.FUSED_PROVIDER)
+                }
+                add(LocationManager.GPS_PROVIDER)
+                add(LocationManager.NETWORK_PROVIDER)
+            }.filter { provider ->
+                try {
+                    lm.isProviderEnabled(provider)
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+
+            val now = System.currentTimeMillis()
+            var bestLast: Location? = null
+            for (provider in providers) {
+                val loc = try {
+                    lm.getLastKnownLocation(provider)
+                } catch (_: SecurityException) {
+                    null
+                } catch (_: Throwable) {
+                    null
+                }
+                if (loc != null && now - loc.time <= 20_000L) {
+                    if (bestLast == null || loc.time > bestLast.time) {
+                        bestLast = loc
+                    }
+                }
+            }
+            if (bestLast != null) {
+                result.success(mapOf("lat" to bestLast.latitude, "lng" to bestLast.longitude))
+                return
+            }
+            if (providers.isEmpty()) {
+                result.success(null)
+                return
+            }
+
+            val cancelSignal = CancellationSignal()
+            var completed = false
+            val finish = { loc: Location? ->
+                if (!completed) {
+                    completed = true
+                    cancelSignal.cancel()
+                    if (loc != null) {
+                        result.success(mapOf("lat" to loc.latitude, "lng" to loc.longitude))
+                    } else {
+                        result.success(null)
+                    }
+                }
+            }
+
+            mainHandler.postDelayed({ finish(null) }, 7500L)
+            try {
+                LocationManagerCompat.getCurrentLocation(
+                    lm,
+                    providers.first(),
+                    cancelSignal,
+                    ContextCompat.getMainExecutor(appContext),
+                    Consumer { loc ->
+                        if (loc != null) {
+                            finish(loc)
+                        } else if (providers.size > 1 && !completed) {
+                            try {
+                                LocationManagerCompat.getCurrentLocation(
+                                    lm,
+                                    providers[1],
+                                    cancelSignal,
+                                    ContextCompat.getMainExecutor(appContext),
+                                    Consumer { fallback -> finish(fallback) },
+                                )
+                            } catch (_: Throwable) {
+                                finish(null)
+                            }
+                        } else {
+                            finish(null)
+                        }
+                    },
+                )
+            } catch (_: Throwable) {
+                finish(null)
+            }
         }
 
         fun startOrUpdate(

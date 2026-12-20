@@ -628,6 +628,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
   Future<void> _recordOwnGroupLocation(
     GeoPoint point, {
     required bool publishIfLive,
+    bool persist = true,
   }) async {
     final reading = GroupGpsReading(
       location: point,
@@ -643,6 +644,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     await _updateActiveGame(
       _activeGame.copyWith(lobby: nextLobby),
       recompute: shouldRecomputePreview,
+      persist: persist,
     );
     if (_activeGame.role == PlayerRole.hider) {
       await _resolveAwaitingGpsQuestionsIfPossible(

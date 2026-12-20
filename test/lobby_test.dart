@@ -4777,7 +4777,212 @@ void main() {
 
       controller.dispose();
     });
+
+    test(
+        'closed-app background process streams GPS, uses silent background fix without prompting, pushes SSE questions & curses, and stops GPS after leaving lobby',
+        () async {
+      const fbUrl =
+          'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
+      final db = <String, dynamic>{};
+
+      dynamic readPath(List<String> segs) {
+        dynamic cur = db;
+        for (final s in segs) {
+          if (cur is Map<String, dynamic>) {
+            cur = cur[s];
+          } else {
+            return null;
+          }
+        }
+        return cur;
+      }
+
+      void writePath(List<String> segs, dynamic val) {
+        var cur = db;
+        for (var i = 0; i < segs.length - 1; i++) {
+          cur = cur.putIfAbsent(segs[i], () => <String, dynamic>{})
+              as Map<String, dynamic>;
+        }
+        cur[segs.last] = val;
+      }
+
+      void deletePath(List<String> segs) {
+        dynamic cur = db;
+        for (var i = 0; i < segs.length - 1; i++) {
+          if (cur is Map<String, dynamic>) {
+            cur = cur[segs[i]];
+          } else {
+            return;
+          }
+        }
+        if (cur is Map<String, dynamic> && segs.isNotEmpty) {
+          cur.remove(segs.last);
+        }
+      }
+
+      var seq = 0;
+      final restClient = MockClient((req) async {
+        final segs =
+            req.url.pathSegments.where((s) => s.isNotEmpty).toList();
+        if (segs.isNotEmpty && segs.last.endsWith('.json')) {
+          segs[segs.length - 1] =
+              segs.last.substring(0, segs.last.length - 5);
+        }
+        if (req.method == 'PUT') {
+          writePath(segs, jsonDecode(req.body));
+          return http.Response(req.body, 200);
+        }
+        if (req.method == 'POST') {
+          final key = 'k${seq++}';
+          writePath([...segs, key], jsonDecode(req.body));
+          return http.Response(jsonEncode({'name': key}), 200);
+        }
+        if (req.method == 'DELETE') {
+          deletePath(segs);
+          return http.Response('null', 200);
+        }
+        return http.Response(jsonEncode(readPath(segs)), 200);
+      });
+
+      final sseController = StreamController<List<int>>.broadcast();
+      final sseClient = MockClient.streaming((req, bodyStream) async {
+        return http.StreamedResponse(sseController.stream, 200);
+      });
+
+      final bgGpsService = _HeadlessBgTestLocationService();
+      final hiderStore = _MemoryStorageService();
+      final fgHider = GameController(
+        storage: hiderStore,
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: restClient),
+        notificationService: _FakeNotificationService(),
+      );
+      await fgHider.initialize();
+      await fgHider.updateLobbyConfig(relayBaseUrl: fbUrl);
+      await fgHider.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        5000,
+      );
+      await fgHider.setStationSourceMode(StationSourceMode.custom);
+      await fgHider.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await fgHider.setRole(PlayerRole.hider);
+      await fgHider.finishHostSetupAndOpenLobby(roomCode: 'BGALL1');
+      await fgHider.startGameFromLobby(hidingDurationSecondsOverride: 0);
+      await fgHider.setHidingStation(const GeoPoint(47.3779, 8.5402));
+      await fgHider.confirmHidingZoneAndStartPlaying();
+
+      final seeker = GameController(
+        storage: _MemoryStorageService(),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: restClient),
+        notificationService: _FakeNotificationService(),
+      );
+      await seeker.initialize();
+      await seeker.joinLobbyFromCode(
+        'BGALL1',
+        relayBaseUrl: fbUrl,
+        playerName: 'Seeker1',
+        role: PlayerRole.seeker,
+      );
+      expect(seeker.phase, GamePhase.playing);
+
+      // Simulate user closing the Hider app -> headless background isolate launches
+      fgHider.dispose();
+      final bgNotifs = _FakeNotificationService();
+      final headlessHider = GameController(
+        storage: hiderStore,
+        locationService: bgGpsService,
+        lobbySyncService: LobbySyncService(
+          client: restClient,
+          streamClientFactory: () => sseClient,
+        ),
+        notificationService: bgNotifs,
+        isHeadlessBackground: true,
+      );
+      await headlessHider.initialize(restorePendingNotifications: true);
+      await pumpEventQueue(times: 30);
+
+      // 1. Background stream attaches in closed-app mode without calling UI getCurrentLocation
+      expect(bgGpsService.watchCalls, greaterThanOrEqualTo(1));
+      expect(bgGpsService.interactiveCalls, 0);
+
+      // 2. Closed-app continuous GPS stream publishes moved fix -> Seeker sees it on Firebase
+      const movedFix1 = GeoPoint(47.3810, 8.5455);
+      bgGpsService.streamController.add(movedFix1);
+      await pumpEventQueue(times: 30);
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(seeker.lobby.hiderGroupGps, isNotNull);
+      expect(
+        seeker.lobby.hiderGroupGps!.location.latitude,
+        closeTo(movedFix1.latitude, 1e-5),
+      );
+
+      // 3. Closed-app silent getBackgroundLocation refresh works without UI prompt
+      const movedFix2 = GeoPoint(47.3850, 8.5500);
+      bgGpsService.backgroundFix = movedFix2;
+      bgGpsService.lastFetched = DateTime.now();
+      await headlessHider.fetchCurrentLocation(silent: true);
+      await pumpEventQueue(times: 20);
+      expect(bgGpsService.backgroundCalls, greaterThanOrEqualTo(1));
+      expect(bgGpsService.interactiveCalls, 0);
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(
+        seeker.lobby.hiderGroupGps!.location.latitude,
+        closeTo(movedFix2.latitude, 1e-5),
+      );
+
+      // 4. Seeker asks auto-answer question -> Firebase SSE wakes closed Hider app -> pushes "New Question" with Send Answer action
+      await seeker.autoAnswerRadar(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 2500,
+      );
+      sseController.add(utf8.encode('event: keep-alive\ndata: null\n\n'));
+      sseController.add(utf8.encode('event: put\ndata: {"path":"/questions"}\n\n'));
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      await pumpEventQueue(times: 30);
+
+      expect(headlessHider.activeGame.questions.length, 1);
+      expect(headlessHider.activeGame.questions.single.isWaitingForAnswer, isTrue);
+      expect(
+        bgNotifs.sent.any(
+          (n) => n.title == 'New Question' && n.includeAnswerAction,
+        ),
+        isTrue,
+      );
+
+      // 5. Leaving lobby stops closed-app GPS tracking cleanly (privacy rule)
+      await headlessHider.leaveLobby();
+      expect(headlessHider.isBackgroundTrackingActive, isFalse);
+      final countBeforeExtraGps = bgGpsService.backgroundCalls;
+      bgGpsService.streamController.add(const GeoPoint(48.0, 9.0));
+      await pumpEventQueue(times: 10);
+      expect(bgGpsService.backgroundCalls, countBeforeExtraGps);
+      expect(headlessHider.currentLocation, isNot(const GeoPoint(48.0, 9.0)));
+
+      await sseController.close();
+      headlessHider.dispose();
+      seeker.dispose();
+    });
   });
+}
+
+class _HeadlessBgTestLocationService extends _StreamingLocationService {
+  int interactiveCalls = 0;
+  int backgroundCalls = 0;
+  GeoPoint backgroundFix = const GeoPoint(47.3769, 8.5417);
+  DateTime? lastFetched;
+
+  @override
+  Future<LocationResult> getCurrentLocation() async {
+    interactiveCalls++;
+    return LocationResult.success(backgroundFix);
+  }
+
+  @override
+  Future<LocationResult> getBackgroundLocation() async {
+    backgroundCalls++;
+    return LocationResult.success(backgroundFix);
+  }
 }
 
 class _MemoryStorageService extends GameStorageService {

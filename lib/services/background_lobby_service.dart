@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../models/geo_models.dart';
+
 /// Bridges Dart lobby state with the Android [LobbySyncForegroundService]
 /// so an active lobby stays connected and delivers push notifications even
 /// when the app is backgrounded or closed from Recents.
@@ -62,6 +64,24 @@ class BackgroundLobbyService {
       return result ?? false;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Fetches a GPS reading directly through the running Android foreground
+  /// service's `LocationManager` when no UI Activity is attached.
+  static Future<GeoPoint?> getBackgroundLocation() async {
+    if (!_isAndroid) return null;
+    try {
+      final res = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'getBackgroundLocation',
+      );
+      if (res == null) return null;
+      final lat = (res['lat'] as num?)?.toDouble();
+      final lng = (res['lng'] as num?)?.toDouble();
+      if (lat == null || lng == null) return null;
+      return GeoPoint(lat, lng);
+    } catch (_) {
+      return null;
     }
   }
 }

@@ -2314,7 +2314,17 @@ void main() {
     expect(find.text('Hider Team (1)'), findsOneWidget);
     expect(find.text('Zone Picker'), findsOneWidget);
 
-    // 5. Start Game -> Hiding Timer -> Hiding Zone selection (train stations only) -> Confirm -> live Map
+    // 5. Start Game button is red -> Hiding Timer -> Hiding Zone selection (train stations only) -> Confirm -> live Map
+    final startGameBtn = tester.widget<FilledButton>(
+      find.ancestor(
+        of: find.text('Start Game'),
+        matching: find.byType(FilledButton),
+      ),
+    );
+    expect(
+      startGameBtn.style?.backgroundColor?.resolve(<WidgetState>{}),
+      Colors.red.shade700,
+    );
     await tester.tap(find.text('Start Game'));
     await tester.pump();
     expect(controller.phase, GamePhase.hiding);
@@ -6388,6 +6398,135 @@ void main() {
     expect(find.text('Zeta Lobby'), findsNothing);
     expect(find.text('No active lobbies on this device.'), findsOneWidget);
     expect(controller.activeLobbyGames, isEmpty);
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      '1-second round clock ticks and modal keyboard viewInsets do not rebuild Map canvas',
+      (WidgetTester tester) async {
+    final controller = GameController(locationService: _FakeLocationService());
+    await controller.initialize();
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      6000,
+    );
+    await controller.setStationSourceMode(StationSourceMode.custom);
+    await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+    await controller.completeSetup();
+    await controller.confirmHidingZoneAndStartPlaying(
+      station: const GeoPoint(47.3779, 8.5402),
+    );
+    expect(controller.isRoundTimerRunning, isTrue);
+
+    var mapBuilds = 0;
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        startOnMainMenu: false,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) {
+          mapBuilds++;
+          return const SizedBox.expand();
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    final baselineBuilds = mapBuilds;
+
+    // 3 seconds of live round clock ticks must update timer text without rebuilding the map canvas
+    await tester.pump(const Duration(seconds: 3));
+    expect(mapBuilds, baselineBuilds);
+
+    // Open Radar sheet -> Custom radius -> simulate keyboard viewInsets resizing to 320px
+    await tester.tap(find.text('Radar'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Custom'));
+    await tester.pumpAndSettle();
+
+    final buildsBeforeKeyboard = mapBuilds;
+    tester.view.viewInsets = const FakeViewPadding(bottom: 960);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(mapBuilds, buildsBeforeKeyboard);
+
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Main Menu shows Resume card for most recent saved active lobby even when active slot is setup',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final savedActive = JetLagGame.createDefault(
+      id: 'saved-lobby-1',
+      name: 'Saved Zurich Lobby',
+    ).copyWith(
+      updatedAt: DateTime(2026, 6, 1, 14),
+      phase: GamePhase.lobby,
+      role: PlayerRole.seeker,
+      isSetupComplete: true,
+      lobby: const GameLobbyState(
+        enabled: true,
+        liveSyncEnabled: true,
+        roomCode: 'ZURICH1',
+      ),
+    );
+    final setupPlaceholder = JetLagGame.createDefault(
+      id: 'setup-slot',
+      name: 'Game 1 (Medium)',
+    );
+    final store = GameStorageService();
+    await store.saveAll([setupPlaceholder, savedActive], setupPlaceholder.id);
+
+    final controller = GameController(
+      storage: store,
+      locationService: _FakeLocationService(),
+      lobbySyncService: LobbySyncService(
+        client: MockClient((_) async => http.Response('null', 200)),
+      ),
+    );
+    await controller.initialize();
+    expect(controller.phase, GamePhase.setup);
+    expect(controller.resumableGame?.id, 'saved-lobby-1');
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        startOnMainMenu: true,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) =>
+            const SizedBox.expand(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Resume: Saved Zurich Lobby'), findsOneWidget);
+    await tester.tap(find.text('Resume: Saved Zurich Lobby'));
+    await tester.pumpAndSettle();
+
+    expect(controller.activeGame.id, 'saved-lobby-1');
+    expect(controller.phase, GamePhase.lobby);
+    expect(find.text('ZURICH1'), findsWidgets);
 
     controller.dispose();
   });

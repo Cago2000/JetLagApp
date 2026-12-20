@@ -6,14 +6,14 @@ mixin _GameControllerGps on _GameControllerBase {
   // ---------------------------------------------------------------------------
 
   @override
-  Future<GeoPoint?> fetchCurrentLocation() async {
+  Future<GeoPoint?> fetchCurrentLocation({bool silent = false}) async {
     if (_useMockGps) {
       _locationError = null;
       _currentLocation = _mockGpsLocation;
       if (_activeGame.lobby.enabled) {
         await _recordOwnGroupLocation(_mockGpsLocation, publishIfLive: false);
       }
-      notifyListeners();
+      if (!silent) notifyListeners();
       return _mockGpsLocation;
     }
 
@@ -22,23 +22,42 @@ mixin _GameControllerGps on _GameControllerBase {
       return null;
     }
 
-    _isLocating = true;
-    _locationError = null;
-    _notifyWithoutOverlayInvalidation();
+    if (!silent) {
+      _isLocating = true;
+      _locationError = null;
+      _notifyWithoutOverlayInvalidation();
+    }
 
-    final res = await _locationService.getCurrentLocation();
-    _isLocating = false;
+    final res = (isHeadlessBackground || silent)
+        ? await _locationService.getBackgroundLocation()
+        : await _locationService.getCurrentLocation();
+    if (!silent) {
+      _isLocating = false;
+    }
     if (res.isSuccess) {
       _currentLocation = res.point;
       _lastLocationFetchedAt = DateTime.now();
-      if (_activeGame.lobby.enabled && res.point != null) {
+      _locationError = null;
+      _fgsLocationPermSynced = true;
+      final l = _activeGame.lobby;
+      final needsLobbyPoll = l.enabled &&
+          l.liveSyncEnabled &&
+          l.roomCode.trim().isNotEmpty &&
+          _activeGame.phase != GamePhase.setup &&
+          _activeGame.phase != GamePhase.gameOver;
+      _syncForegroundLobbyService(l, needsLobbyPoll);
+      if (l.enabled && res.point != null) {
         await _recordOwnGroupLocation(res.point!, publishIfLive: true);
       }
       _syncBackgroundLocationTracking();
-    } else {
+    } else if (!silent) {
       _locationError = res.errorMessage;
     }
-    notifyListeners();
+    if (!silent) {
+      notifyListeners();
+    } else if (res.isSuccess) {
+      notifyListeners();
+    }
     return res.point;
   }
 
@@ -126,15 +145,25 @@ mixin _GameControllerGps on _GameControllerBase {
       _locationStreamSub = stream.listen(
         (point) {
           if (_isDisposed || _useMockGps) return;
+          final now = DateTime.now();
           _currentLocation = point;
-          _lastLocationFetchedAt = DateTime.now();
+          _lastLocationFetchedAt = now;
           _locationError = null;
+          _fgsLocationPermSynced = true;
           if (_activeGame.lobby.enabled) {
-            unawaited(_recordOwnGroupLocation(point, publishIfLive: true));
+            final persistNow = _lastGpsPersistAt == null ||
+                now.difference(_lastGpsPersistAt!) >=
+                    const Duration(seconds: 15);
+            unawaited(
+              _recordOwnGroupLocation(
+                point,
+                publishIfLive: true,
+                persist: persistNow,
+              ),
+            );
             final lastSync = _lastLobbySyncAt;
             final syncDue = lastSync == null ||
-                DateTime.now().difference(lastSync) >=
-                    const Duration(seconds: 20);
+                now.difference(lastSync) >= const Duration(seconds: 20);
             if (syncDue && !_isSyncingLobby && !_isLobbyBackedOff) {
               unawaited(syncLobbyNow(fetchLocationFirst: false));
             }

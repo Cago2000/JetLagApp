@@ -217,6 +217,7 @@ class LobbyPollResult {
 class LobbySyncService {
   LobbySyncService({
     http.Client? client,
+    this.streamClientFactory,
     GameTransferService? transferService,
   })  : _client = client ?? http.Client(),
         _hasCustomClient = client != null,
@@ -224,12 +225,14 @@ class LobbySyncService {
 
   final http.Client _client;
   final bool _hasCustomClient;
+  final http.Client Function()? streamClientFactory;
   final GameTransferService _transferService;
   final Map<String, Map<String, dynamic>> _attachmentCache = {};
 
   /// Whether opening a dedicated live SSE socket is supported (disabled when
-  /// tests inject a custom mock `http.Client`).
-  bool get supportsRealtimeStream => !_hasCustomClient;
+  /// tests inject a custom mock `http.Client` without a `streamClientFactory`).
+  bool get supportsRealtimeStream =>
+      !_hasCustomClient || streamClientFactory != null;
 
   /// Length of generated room codes. Codes are the only thing protecting a
   /// room on the shared database, so they must be unguessable (~50 bits).
@@ -309,11 +312,14 @@ class LobbySyncService {
     final controller = StreamController<void>();
     http.Client? streamClient;
     StreamSubscription<String>? lineSub;
+    Timer? idleWatchdog;
     var closed = false;
 
     void closeAll() {
       if (closed) return;
       closed = true;
+      idleWatchdog?.cancel();
+      idleWatchdog = null;
       lineSub?.cancel();
       streamClient?.close();
       if (!controller.isClosed) {
@@ -321,9 +327,14 @@ class LobbySyncService {
       }
     }
 
+    void resetWatchdog() {
+      idleWatchdog?.cancel();
+      idleWatchdog = Timer(const Duration(seconds: 50), closeAll);
+    }
+
     Future<void>(() async {
       try {
-        streamClient = http.Client();
+        streamClient = streamClientFactory?.call() ?? http.Client();
         final uri = _firebaseRoomUri(relayBaseUrl, roomCode);
         final req = http.Request('GET', uri)
           ..headers['Accept'] = 'text/event-stream'
@@ -335,6 +346,7 @@ class LobbySyncService {
           closeAll();
           return;
         }
+        resetWatchdog();
         String currentEvent = '';
         lineSub = response.stream
             .transform(utf8.decoder)
@@ -342,6 +354,7 @@ class LobbySyncService {
             .listen(
           (line) {
             if (closed) return;
+            resetWatchdog();
             if (line.startsWith('event:')) {
               currentEvent = line.substring(6).trim();
             } else if (line.startsWith('data:')) {
