@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/game_models.dart';
 import '../models/geo_models.dart';
 import '../models/question_models.dart';
+import '../models/station_models.dart';
 import '../services/landmark_search_service.dart';
 import '../state/game_controller.dart';
 import 'custom_questions_screen.dart';
@@ -112,6 +113,14 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
     MeasuringCategory.museum,
     MeasuringCategory.library,
   };
+  List<List<GeoPoint>>? _cachedPreviewPolysSrc;
+  List<SelectedRegion>? _cachedPreviewRegionsSrc;
+  List<TrainStation>? _cachedPreviewStationsSrc;
+  bool? _cachedPreviewShowStations;
+  bool? _cachedPreviewJetLag;
+  List<Polygon> _cachedPreviewPolygons = const [];
+  List<Polyline> _cachedPreviewPolylines = const [];
+  List<Marker> _cachedPreviewMarkers = const [];
 
   @override
   void initState() {
@@ -275,48 +284,63 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
           final stations = game.activeStations;
           final radiusLabel =
               GeoMath.formatMeters(game.effectiveHidingZoneRadiusMeters);
-          final hasMultipleCities = game.selectedRegions.length > 1;
-
-        final previewPolygons = <Polygon>[
-          for (final poly in game.effectiveRegionPolygons)
-            Polygon(
-              points: poly
-                  .map((p) => LatLng(p.latitude, p.longitude))
-                  .toList(),
-              color: Colors.teal.withValues(alpha: 0.14),
-              borderColor: hasMultipleCities
-                  ? Colors.transparent
-                  : singleCityBorderColor(isJetLagTheme: isJetLagTheme),
-              borderStrokeWidth: hasMultipleCities ? 0 : 2.5,
-            ),
-        ];
-
-        final previewPolylines =
-            buildMultiCityBorderPolylines(game.selectedRegions);
-        final previewCircles = const <CircleMarker>[];
-
-        final previewMarkers = <Marker>[
-          if (game.showStationsOnMap)
-            for (final s in stations)
-              Marker(
-                point: LatLng(s.location.latitude, s.location.longitude),
-                width: 22,
-                height: 22,
-                child: Container(
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: stationPinColor(s, game.selectedRegions),
-                    shape: BoxShape.circle,
-                    border: Border.all(color: Colors.white, width: 1.5),
-                  ),
-                  child: const Icon(
-                    Icons.train,
-                    color: Colors.white,
-                    size: 12,
-                  ),
+          final polysSrc = game.effectiveRegionPolygons;
+          final regionsSrc = game.selectedRegions;
+          final stationsSrc = stations;
+          final showStationsSrc = game.showStationsOnMap;
+          if (!identical(_cachedPreviewPolysSrc, polysSrc) ||
+              !identical(_cachedPreviewRegionsSrc, regionsSrc) ||
+              !identical(_cachedPreviewStationsSrc, stationsSrc) ||
+              _cachedPreviewShowStations != showStationsSrc ||
+              _cachedPreviewJetLag != isJetLagTheme) {
+            final hasMultipleCities = regionsSrc.length > 1;
+            _cachedPreviewPolygons = [
+              for (final poly in polysSrc)
+                Polygon(
+                  points: poly
+                      .map((p) => LatLng(p.latitude, p.longitude))
+                      .toList(),
+                  color: Colors.teal.withValues(alpha: 0.14),
+                  borderColor: hasMultipleCities
+                      ? Colors.transparent
+                      : singleCityBorderColor(isJetLagTheme: isJetLagTheme),
+                  borderStrokeWidth: hasMultipleCities ? 0 : 2.5,
                 ),
-              ),
-        ];
+            ];
+            _cachedPreviewPolylines =
+                buildMultiCityBorderPolylines(regionsSrc);
+            _cachedPreviewMarkers = [
+              if (showStationsSrc)
+                for (final s in stationsSrc)
+                  Marker(
+                    point: LatLng(s.location.latitude, s.location.longitude),
+                    width: 22,
+                    height: 22,
+                    child: Container(
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: stationPinColor(s, regionsSrc),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.white, width: 1.5),
+                      ),
+                      child: const Icon(
+                        Icons.train,
+                        color: Colors.white,
+                        size: 12,
+                      ),
+                    ),
+                  ),
+            ];
+            _cachedPreviewPolysSrc = polysSrc;
+            _cachedPreviewRegionsSrc = regionsSrc;
+            _cachedPreviewStationsSrc = stationsSrc;
+            _cachedPreviewShowStations = showStationsSrc;
+            _cachedPreviewJetLag = isJetLagTheme;
+          }
+          final previewPolygons = _cachedPreviewPolygons;
+          final previewPolylines = _cachedPreviewPolylines;
+          final previewCircles = const <CircleMarker>[];
+          final previewMarkers = _cachedPreviewMarkers;
 
         return Scaffold(
           appBar: AppBar(
@@ -377,7 +401,8 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                       child: SizedBox(
                         height: (MediaQuery.sizeOf(context).height * 0.25)
                             .clamp(185.0, 250.0),
-                        child: widget.mapBuilder != null
+                        child: RepaintBoundary(
+                          child: widget.mapBuilder != null
                             ? widget.mapBuilder!(
                                 context,
                                 mapController: _previewMapController,
@@ -421,6 +446,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                   MarkerLayer(markers: previewMarkers),
                                 ],
                               ),
+                        ),
                       ),
                     ),
                     const SizedBox(height: 12),

@@ -5,6 +5,7 @@ import '../models/lobby_models.dart';
 import '../state/game_controller.dart';
 import 'lobby_sheet.dart';
 import 'map_hud_widgets.dart';
+import 'question_sheets/question_sheet_common.dart';
 
 /// Opens the Debug Menu for Mock GPS, Hider GPS visibility override, and Map Previews.
 Future<void> showDebugMenuSheet(
@@ -80,17 +81,13 @@ Future<void> showDebugMenuSheet(
               final role = controller.activeGame.role;
               final hiderGps = controller.effectiveHiderGroupLocation;
               final seekerGps = controller.effectiveSeekerGroupLocation;
-
-              final mq = MediaQuery.of(ctx);
-              final systemBottom =
-                  mq.viewInsets.bottom > 0 ? 0.0 : mq.viewPadding.bottom;
+              final pad = MediaQuery.paddingOf(ctx);
 
               return Padding(
                 padding: EdgeInsets.only(
-                  left: 16,
-                  right: 16,
+                  left: 16 + pad.left,
+                  right: 16 + pad.right,
                   top: 16,
-                  bottom: mq.viewInsets.bottom + systemBottom + 16,
                 ),
                 child: SingleChildScrollView(
                   child: Column(
@@ -263,6 +260,7 @@ Future<void> showDebugMenuSheet(
                         onPickOnMap: () =>
                             pickDebugTeamOnMap(ctx, PlayerRole.hider),
                       ),
+                      const KeyboardInsetSpacer(extra: 16),
                     ],
                   ),
                 ),

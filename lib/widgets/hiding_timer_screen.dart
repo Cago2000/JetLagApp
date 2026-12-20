@@ -66,7 +66,7 @@ class HidingTimerScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: controller,
+      listenable: Listenable.merge([controller, controller.clockTickListenable]),
       builder: (context, _) {
         final remaining =
             controller.activeGame.hidingTimer.effectiveRemainingSeconds();

@@ -351,57 +351,59 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
         return Stack(
           children: [
             Positioned.fill(
-              child: widget.mapBuilder != null
-                  ? widget.mapBuilder!(
-                      context,
-                      mapController: _mapController,
-                      initialCenter: _cameraCenter,
-                      polygons: overlays.polygons,
-                      polylines: overlays.polylines,
-                      circles: overlays.circles,
-                      markers: overlays.markers,
-                      onCameraCenterChanged: (pos) => _cameraCenter = pos,
-                      onTap: _onMapTap,
-                    )
-                  : FlutterMap(
-                      mapController: _mapController,
-                      options: MapOptions(
+              child: RepaintBoundary(
+                child: widget.mapBuilder != null
+                    ? widget.mapBuilder!(
+                        context,
+                        mapController: _mapController,
                         initialCenter: _cameraCenter,
-                        initialZoom: 12.0,
-                        onMapReady: () {
-                          _mapReady = true;
-                          if (game.hasGameArea) {
-                            _fitGameArea();
-                          }
-                        },
-                        onPositionChanged: (camera, hasGesture) {
-                          _cameraCenter = camera.center;
-                          if ((camera.rotation - _mapRotationDegrees).abs() >
-                              0.1) {
-                            setState(
-                              () => _mapRotationDegrees = camera.rotation,
-                            );
-                          }
-                        },
-                        onTap: (_, latLng) => _onMapTap(latLng),
-                      ),
-                      children: [
-                        TileLayer(
-                          urlTemplate:
-                              'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                          userAgentPackageName: 'com.example.jetlag_app',
+                        polygons: overlays.polygons,
+                        polylines: overlays.polylines,
+                        circles: overlays.circles,
+                        markers: overlays.markers,
+                        onCameraCenterChanged: (pos) => _cameraCenter = pos,
+                        onTap: _onMapTap,
+                      )
+                    : FlutterMap(
+                        mapController: _mapController,
+                        options: MapOptions(
+                          initialCenter: _cameraCenter,
+                          initialZoom: 12.0,
+                          onMapReady: () {
+                            _mapReady = true;
+                            if (game.hasGameArea) {
+                              _fitGameArea();
+                            }
+                          },
+                          onPositionChanged: (camera, hasGesture) {
+                            _cameraCenter = camera.center;
+                            if ((camera.rotation - _mapRotationDegrees).abs() >
+                                0.1) {
+                              setState(
+                                () => _mapRotationDegrees = camera.rotation,
+                              );
+                            }
+                          },
+                          onTap: (_, latLng) => _onMapTap(latLng),
                         ),
-                        if (showSeaLevelOverlay)
-                          SeaLevelOverlayLayer(
-                            grid: game.elevationGrid!,
-                            areaPolygons: game.effectiveRegionPolygons,
+                        children: [
+                          TileLayer(
+                            urlTemplate:
+                                'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                            userAgentPackageName: 'com.example.jetlag_app',
                           ),
-                        PolygonLayer(polygons: overlays.polygons),
-                        CircleLayer(circles: overlays.circles),
-                        PolylineLayer(polylines: overlays.polylines),
-                        MarkerLayer(markers: overlays.markers),
-                      ],
-                    ),
+                          if (showSeaLevelOverlay)
+                            SeaLevelOverlayLayer(
+                              grid: game.elevationGrid!,
+                              areaPolygons: game.effectiveRegionPolygons,
+                            ),
+                          PolygonLayer(polygons: overlays.polygons),
+                          CircleLayer(circles: overlays.circles),
+                          PolylineLayer(polylines: overlays.polylines),
+                          MarkerLayer(markers: overlays.markers),
+                        ],
+                      ),
+              ),
             ),
 
             // Terrain layer switcher (hidden during map preview & when only Standard exists)
@@ -457,8 +459,9 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                     isSyncingLobby: widget.controller.isSyncingLobby,
                     onSyncLobby: () =>
                         widget.controller.syncLobbyNow(forcePoll: true),
-                    roundElapsedSeconds:
+                    roundElapsedSecondsProvider: () =>
                         widget.controller.effectiveRunElapsedSeconds,
+                    clockTickListenable: widget.controller.clockTickListenable,
                     showRoundTime: game.phase == GamePhase.hiding ||
                         game.phase == GamePhase.selectingZone ||
                         game.phase == GamePhase.playing,

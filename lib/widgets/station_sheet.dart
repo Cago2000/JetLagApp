@@ -6,6 +6,7 @@ import '../models/station_models.dart';
 import '../state/game_controller.dart';
 import 'gps_info_popup.dart';
 import 'map_hud_widgets.dart';
+import 'question_sheets/question_sheet_common.dart';
 
 /// Opens the Train Stations management bottom sheet (API region fetch & custom GPS list).
 Future<void> showStationsSheet(
@@ -63,16 +64,8 @@ Future<void> showStationDetailSheet(
     backgroundColor: isJetLag ? jetLagNavyColor : null,
     builder: (ctx) {
       Widget buildDetail(BuildContext sheetCtx) {
-        final mq = MediaQuery.of(sheetCtx);
-        final systemBottom =
-            mq.viewInsets.bottom > 0 ? 0.0 : mq.viewPadding.bottom;
         return Padding(
-          padding: EdgeInsets.fromLTRB(
-            16,
-            20,
-            16,
-            mq.viewInsets.bottom + systemBottom + 20,
-          ),
+          padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
           child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -258,6 +251,7 @@ Future<void> showStationDetailSheet(
               ],
             ),
           ],
+          const KeyboardInsetSpacer(extra: 20),
           ],
           ),
         );

@@ -32,10 +32,23 @@ Future<T?> showQuestionBottomSheet<T>({
   );
 }
 
+/// Tiny leaf spacer subscribing only itself to `MediaQuery.viewInsetsOf`
+/// so keyboard open/close animations never rebuild enclosing sheets.
+class KeyboardInsetSpacer extends StatelessWidget {
+  const KeyboardInsetSpacer({super.key, this.extra = 16});
+
+  final double extra;
+
+  @override
+  Widget build(BuildContext context) =>
+      SizedBox(height: questionSheetBottomPadding(context, extra: extra));
+}
+
 double questionSheetBottomPadding(BuildContext context, {double extra = 16}) {
-  final mq = MediaQuery.of(context);
-  final systemBottom = mq.viewInsets.bottom > 0 ? 0.0 : mq.viewPadding.bottom;
-  return mq.viewInsets.bottom + systemBottom + extra;
+  final insetBottom = MediaQuery.viewInsetsOf(context).bottom;
+  final viewBottom = MediaQuery.viewPaddingOf(context).bottom;
+  final systemBottom = insetBottom > 0 ? 0.0 : viewBottom;
+  return insetBottom + systemBottom + extra;
 }
 
 /// Returns the index and distance (in meters) of the point in [targets] closest
@@ -71,13 +84,15 @@ class QuestionSheetShell extends StatelessWidget {
         left: 16 + pad.left,
         right: 16 + pad.right,
         top: 16,
-        bottom: questionSheetBottomPadding(context),
       ),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: children,
+          children: [
+            ...children,
+            const KeyboardInsetSpacer(extra: 16),
+          ],
         ),
       ),
     );
