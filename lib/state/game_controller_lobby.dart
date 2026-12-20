@@ -1732,6 +1732,13 @@ mixin _GameControllerLobby on _GameControllerBase {
     _syncBackgroundLocationTracking();
     _awaitingInitialLobbyQuestionPull = false;
     await _resolveAwaitingGpsQuestionsIfPossible();
+    if (!_isDisposed &&
+        _activeGame.phase == GamePhase.endingRound &&
+        _activeGame.role != PlayerRole.hider &&
+        _activeGame.lobby.hiderPlayers.isEmpty &&
+        (_activeGame.lobby.isHost || _activeGame.lobby.players.length <= 1)) {
+      unawaited(endRoundAndPrepareNextRound(bonusMinutes: 0));
+    }
   }
 
   static GamePhase _effectiveTargetPhase(LobbyControlEvent control) =>

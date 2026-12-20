@@ -4739,6 +4739,44 @@ void main() {
       reopenedHider.dispose();
       seeker.dispose();
     });
+
+    test(
+        'beginRoundOverTimeBonus skips time bonus wait page cleanly when no Hider is present',
+        () async {
+      final controller = GameController(
+        storage: _MemoryStorageService(),
+        locationService: _FakeLocationService(),
+        notificationService: _FakeNotificationService(),
+      );
+      await controller.initialize();
+      await controller.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 5000);
+      await controller.setStationSourceMode(StationSourceMode.custom);
+      await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await controller.updateLobbyConfig(playerName: 'Solo', debugModeEnabled: true);
+      await controller.setRole(PlayerRole.hider);
+      await controller.finishHostSetupAndOpenLobby(
+        roomCode: 'SOLO01',
+        publishSetup: false,
+      );
+      await controller.startGameFromLobby(hidingDurationSecondsOverride: 0);
+      await controller.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+
+      // Debug-switch to Seeker so there is no Hider left in the lobby
+      await controller.setRole(PlayerRole.seeker, forceDebug: true);
+      expect(controller.phase, GamePhase.playing);
+
+      final res = await controller.beginRoundOverTimeBonus(baseElapsedSeconds: 120);
+      expect(res.isSuccess, isTrue);
+      // Skipped GamePhase.endingRound and jumped straight to Round 2 Lobby
+      expect(controller.phase, GamePhase.lobby);
+      expect(controller.roundNumber, 2);
+      expect(controller.roundHistory.length, 1);
+      expect(controller.roundHistory.single.durationSeconds, 120);
+
+      controller.dispose();
+    });
   });
 }
 
