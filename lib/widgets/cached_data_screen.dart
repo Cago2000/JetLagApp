@@ -32,30 +32,14 @@ class CachedDataScreen extends StatelessWidget {
     required String title,
     required String message,
     required String confirmLabel,
-  }) async {
-    final confirmed = await showAppDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: Text(message),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Colors.red.shade700,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text(confirmLabel),
-          ),
-        ],
-      ),
-    );
-    return confirmed == true;
-  }
+  }) =>
+      showConfirmDialog(
+        context: context,
+        title: title,
+        message: message,
+        confirmLabel: confirmLabel,
+        isDestructive: true,
+      );
 
   Future<({String name, GeoPoint? location})?> _promptEditItem(
     BuildContext context, {
@@ -82,7 +66,6 @@ class CachedDataScreen extends StatelessWidget {
         final activeLobbies = controller.activeLobbyGames;
 
         Widget buildBody(BuildContext themedCtx) {
-          final theme = Theme.of(themedCtx);
           return Scaffold(
             appBar: AppBar(
               title: const Text('Cached Data & Lobbies'),
@@ -96,7 +79,7 @@ class CachedDataScreen extends StatelessWidget {
                     controller: controller,
                     activeLobbies: activeLobbies,
                     isJetLag: isJetLag,
-                    onConfirmLeave: (game, code, label) => _confirmAction(
+                    onConfirmLeave: (code, label) => _confirmAction(
                       themedCtx,
                       title: 'Leave Lobby?',
                       message:
@@ -106,37 +89,11 @@ class CachedDataScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 12),
                   if (regions.isEmpty)
-                    Card(
-                      margin: EdgeInsets.zero,
-                      child: Padding(
-                        padding: const EdgeInsets.all(20),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.folder_off_outlined,
-                              size: 40,
-                              color: isJetLag
-                                  ? Colors.white54
-                                  : theme.colorScheme.outline,
-                            ),
-                            const SizedBox(height: 10),
-                            Text(
-                              'No cached regions or cities yet.',
-                              style: theme.textTheme.titleMedium?.copyWith(
-                                fontWeight: FontWeight.w700,
-                              ),
-                              textAlign: TextAlign.center,
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              'Search and load region data in Game Setup to cache it here for offline reuse.',
-                              style: theme.textTheme.bodySmall,
-                              textAlign: TextAlign.center,
-                            ),
-                          ],
-                        ),
-                      ),
+                    const EmptyStatePanel(
+                      icon: Icons.folder_off_outlined,
+                      title: 'No cached regions or cities yet.',
+                      subtitle:
+                          'Search and load region data in Game Setup to cache it here for offline reuse.',
                     )
                   else
                     for (var i = 0; i < regions.length; i++) ...[
@@ -152,48 +109,33 @@ class CachedDataScreen extends StatelessWidget {
                 ],
               ),
             ),
-            bottomNavigationBar: Container(
-              decoration: BoxDecoration(
-                color: isJetLag
-                    ? jetLagNavyColor
-                    : theme.colorScheme.surface,
-                border: Border(
-                  top: BorderSide(color: theme.colorScheme.outlineVariant),
+            bottomNavigationBar: BottomBarSurface(
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: Colors.red.shade700,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 14),
                 ),
-              ),
-              child: SafeArea(
-                top: false,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-                  child: FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: Colors.red.shade700,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                    ),
-                    onPressed: regions.isEmpty
-                        ? null
-                        : () async {
-                            final ok = await _confirmAction(
-                              themedCtx,
-                              title: 'Clear All Cached Data?',
-                              message:
-                                  'This will remove all cached regions, stations, districts, landmarks, elevation grids, and offline HTTP caches.',
-                              confirmLabel: 'Clear All',
-                            );
-                            if (!ok || !themedCtx.mounted) return;
-                            await controller.clearAllCachedData();
-                            if (!themedCtx.mounted) return;
-                            ScaffoldMessenger.of(themedCtx).showSnackBar(
-                              const SnackBar(
-                                content: Text('All cached data cleared.'),
-                              ),
-                            );
-                          },
-                    icon: const Icon(Icons.delete_sweep_outlined),
-                    label: const Text('Clear All Cached Data'),
-                  ),
-                ),
+                onPressed: regions.isEmpty
+                    ? null
+                    : () async {
+                        final ok = await _confirmAction(
+                          themedCtx,
+                          title: 'Clear All Cached Data?',
+                          message:
+                              'This will remove all cached regions, stations, districts, landmarks, elevation grids, and offline HTTP caches.',
+                          confirmLabel: 'Clear All',
+                        );
+                        if (!ok || !themedCtx.mounted) return;
+                        await controller.clearAllCachedData();
+                        if (!themedCtx.mounted) return;
+                        showAppSnackBar(
+                          themedCtx,
+                          'All cached data cleared.',
+                        );
+                      },
+                icon: const Icon(Icons.delete_sweep_outlined),
+                label: const Text('Clear All Cached Data'),
               ),
             ),
           );
@@ -221,8 +163,7 @@ class _ActiveLobbiesCard extends StatelessWidget {
   final GameController controller;
   final List<JetLagGame> activeLobbies;
   final bool isJetLag;
-  final Future<bool> Function(JetLagGame game, String code, String label)
-      onConfirmLeave;
+  final Future<bool> Function(String code, String label) onConfirmLeave;
 
   @override
   Widget build(BuildContext context) {
@@ -286,7 +227,7 @@ class _ActiveLobbiesCard extends StatelessWidget {
                     final label = game.name.trim().isEmpty
                         ? 'Lobby $code'
                         : game.name.trim();
-                    final ok = await onConfirmLeave(game, code, label);
+                    final ok = await onConfirmLeave(code, label);
                     if (ok) {
                       await controller.leaveLobbyByGameId(game.id);
                     }

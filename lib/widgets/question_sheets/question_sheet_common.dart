@@ -4,6 +4,8 @@ import '../../models/geo_models.dart';
 import '../../models/question_models.dart';
 import '../../state/game_controller.dart';
 import '../map_hud_widgets.dart';
+import '../ui_kit.dart';
+export '../ui_kit.dart' show KeyboardInsetSpacer, questionSheetBottomPadding;
 
 enum SheetCloseReason {
   pickOnMap,
@@ -16,40 +18,12 @@ enum SheetCloseReason {
 Future<T?> showQuestionBottomSheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
-}) {
-  final isJetLag = isJetLagHudTheme(Theme.of(context));
-  return showModalBottomSheet<T>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: isJetLag ? jetLagNavyColor : null,
-    builder: (ctx) => isJetLag
-        ? JetLagDarkBlueScope(
-            cardColor: const Color(0xFF283A4E),
-            child: Builder(builder: builder),
-          )
-        : Builder(builder: builder),
-  );
-}
-
-/// Tiny leaf spacer subscribing only itself to `MediaQuery.viewInsetsOf`
-/// so keyboard open/close animations never rebuild enclosing sheets.
-class KeyboardInsetSpacer extends StatelessWidget {
-  const KeyboardInsetSpacer({super.key, this.extra = 16});
-
-  final double extra;
-
-  @override
-  Widget build(BuildContext context) =>
-      SizedBox(height: questionSheetBottomPadding(context, extra: extra));
-}
-
-double questionSheetBottomPadding(BuildContext context, {double extra = 16}) {
-  final insetBottom = MediaQuery.viewInsetsOf(context).bottom;
-  final viewBottom = MediaQuery.viewPaddingOf(context).bottom;
-  final systemBottom = insetBottom > 0 ? 0.0 : viewBottom;
-  return insetBottom + systemBottom + extra;
-}
+}) =>
+    showThemedBottomSheet<T>(
+      context: context,
+      cardColor: JetLagPalette.navyElevated,
+      builder: builder,
+    );
 
 /// Returns the index and distance (in meters) of the point in [targets] closest
 /// to [origin]. [targets] must not be empty.
@@ -211,28 +185,19 @@ class QuestionWaitLockBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final mins = (remainingSeconds ~/ 60).toString().padLeft(2, '0');
-    final rem = (remainingSeconds % 60).toString().padLeft(2, '0');
-    final theme = Theme.of(context);
-    final isJetLag = isJetLagHudTheme(theme);
-    final isDark = theme.brightness == Brightness.dark;
-    final bgColor = (isJetLag || isDark)
-        ? jetLagLightBlueTagColor
-        : Colors.lightBlue.shade100;
-    final fgColor =
-        (isJetLag || isDark) ? Colors.white : Colors.lightBlue.shade900;
+    final bannerColors = infoBannerColors(Theme.of(context));
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: bgColor,
+        color: bannerColors.background,
         borderRadius: BorderRadius.circular(8),
       ),
       child: Text(
-        'Wait $mins:$rem for the current answer',
+        'Wait ${formatMmSs(remainingSeconds)} for the current answer',
         style: TextStyle(
           fontSize: 13.5,
           fontWeight: FontWeight.w600,
-          color: fgColor,
+          color: bannerColors.foreground,
         ),
       ),
     );
@@ -498,32 +463,21 @@ class QuestionPointSelectorRow extends StatelessWidget {
               ],
             ),
           ),
-          if (isLocked) ...[
-            if (onUnlock != null)
-              IconButton(
-                key: const Key('point_unlock_btn'),
-                tooltip: 'Unlock $label',
-                visualDensity: VisualDensity.compact,
-                constraints:
-                    const BoxConstraints.tightFor(width: 34, height: 34),
-                padding: EdgeInsets.zero,
-                onPressed: onUnlock,
-                icon: Icon(
-                  Icons.lock_outline,
-                  size: 18,
-                  color: Theme.of(context).colorScheme.primary,
-                ),
-              )
-            else
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                child: Icon(
-                  Icons.lock_outline,
-                  size: 18,
-                  color: Theme.of(context).colorScheme.outline,
-                ),
+          if (isLocked && onUnlock != null)
+            IconButton(
+              key: const Key('point_unlock_btn'),
+              tooltip: 'Unlock $label',
+              visualDensity: VisualDensity.compact,
+              constraints:
+                  const BoxConstraints.tightFor(width: 34, height: 34),
+              padding: EdgeInsets.zero,
+              onPressed: onUnlock,
+              icon: Icon(
+                Icons.lock_outline,
+                size: 18,
+                color: Theme.of(context).colorScheme.primary,
               ),
-          ],
+            ),
           IconButton(
             tooltip: isLocked ? '$label locked (GPS)' : 'Use current GPS',
             visualDensity: VisualDensity.compact,
@@ -598,29 +552,11 @@ class QuestionOptionPickerField<T> extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Row(
-                  children: [
-                    Icon(sheetIcon, size: 20),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        sheetTitle,
-                        style: Theme.of(sheetCtx)
-                            .textTheme
-                            .titleMedium
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Close',
-                      visualDensity: VisualDensity.compact,
-                      constraints:
-                          const BoxConstraints.tightFor(width: 36, height: 36),
-                      padding: EdgeInsets.zero,
-                      onPressed: () => Navigator.of(sheetCtx).pop(),
-                      icon: const Icon(Icons.close, size: 20),
-                    ),
-                  ],
+                SheetHeaderRow(
+                  icon: sheetIcon,
+                  iconColor: Theme.of(sheetCtx).iconTheme.color,
+                  title: sheetTitle,
+                  compactClose: true,
                 ),
                 const Divider(height: 12),
                 Flexible(

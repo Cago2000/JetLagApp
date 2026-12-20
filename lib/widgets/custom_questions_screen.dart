@@ -63,7 +63,6 @@ class _CustomQuestionsScreenState extends State<CustomQuestionsScreen> {
 
   Widget _buildPresetChip(
     BuildContext context, {
-    required String id,
     required String label,
     IconData? icon,
     required bool selected,
@@ -173,7 +172,6 @@ class _CustomQuestionsScreenState extends State<CustomQuestionsScreen> {
                   children: [
                     _buildPresetChip(
                       pageCtx,
-                      id: 'all',
                       label: 'Enable All',
                       icon: Icons.done_all,
                       selected: activePresetId == 'all',
@@ -190,7 +188,6 @@ class _CustomQuestionsScreenState extends State<CustomQuestionsScreen> {
                     ])
                       _buildPresetChip(
                         pageCtx,
-                        id: preset.name,
                         label: '${preset.label} Preset',
                         selected: activePresetId == preset.name,
                         onSelected: () {

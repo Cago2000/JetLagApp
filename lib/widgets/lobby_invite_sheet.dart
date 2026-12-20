@@ -9,7 +9,7 @@ import 'package:share_plus/share_plus.dart';
 import '../models/lobby_invite.dart';
 import '../models/lobby_models.dart';
 import '../state/game_controller.dart';
-import 'map_hud_widgets.dart';
+import 'ui_kit.dart';
 
 /// Slide-up sheet showing a QR code (plus room code and link) that friends can
 /// scan with their phone camera to open the app and join this lobby.
@@ -27,18 +27,10 @@ Future<void> showLobbyInviteSheet(
         : null,
     lobbyName: controller.activeGame.name,
   );
-  final isJetLag = isJetLagHudTheme(Theme.of(context));
 
-  return showModalBottomSheet<void>(
+  return showThemedBottomSheet<void>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: isJetLag ? jetLagNavyColor : null,
-    builder: (ctx) => isJetLag
-        ? JetLagDarkBlueScope(
-            child: _LobbyInviteSheet(invite: invite),
-          )
-        : _LobbyInviteSheet(invite: invite),
+    builder: (ctx) => _LobbyInviteSheet(invite: invite),
   );
 }
 

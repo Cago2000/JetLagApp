@@ -4,22 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/game_models.dart';
 import '../state/game_controller.dart';
 import 'map_hud_widgets.dart';
-
-/// Opens the full-screen Time Bonus entry page when ending a round.
-Future<void> openRoundTimeBonusPage(
-  BuildContext context,
-  GameController controller, {
-  required int baseElapsedSeconds,
-}) {
-  return Navigator.of(context).push<void>(
-    MaterialPageRoute<void>(
-      builder: (_) => RoundTimeBonusScreen(
-        controller: controller,
-        baseElapsedSeconds: baseElapsedSeconds,
-      ),
-    ),
-  );
-}
+import 'ui_kit.dart';
 
 /// Full-screen Time Bonus page shown after Confirm Round Over, matching
 /// the minimal style of `HidingTimerScreen`. Lets Hiders add bonus minutes
@@ -110,21 +95,11 @@ class _RoundTimeBonusScreenState extends State<RoundTimeBonusScreen> {
     final totalSeconds = _adjustedSeconds;
     final place = _projectedPlace(totalSeconds);
 
-    final (IconData rankIcon, Color rankColor) = switch (place) {
-      1 => (
-          Icons.emoji_events,
-          isJetLag ? Colors.amber.shade300 : Colors.amber.shade800,
-        ),
-      2 => (
-          Icons.military_tech,
-          isJetLag ? const Color(0xFFD0D7E2) : Colors.blueGrey.shade600,
-        ),
-      3 => (
-          Icons.military_tech,
-          isJetLag ? const Color(0xFFE09F67) : Colors.brown.shade600,
-        ),
-      _ => (Icons.flag_outlined, mutedColor),
-    };
+    final (icon: rankIcon, color: rankColor, badge: _) = rankMedalInfo(
+      place,
+      isDark: isJetLag,
+      fallbackColor: mutedColor,
+    );
 
     return Scaffold(
       backgroundColor: isJetLag ? jetLagLightBlueTagColor : null,

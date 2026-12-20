@@ -6,7 +6,6 @@ import '../models/station_models.dart';
 import '../state/game_controller.dart';
 import 'gps_info_popup.dart';
 import 'map_hud_widgets.dart';
-import 'question_sheets/question_sheet_common.dart';
 
 /// Opens the Train Stations management bottom sheet (API region fetch & custom GPS list).
 Future<void> showStationsSheet(
@@ -15,25 +14,14 @@ Future<void> showStationsSheet(
   required GeoPoint fallbackCenter,
   void Function(GeoPoint point)? onFocusPoint,
 }) {
-  final isJetLag = isJetLagHudTheme(Theme.of(context));
-  return showModalBottomSheet<void>(
+  return showThemedBottomSheet<void>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: isJetLag ? jetLagNavyColor : null,
-    builder: (ctx) {
-      final sheet = _StationsSheet(
-        controller: controller,
-        fallbackCenter: fallbackCenter,
-        onFocusPoint: onFocusPoint,
-      );
-      return isJetLag
-          ? JetLagDarkBlueScope(
-              cardColor: const Color(0xFF283A4E),
-              child: sheet,
-            )
-          : sheet;
-    },
+    cardColor: JetLagPalette.navyElevated,
+    builder: (ctx) => _StationsSheet(
+      controller: controller,
+      fallbackCenter: fallbackCenter,
+      onFocusPoint: onFocusPoint,
+    ),
   );
 }
 
@@ -49,7 +37,6 @@ Future<void> showStationDetailSheet(
   final radiusLabel = GeoMath.formatMeters(
     controller.activeGame.effectiveHidingZoneRadiusMeters,
   );
-  final isJetLag = isJetLagHudTheme(Theme.of(context));
   final isEndgameHere = controller.activeGame.endgameStation != null &&
       GeoMath.haversineMeters(
             controller.activeGame.endgameStation!,
@@ -57,12 +44,11 @@ Future<void> showStationDetailSheet(
           ) <
           1.0;
 
-  return showModalBottomSheet<void>(
+  return showThemedBottomSheet<void>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: isJetLag ? jetLagNavyColor : null,
+    cardColor: JetLagPalette.navyElevated,
     builder: (ctx) {
+      final isJetLag = isJetLagHudTheme(Theme.of(ctx));
       Widget buildDetail(BuildContext sheetCtx) {
         return Padding(
           padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
@@ -257,12 +243,7 @@ Future<void> showStationDetailSheet(
         );
       }
 
-      return isJetLag
-          ? JetLagDarkBlueScope(
-              cardColor: const Color(0xFF283A4E),
-              child: Builder(builder: buildDetail),
-            )
-          : buildDetail(ctx);
+      return Builder(builder: buildDetail);
     },
   );
 }

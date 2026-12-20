@@ -207,12 +207,9 @@ class QuestionHistoryTab extends StatelessWidget {
                     final theme = Theme.of(context);
                     final isJetLag = isJetLagHudTheme(theme);
                     final isDark = theme.brightness == Brightness.dark;
-                    final bannerBg = (isJetLag || isDark)
-                        ? jetLagLightBlueTagColor
-                        : Colors.lightBlue.shade100;
-                    final bannerFg = (isJetLag || isDark)
-                        ? Colors.white
-                        : Colors.lightBlue.shade900;
+                    final bannerColors = infoBannerColors(theme);
+                    final bannerBg = bannerColors.background;
+                    final bannerFg = bannerColors.foreground;
                     return Padding(
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                       child: Card(
@@ -244,12 +241,8 @@ class QuestionHistoryTab extends StatelessWidget {
                                   builder: (_, _) {
                                     final waitSecs =
                                         controller.questionWaitRemainingSeconds;
-                                    final waitMins =
-                                        (waitSecs ~/ 60).toString().padLeft(2, '0');
-                                    final waitRemSecs =
-                                        (waitSecs % 60).toString().padLeft(2, '0');
                                     return Text(
-                                      'Waiting for answer ($waitMins:$waitRemSecs)',
+                                      'Waiting for answer (${formatMmSs(waitSecs)})',
                                       style: TextStyle(
                                         fontSize: 13.5,
                                         fontWeight: FontWeight.w600,
@@ -449,9 +442,7 @@ class _QuestionCard extends StatelessWidget {
         );
 
     Widget buildStatusLine() {
-      final waitSecs = question.answerWaitRemainingSeconds;
-      final waitLabel =
-          '${(waitSecs ~/ 60).toString().padLeft(2, '0')}:${(waitSecs % 60).toString().padLeft(2, '0')}';
+      final waitLabel = formatMmSs(question.answerWaitRemainingSeconds);
       final (String? answerText, String statusText) = question.isVetoed
           ? ('Vetoed', 'Next ask costs 2x  •  $timeStr')
           : question.isRandomizedReplaced

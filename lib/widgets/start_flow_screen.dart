@@ -106,29 +106,14 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
     required String runningName,
     required String actionLabel,
     required String description,
-  }) async {
-    final confirmed = await showAppDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Abort current game?'),
-        content: Text('$description "$runningName". Are you sure?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Colors.red.shade700,
-            ),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text(actionLabel),
-          ),
-        ],
-      ),
-    );
-    return confirmed == true;
-  }
+  }) =>
+      showConfirmDialog(
+        context: context,
+        title: 'Abort current game?',
+        message: '$description "$runningName". Are you sure?',
+        confirmLabel: actionLabel,
+        isDestructive: true,
+      );
 
   Future<void> _finishHostSetup() async {
     if (widget.controller.hasStashedRunningGame &&
@@ -704,63 +689,46 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                 const SizedBox(height: 12),
                 LobbyPanel(
                   controller: widget.controller,
-                  showRoomCodeSection: true,
                   onLeftLobby: () =>
                       setState(() => _step = StartFlowStep.lobbyRoleChoice),
                 ),
               ],
             ),
-            bottomNavigationBar: Container(
-              decoration: BoxDecoration(
-                color: isJetLag
-                    ? jetLagNavyColor
-                    : theme.colorScheme.surface,
-                border: Border(
-                  top: BorderSide(
-                    color: theme.colorScheme.outlineVariant,
-                  ),
-                ),
-              ),
-              child: SafeArea(
-                top: false,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                    if (isHost)
-                      FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: Colors.red.shade700,
-                          foregroundColor: Colors.white,
-                        ),
-                        onPressed: widget.controller.canHostStartGame
-                            ? _startGame
-                            : null,
-                        icon: const Icon(Icons.play_arrow),
-                        label: Text(
-                          game.roundNumber > 1
-                              ? 'Start Round ${game.roundNumber}'
-                              : 'Start Game',
-                        ),
-                      )
-                    else
-                      FilledButton.icon(
-                        onPressed: null,
-                        icon: const Icon(Icons.hourglass_top),
-                        label: const FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            'Waiting for host to start game',
-                            maxLines: 1,
-                            softWrap: false,
-                          ),
+            bottomNavigationBar: BottomBarSurface(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (isHost)
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.red.shade700,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: widget.controller.canHostStartGame
+                          ? _startGame
+                          : null,
+                      icon: const Icon(Icons.play_arrow),
+                      label: Text(
+                        game.roundNumber > 1
+                            ? 'Start Round ${game.roundNumber}'
+                            : 'Start Game',
+                      ),
+                    )
+                  else
+                    FilledButton.icon(
+                      onPressed: null,
+                      icon: const Icon(Icons.hourglass_top),
+                      label: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          'Waiting for host to start game',
+                          maxLines: 1,
+                          softWrap: false,
                         ),
                       ),
-                  ],
-                ),
-                ),
+                    ),
+                ],
               ),
             ),
           );
@@ -794,14 +762,13 @@ class _ModeChoiceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isJetLag =
-        Theme.of(context).appBarTheme.backgroundColor == const Color(0xFF202F40);
+    final isJetLag = isJetLagHudTheme(Theme.of(context));
     return Card(
-      color: isJetLag ? const Color(0xFF202F40) : null,
+      color: isJetLag ? JetLagPalette.navy : null,
       shape: isJetLag
           ? RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(14),
-              side: const BorderSide(color: Color(0xFF33475E)),
+              side: const BorderSide(color: JetLagPalette.borderSubtle),
             )
           : null,
       clipBehavior: Clip.antiAlias,
