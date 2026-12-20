@@ -87,26 +87,14 @@ class SettingsTab extends StatelessWidget {
                       const SizedBox(height: 10),
                       OutlinedButton.icon(
                         onPressed: () async {
-                          final confirmed = await showAppDialog<bool>(
+                          final confirmed = await showConfirmDialog(
                             context: panelCtx,
-                            builder: (ctx) => AlertDialog(
-                              title: const Text('Return to Home Screen?'),
-                              content: const Text(
+                            title: 'Return to Home Screen?',
+                            message:
                                 'Your current game and lobby settings will remain saved.',
-                              ),
-                              actions: [
-                                TextButton(
-                                  onPressed: () => Navigator.of(ctx).pop(false),
-                                  child: const Text('Cancel'),
-                                ),
-                                FilledButton(
-                                  onPressed: () => Navigator.of(ctx).pop(true),
-                                  child: const Text('Return'),
-                                ),
-                              ],
-                            ),
+                            confirmLabel: 'Return',
                           );
-                          if (confirmed == true) {
+                          if (confirmed) {
                             onReturnToHome?.call();
                           }
                         },

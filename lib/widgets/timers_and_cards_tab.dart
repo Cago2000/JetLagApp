@@ -19,7 +19,6 @@ class TimersAndCardsTab extends StatelessWidget {
         final activeCurses = game.activeCurses;
         final isHider = game.role == PlayerRole.hider;
         final isJetLag = controller.themeMode == AppThemeMode.jetLag;
-        const curseNavy = Color(0xFF202F40);
         final cursePurple = Colors.deepPurple.shade600;
         final clearPurple = Colors.deepPurple.shade500;
 
@@ -76,6 +75,16 @@ class TimersAndCardsTab extends StatelessWidget {
                     padding: const EdgeInsets.all(14),
                     child: Row(
                       children: [
+                        IconFrameBadge(
+                          icon: Icons.auto_fix_high,
+                          accentColor: isJetLag
+                              ? Colors.deepPurple.shade200
+                              : cursePurple,
+                          size: 36,
+                          iconSize: 19,
+                          borderRadius: 10,
+                        ),
+                        const SizedBox(width: 12),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -83,7 +92,7 @@ class TimersAndCardsTab extends StatelessWidget {
                               Text(
                                 'Active Curses',
                                 style: theme.textTheme.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.w700,
+                                  fontWeight: FontWeight.w800,
                                 ),
                               ),
                               if (!isHider)
@@ -121,30 +130,17 @@ class TimersAndCardsTab extends StatelessWidget {
                 child: activeCurses.isEmpty
                     ? Center(
                         child: Padding(
-                          padding: const EdgeInsets.all(32),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.auto_fix_high,
-                                size: 56,
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                              const SizedBox(height: 12),
-                              Text(
-                                'No active curses right now',
-                                style: theme.textTheme.titleMedium,
-                                textAlign: TextAlign.center,
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                isHider
-                                    ? 'Add a curse to track it until cleared.'
-                                    : 'Enjoy it.',
-                                textAlign: TextAlign.center,
-                                style: theme.textTheme.bodySmall,
-                              ),
-                            ],
+                          padding: const EdgeInsets.all(24),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 420),
+                            child: EmptyStatePanel(
+                              inCard: false,
+                              icon: Icons.auto_fix_high,
+                              title: 'No active curses right now',
+                              subtitle: isHider
+                                  ? 'Add a curse to track it until cleared.'
+                                  : 'Enjoy it.',
+                            ),
                           ),
                         ),
                       )
@@ -154,10 +150,10 @@ class TimersAndCardsTab extends StatelessWidget {
                           for (final curse in activeCurses)
                             Card(
                               margin: const EdgeInsets.only(bottom: 12),
-                              color: isJetLag ? curseNavy : null,
+                              color: isJetLag ? JetLagPalette.navy : null,
                               shape: isJetLag
                                   ? RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(14),
+                                      borderRadius: BorderRadius.circular(16),
                                       side: BorderSide(
                                         color: Colors.deepPurple.shade300
                                             .withValues(alpha: 0.45),

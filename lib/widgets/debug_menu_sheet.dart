@@ -5,7 +5,7 @@ import '../models/lobby_models.dart';
 import '../state/game_controller.dart';
 import 'lobby_sheet.dart';
 import 'map_hud_widgets.dart';
-import 'question_sheets/question_sheet_common.dart';
+import 'ui_kit.dart';
 
 /// Opens the Debug Menu for Mock GPS, Hider GPS visibility override, and Map Previews.
 Future<void> showDebugMenuSheet(
@@ -19,10 +19,7 @@ Future<void> showDebugMenuSheet(
     }
   }
 
-  Future<void> setDebugTeamFromRealGps(
-    BuildContext ctx,
-    PlayerRole team,
-  ) async {
+  Future<void> setDebugTeamFromRealGps(PlayerRole team) async {
     await ensureLobbyEnabled();
     final gps = await controller.fetchCurrentLocation();
     if (gps == null) return;
@@ -61,14 +58,10 @@ Future<void> showDebugMenuSheet(
     );
   }
 
-  final isJetLag = isJetLagHudTheme(Theme.of(context));
-  return showModalBottomSheet<void>(
+  return showThemedBottomSheet<void>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: isJetLag ? jetLagNavyColor : null,
-    builder: (modalCtx) {
-      Widget buildSheet(BuildContext ctx) => ListenableBuilder(
+    cardColor: JetLagPalette.navyElevated,
+    builder: (ctx) => ListenableBuilder(
             listenable: controller,
             builder: (ctx, _) {
               final enabled = controller.useMockGps;
@@ -87,38 +80,21 @@ Future<void> showDebugMenuSheet(
                 padding: EdgeInsets.only(
                   left: 16 + pad.left,
                   right: 16 + pad.right,
-                  top: 16,
+                  top: 10,
                 ),
                 child: SingleChildScrollView(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.bug_report,
-                            color: Theme.of(ctx).brightness == Brightness.dark
-                                ? Colors.white
-                                : Colors.amber.shade800,
-                          ),
-                          const SizedBox(width: 8),
-                          const Expanded(
-                            child: Text(
-                              'Debug Menu',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            onPressed: () => Navigator.of(ctx).pop(),
-                            icon: const Icon(Icons.close),
-                          ),
-                        ],
+                      const SheetDragHandle(),
+                      SheetHeaderRow(
+                        icon: Icons.bug_report,
+                        iconColor: Theme.of(ctx).brightness == Brightness.dark
+                            ? Colors.white
+                            : Colors.amber.shade800,
+                        title: 'Debug Menu',
+                        onClose: () => Navigator.of(ctx).pop(),
                       ),
                       const SizedBox(height: 8),
                       Text(
@@ -223,16 +199,13 @@ Future<void> showDebugMenuSheet(
                             ? Colors.blue.shade300
                             : Colors.blue.shade800,
                         reading: readingForTeam(PlayerRole.seeker, seekerGps),
-                        hideCoordinates: false,
                         isMyRole: role == PlayerRole.seeker,
-                        showUseMock: true,
-                        showPickOnMap: true,
                         onSelectRole: () => controller.setRole(
                           PlayerRole.seeker,
                           forceDebug: true,
                         ),
                         onUseMyGps: () =>
-                            setDebugTeamFromRealGps(ctx, PlayerRole.seeker),
+                            setDebugTeamFromRealGps(PlayerRole.seeker),
                         onUseMockGps: () =>
                             setDebugTeamFromMockGps(PlayerRole.seeker),
                         onPickOnMap: () =>
@@ -245,16 +218,13 @@ Future<void> showDebugMenuSheet(
                             ? Colors.green.shade300
                             : Colors.green.shade700,
                         reading: readingForTeam(PlayerRole.hider, hiderGps),
-                        hideCoordinates: false,
                         isMyRole: role == PlayerRole.hider,
-                        showUseMock: true,
-                        showPickOnMap: true,
                         onSelectRole: () => controller.setRole(
                           PlayerRole.hider,
                           forceDebug: true,
                         ),
                         onUseMyGps: () =>
-                            setDebugTeamFromRealGps(ctx, PlayerRole.hider),
+                            setDebugTeamFromRealGps(PlayerRole.hider),
                         onUseMockGps: () =>
                             setDebugTeamFromMockGps(PlayerRole.hider),
                         onPickOnMap: () =>
@@ -266,13 +236,6 @@ Future<void> showDebugMenuSheet(
                 ),
               );
             },
-          );
-      return isJetLag
-          ? JetLagDarkBlueScope(
-              cardColor: const Color(0xFF283A4E),
-              child: Builder(builder: buildSheet),
-            )
-          : buildSheet(modalCtx);
-    },
+          ),
   );
 }

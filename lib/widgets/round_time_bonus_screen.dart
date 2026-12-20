@@ -4,22 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/game_models.dart';
 import '../state/game_controller.dart';
 import 'map_hud_widgets.dart';
-
-/// Opens the full-screen Time Bonus entry page when ending a round.
-Future<void> openRoundTimeBonusPage(
-  BuildContext context,
-  GameController controller, {
-  required int baseElapsedSeconds,
-}) {
-  return Navigator.of(context).push<void>(
-    MaterialPageRoute<void>(
-      builder: (_) => RoundTimeBonusScreen(
-        controller: controller,
-        baseElapsedSeconds: baseElapsedSeconds,
-      ),
-    ),
-  );
-}
+import 'ui_kit.dart';
 
 /// Full-screen Time Bonus page shown after Confirm Round Over, matching
 /// the minimal style of `HidingTimerScreen`. Lets Hiders add bonus minutes
@@ -110,21 +95,11 @@ class _RoundTimeBonusScreenState extends State<RoundTimeBonusScreen> {
     final totalSeconds = _adjustedSeconds;
     final place = _projectedPlace(totalSeconds);
 
-    final (IconData rankIcon, Color rankColor) = switch (place) {
-      1 => (
-          Icons.emoji_events,
-          isJetLag ? Colors.amber.shade300 : Colors.amber.shade800,
-        ),
-      2 => (
-          Icons.military_tech,
-          isJetLag ? const Color(0xFFD0D7E2) : Colors.blueGrey.shade600,
-        ),
-      3 => (
-          Icons.military_tech,
-          isJetLag ? const Color(0xFFE09F67) : Colors.brown.shade600,
-        ),
-      _ => (Icons.flag_outlined, mutedColor),
-    };
+    final (icon: rankIcon, color: rankColor, badge: _) = rankMedalInfo(
+      place,
+      isDark: isJetLag,
+      fallbackColor: mutedColor,
+    );
 
     return Scaffold(
       backgroundColor: isJetLag ? jetLagLightBlueTagColor : null,
@@ -215,19 +190,27 @@ class _RoundTimeBonusScreenState extends State<RoundTimeBonusScreen> {
                   const SizedBox(height: 24),
                   Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 24,
-                      vertical: 16,
+                      horizontal: 28,
+                      vertical: 20,
                     ),
                     decoration: BoxDecoration(
                       color: isJetLag
                           ? const Color(0xFF3E5A7A)
                           : Colors.lightBlue.shade100,
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.circular(22),
                       border: Border.all(
                         color: isJetLag
                             ? const Color(0xFF6080A4)
                             : Colors.lightBlue.shade300,
+                        width: 1.5,
                       ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.16),
+                          blurRadius: 16,
+                          offset: const Offset(0, 6),
+                        ),
+                      ],
                     ),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -241,7 +224,8 @@ class _RoundTimeBonusScreenState extends State<RoundTimeBonusScreen> {
                             ),
                             maxLines: 1,
                             style: theme.textTheme.displayLarge?.copyWith(
-                              fontWeight: FontWeight.w800,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: -0.5,
                               color: isJetLag
                                   ? Colors.white
                                   : Colors.lightBlue.shade900,
@@ -249,11 +233,11 @@ class _RoundTimeBonusScreenState extends State<RoundTimeBonusScreen> {
                             ),
                           ),
                         ),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 10),
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(rankIcon, size: 20, color: rankColor),
+                            Icon(rankIcon, size: 19, color: rankColor),
                             const SizedBox(width: 6),
                             Text(
                               '#$place',
@@ -261,6 +245,9 @@ class _RoundTimeBonusScreenState extends State<RoundTimeBonusScreen> {
                                 fontWeight: FontWeight.w800,
                                 fontSize: 16,
                                 color: rankColor,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
                               ),
                             ),
                           ],
@@ -360,34 +347,42 @@ class RoundBonusWaitingScreen extends StatelessWidget {
           ),
           body: SafeArea(
             child: Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.hourglass_top_rounded,
-                      size: 58,
-                      color: isJetLag ? const Color(0xFFF57A3C) : fgColor,
-                    ),
-                    const SizedBox(height: 18),
-                    Text(
-                      'Round ${controller.roundNumber} Over',
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.headlineMedium?.copyWith(
-                        fontWeight: FontWeight.w800,
-                        color: fgColor,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconFrameBadge(
+                        icon: Icons.hourglass_top_rounded,
+                        accentColor: isJetLag
+                            ? JetLagPalette.activeOrange
+                            : fgColor,
+                        size: 68,
+                        iconSize: 34,
+                        borderRadius: 20,
                       ),
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      'Waiting for Hiders to add time bonus...',
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        color: mutedColor,
+                      const SizedBox(height: 18),
+                      Text(
+                        'Round ${controller.roundNumber} Over',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.headlineMedium?.copyWith(
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -0.3,
+                          color: fgColor,
+                        ),
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 10),
+                      Text(
+                        'Waiting for Hiders to add time bonus...',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          color: mutedColor,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

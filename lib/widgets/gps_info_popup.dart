@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/geo_models.dart';
 import '../models/location_info_models.dart';
 import '../state/game_controller.dart';
-import 'map_hud_widgets.dart';
+import 'ui_kit.dart';
 
 /// Shows a small slide-up info sheet about a GPS pin at [position] (place and sea
 /// level; unavailable values are left out). [title] names whose pin it is,
@@ -16,30 +16,17 @@ Future<void> showGpsInfoPopup(
   required GeoPoint position,
   required String title,
   Color? accent,
-}) {
-  final isJetLag = isJetLagHudTheme(Theme.of(context));
-  // Same slide-up bottom sheet as the station detail sheet.
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: isJetLag ? jetLagNavyColor : null,
-    builder: (_) {
-      final dialog = _GpsInfoDialog(
+}) =>
+    showThemedBottomSheet<void>(
+      context: context,
+      cardColor: JetLagPalette.navyElevated,
+      builder: (_) => _GpsInfoDialog(
         controller: controller,
         position: position,
         title: title,
         accent: accent,
-      );
-      return isJetLag
-          ? JetLagDarkBlueScope(
-              cardColor: const Color(0xFF283A4E),
-              child: dialog,
-            )
-          : dialog;
-    },
-  );
-}
+      ),
+    );
 
 class _GpsInfoDialog extends StatefulWidget {
   const _GpsInfoDialog({
@@ -71,51 +58,33 @@ class _GpsInfoDialogState extends State<_GpsInfoDialog> {
     return Padding(
       padding: EdgeInsets.fromLTRB(
         16,
-        20,
-        8,
+        10,
+        12,
         mq.viewInsets.bottom + systemBottom + 20,
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(
-                Icons.my_location,
-                color: isJetLag ? Colors.white : accent,
-                size: 20,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  widget.title,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    color: isJetLag ? Colors.white : null,
-                  ),
-                ),
-              ),
-              if (_resolving)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: isJetLag ? Colors.white : null,
+          const SheetDragHandle(),
+          SheetHeaderRow(
+            icon: Icons.my_location,
+            iconColor: isJetLag ? Colors.white : accent,
+            title: widget.title,
+            compactClose: true,
+            trailing: _resolving
+                ? Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: isJetLag ? Colors.white : null,
+                      ),
                     ),
-                  ),
-                ),
-              IconButton(
-                tooltip: 'Close',
-                visualDensity: VisualDensity.compact,
-                color: isJetLag ? Colors.white : null,
-                icon: const Icon(Icons.close, size: 18),
-                onPressed: () => Navigator.of(context).pop(),
-              ),
-            ],
+                  )
+                : null,
           ),
           const SizedBox(height: 12),
           LocationInfoRows(

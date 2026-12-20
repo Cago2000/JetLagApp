@@ -8,91 +8,43 @@ import '../models/lobby_models.dart';
 import '../state/game_controller.dart';
 import 'lobby_invite_sheet.dart';
 import 'map_hud_widgets.dart';
-
-/// Bottom spacer that subscribes ONLY itself to keyboard `viewInsets` so
-/// typing/opening the IME does not rebuild outer sheets or lists.
-class _ModalKeyboardSpacer extends StatelessWidget {
-  const _ModalKeyboardSpacer({this.extra = 16});
-
-  final double extra;
-
-  @override
-  Widget build(BuildContext context) {
-    final insetBottom = MediaQuery.viewInsetsOf(context).bottom;
-    final viewBottom = MediaQuery.viewPaddingOf(context).bottom;
-    final systemBottom = insetBottom > 0 ? 0.0 : viewBottom;
-    return SizedBox(height: insetBottom + systemBottom + extra);
-  }
-}
+import 'ui_kit.dart';
 
 Future<void> showLobbySheet(BuildContext context, GameController controller) {
-  final isJetLag = isJetLagHudTheme(Theme.of(context));
-  return showModalBottomSheet<void>(
+  return showThemedBottomSheet<void>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: isJetLag ? jetLagNavyColor : null,
-    builder: (ctx) {
-      Widget buildSheet(BuildContext sheetCtx) => DraggableScrollableSheet(
-            expand: false,
-            initialChildSize: 0.88,
-            minChildSize: 0.5,
-            maxChildSize: 0.96,
-            builder: (_, scrollController) {
-              return ListenableBuilder(
-                listenable: controller,
-                builder: (context, _) {
-                  final dark = Theme.of(context).brightness == Brightness.dark;
-                  return ListView(
-                    controller: scrollController,
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.groups,
-                            color: dark
-                                ? Colors.white
-                                : Theme.of(ctx).colorScheme.primary,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Lobby',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w800,
-                                color: dark ? Colors.white : null,
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            onPressed: () => Navigator.of(ctx).pop(),
-                            icon: const Icon(Icons.close),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      LobbyPanel(
-                        controller: controller,
-                        embedInCard: false,
-                      ),
-                      const _ModalKeyboardSpacer(extra: 24),
-                    ],
-                  );
-                },
-              );
-            },
-          );
-      return isJetLag
-          ? JetLagDarkBlueScope(
-              cardColor: const Color(0xFF283A4E),
-              child: Builder(builder: buildSheet),
-            )
-          : buildSheet(ctx);
-    },
+    cardColor: JetLagPalette.navyElevated,
+    builder: (ctx) => DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.88,
+      minChildSize: 0.5,
+      maxChildSize: 0.96,
+      builder: (_, scrollController) {
+        return ListenableBuilder(
+          listenable: controller,
+          builder: (context, _) {
+            return ListView(
+              controller: scrollController,
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+              children: [
+                const SheetDragHandle(),
+                SheetHeaderRow(
+                  icon: Icons.groups,
+                  title: 'Lobby',
+                  onClose: () => Navigator.of(ctx).pop(),
+                ),
+                const SizedBox(height: 8),
+                LobbyPanel(
+                  controller: controller,
+                  embedInCard: false,
+                ),
+                const KeyboardInsetSpacer(extra: 24),
+              ],
+            );
+          },
+        );
+      },
+    ),
   );
 }
 
@@ -100,13 +52,11 @@ class LobbyPanel extends StatefulWidget {
   const LobbyPanel({
     super.key,
     required this.controller,
-    this.showRoomCodeSection = true,
     this.embedInCard = true,
     this.onLeftLobby,
   });
 
   final GameController controller;
-  final bool showRoomCodeSection;
   final bool embedInCard;
   final VoidCallback? onLeftLobby;
 
@@ -203,12 +153,7 @@ class _LobbyPanelState extends State<LobbyPanel> {
 
   void _showSnack(String message, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: isError ? Colors.red.shade700 : null,
-      ),
-    );
+    showAppSnackBar(context, message, isError: isError);
   }
 
   Future<void> _joinFromInput(String raw) async {
@@ -252,35 +197,15 @@ class _LobbyPanelState extends State<LobbyPanel> {
         ? 'No completed rounds have been recorded yet. Ending the game will close the lobby.'
         : 'All players will see the Top ${rounds >= 3 ? 3 : rounds} podium and the lobby will be closed.';
     final nav = Navigator.of(context);
-    final confirmed = await showAppDialog<bool>(
+    final confirmed = await showConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        icon: Icon(
-          Icons.warning_amber_rounded,
-          color: Theme.of(ctx).brightness == Brightness.dark
-              ? Colors.red.shade300
-              : Colors.red.shade700,
-          size: 32,
-        ),
-        title: const Text('End Game?'),
-        content: Text(detail),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Colors.red.shade700,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('End Game'),
-          ),
-        ],
-      ),
+      icon: Icons.warning_amber_rounded,
+      title: 'End Game?',
+      message: detail,
+      confirmLabel: 'End Game',
+      isDestructive: true,
     );
-    if (confirmed != true || !mounted) return;
+    if (!confirmed || !mounted) return;
     if (!widget.embedInCard && nav.canPop()) {
       nav.pop();
     }
@@ -292,38 +217,17 @@ class _LobbyPanelState extends State<LobbyPanel> {
     final roundNum = controller.roundNumber;
     final nav = Navigator.of(context);
     final messenger = ScaffoldMessenger.maybeOf(context);
-    final confirmed = await showAppDialog<bool>(
+    final confirmed = await showConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        icon: Icon(
-          Icons.warning_amber_rounded,
-          color: Theme.of(ctx).brightness == Brightness.dark
-              ? Colors.red.shade300
-              : Colors.red.shade700,
-          size: 32,
-        ),
-        title: Text('End Round $roundNum?'),
-        content: Text(
+      icon: Icons.warning_amber_rounded,
+      title: 'End Round $roundNum?',
+      message:
           'Are you sure you want to end Round $roundNum?\n\n'
           'Current questions, curses, and the hiding zone will be cleared once the Hider enters any time bonus, teams will be rotated round-robin, and everyone will return to the Lobby for Round ${roundNum + 1}.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Colors.red.shade700,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Confirm'),
-          ),
-        ],
-      ),
+      confirmLabel: 'Confirm',
+      isDestructive: true,
     );
-    if (confirmed != true || !mounted) return;
+    if (!confirmed || !mounted) return;
     if (!widget.embedInCard && nav.canPop()) {
       nav.pop();
     }
@@ -347,43 +251,19 @@ class _LobbyPanelState extends State<LobbyPanel> {
     final room = lobby.roomCode;
     final isHost = lobby.isHost;
     final nav = Navigator.of(context);
-    final confirmed = await showAppDialog<bool>(
+    final confirmed = await showConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        icon: Icon(
-          Icons.logout,
-          color: Theme.of(ctx).brightness == Brightness.dark
-              ? Colors.red.shade300
-              : Colors.red.shade700,
-          size: 30,
-        ),
-        title: const Text('Leave Lobby?'),
-        content: Text(
-          isHost
-              ? (room.isEmpty
-                  ? 'Leave this lobby and stop push notifications? The lobby will stay open.'
-                  : 'Leave lobby $room and stop push notifications? The lobby will stay open even when empty.')
-              : (room.isEmpty
-                  ? 'Leave this lobby and stop push notifications?'
-                  : 'Leave lobby $room and stop push notifications?'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Colors.red.shade700,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Leave Lobby'),
-          ),
-        ],
-      ),
+      icon: Icons.logout,
+      title: 'Leave Lobby?',
+      message: isHost && room.isNotEmpty
+          ? 'Leave lobby $room and stop push notifications? The lobby will stay open even when empty.'
+          : isHost
+              ? 'Leave this lobby and stop push notifications? The lobby will stay open.'
+              : 'Leave this lobby and stop push notifications?',
+      confirmLabel: 'Leave Lobby',
+      isDestructive: true,
     );
-    if (confirmed != true || !mounted) return;
+    if (!confirmed || !mounted) return;
     if (!widget.embedInCard && nav.canPop()) {
       nav.pop();
     }
@@ -455,8 +335,7 @@ class _LobbyPanelState extends State<LobbyPanel> {
     final content = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (widget.showRoomCodeSection) ...[
-              if (isHostMode) ...[
+            if (isHostMode) ...[
                 Row(
                   children: [
                     Expanded(
@@ -599,7 +478,6 @@ class _LobbyPanelState extends State<LobbyPanel> {
                 ),
               ],
               const SizedBox(height: 12),
-            ],
             TextField(
                 controller: _nameController,
                 focusNode: _nameFocusNode,
@@ -1074,28 +952,11 @@ class _RoundHistoryRow extends StatelessWidget {
     final primaryColor = isDark ? Colors.white : colorScheme.onSurface;
     final isFirst = rank == 1;
 
-    final (IconData icon, Color rankColor, String badgeLabel) = switch (rank) {
-      1 => (
-          Icons.emoji_events,
-          isDark ? Colors.amber.shade300 : Colors.amber.shade800,
-          '#1',
-        ),
-      2 => (
-          Icons.military_tech,
-          isDark ? const Color(0xFFD0D7E2) : Colors.blueGrey.shade600,
-          '#2',
-        ),
-      3 => (
-          Icons.military_tech,
-          isDark ? const Color(0xFFE09F67) : Colors.brown.shade600,
-          '#3',
-        ),
-      _ => (
-          Icons.flag_outlined,
-          secondaryColor,
-          '#$rank',
-        ),
-    };
+    final (icon: icon, color: rankColor, badge: badgeLabel) = rankMedalInfo(
+      rank,
+      isDark: isDark,
+      fallbackColor: secondaryColor,
+    );
     final timeColor = isLive
         ? accentColor
         : (isFirst ? rankColor : primaryColor);
@@ -1404,10 +1265,7 @@ class LobbyGroupGpsTile extends StatelessWidget {
     required this.title,
     required this.color,
     required this.reading,
-    required this.hideCoordinates,
     required this.isMyRole,
-    required this.showUseMock,
-    required this.showPickOnMap,
     required this.onSelectRole,
     required this.onUseMyGps,
     required this.onUseMockGps,
@@ -1417,10 +1275,7 @@ class LobbyGroupGpsTile extends StatelessWidget {
   final String title;
   final Color color;
   final GroupGpsReading? reading;
-  final bool hideCoordinates;
   final bool isMyRole;
-  final bool showUseMock;
-  final bool showPickOnMap;
   final VoidCallback? onSelectRole;
   final VoidCallback onUseMyGps;
   final VoidCallback onUseMockGps;
@@ -1431,8 +1286,6 @@ class LobbyGroupGpsTile extends StatelessWidget {
     final loc = reading?.location;
     final subtitle = loc == null
         ? 'No GPS fix yet'
-        : hideCoordinates
-        ? 'Hidden from Seekers'
         : '${loc.latitude.toStringAsFixed(5)}, ${loc.longitude.toStringAsFixed(5)}'
             '${reading!.updatedBy.isNotEmpty ? ' · ${reading!.updatedBy}' : ''}';
 
@@ -1524,18 +1377,16 @@ class LobbyGroupGpsTile extends StatelessWidget {
           Wrap(
             spacing: 4,
             children: [
-              if (showUseMock)
-                TextButton.icon(
-                  onPressed: onUseMockGps,
-                  icon: const Icon(Icons.bug_report, size: 14),
-                  label: const Text('Use Mock'),
-                ),
-              if (showPickOnMap)
-                TextButton.icon(
-                  onPressed: onPickOnMap,
-                  icon: const Icon(Icons.place, size: 14),
-                  label: const Text('Pick Map'),
-                ),
+              TextButton.icon(
+                onPressed: onUseMockGps,
+                icon: const Icon(Icons.bug_report, size: 14),
+                label: const Text('Use Mock'),
+              ),
+              TextButton.icon(
+                onPressed: onPickOnMap,
+                icon: const Icon(Icons.place, size: 14),
+                label: const Text('Pick Map'),
+              ),
               TextButton(
                 onPressed: onUseMyGps,
                 child: const Text('GPS'),
