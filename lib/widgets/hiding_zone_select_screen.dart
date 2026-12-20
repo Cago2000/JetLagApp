@@ -203,84 +203,67 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
                     game: game,
                     leadName: leadName,
                   ),
-            bottomNavigationBar: Container(
-              decoration: BoxDecoration(
-                color: isJetLag
-                    ? jetLagNavyColor
-                    : pageTheme.colorScheme.surface,
-                border: Border(
-                  top: BorderSide(
-                    color: pageTheme.colorScheme.outlineVariant,
-                  ),
-                ),
-              ),
-              child: SafeArea(
-                top: false,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-                  child: isPicker
-                    ? Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Text(
-                            selectedStation == null
-                                ? 'Select one of the train stations to set your $radiusLabel hiding zone.'
-                                : 'Hiding station: ${selectedStation.name} ($radiusLabel radius). Seekers will not see your selection.',
-                            style: pageTheme.textTheme.bodySmall,
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 8),
-                          FilledButton.icon(
-                            onPressed:
-                                (selectedStation == null || _isConfirming)
-                                    ? null
-                                    : () => _confirmZone(selectedStation),
-                            icon: _isConfirming
-                                ? const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : const Icon(Icons.check_circle_outline),
-                            label: const Text('Confirm Hiding Zone'),
-                          ),
-                        ],
-                      )
-                    : Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Text(
-                            'Game starts automatically once $leadName confirms the Hiding Zone.',
-                            style: pageTheme.textTheme.bodySmall,
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 8),
-                          OutlinedButton.icon(
-                            onPressed: controller.isSyncingLobby
-                                ? null
-                                : () => controller.syncLobbyNow(
-                                      fetchLocationFirst: false,
-                                      forcePoll: true,
-                                    ),
-                            icon: controller.isSyncingLobby
-                                ? const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : const Icon(Icons.sync),
-                            label: const Text('Check Status Now'),
-                          ),
-                        ],
-                  ),
-                ),
-              ),
+            bottomNavigationBar: BottomBarSurface(
+              child: isPicker
+                  ? Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          selectedStation == null
+                              ? 'Select one of the train stations to set your $radiusLabel hiding zone.'
+                              : 'Hiding station: ${selectedStation.name} ($radiusLabel radius). Seekers will not see your selection.',
+                          style: pageTheme.textTheme.bodySmall,
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 8),
+                        FilledButton.icon(
+                          onPressed: (selectedStation == null || _isConfirming)
+                              ? null
+                              : () => _confirmZone(selectedStation),
+                          icon: _isConfirming
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.check_circle_outline),
+                          label: const Text('Confirm Hiding Zone'),
+                        ),
+                      ],
+                    )
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          'Game starts automatically once $leadName confirms the Hiding Zone.',
+                          style: pageTheme.textTheme.bodySmall,
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          onPressed: controller.isSyncingLobby
+                              ? null
+                              : () => controller.syncLobbyNow(
+                                    fetchLocationFirst: false,
+                                    forcePoll: true,
+                                  ),
+                          icon: controller.isSyncingLobby
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.sync),
+                          label: const Text('Check Status Now'),
+                        ),
+                      ],
+                    ),
             ),
           );
         }

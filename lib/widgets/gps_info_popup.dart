@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/geo_models.dart';
 import '../models/location_info_models.dart';
 import '../state/game_controller.dart';
-import 'map_hud_widgets.dart';
+import 'ui_kit.dart';
 
 /// Shows a small slide-up info sheet about a GPS pin at [position] (place and sea
 /// level; unavailable values are left out). [title] names whose pin it is,
@@ -16,30 +16,17 @@ Future<void> showGpsInfoPopup(
   required GeoPoint position,
   required String title,
   Color? accent,
-}) {
-  final isJetLag = isJetLagHudTheme(Theme.of(context));
-  // Same slide-up bottom sheet as the station detail sheet.
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: isJetLag ? jetLagNavyColor : null,
-    builder: (_) {
-      final dialog = _GpsInfoDialog(
+}) =>
+    showThemedBottomSheet<void>(
+      context: context,
+      cardColor: JetLagPalette.navyElevated,
+      builder: (_) => _GpsInfoDialog(
         controller: controller,
         position: position,
         title: title,
         accent: accent,
-      );
-      return isJetLag
-          ? JetLagDarkBlueScope(
-              cardColor: const Color(0xFF283A4E),
-              child: dialog,
-            )
-          : dialog;
-    },
-  );
-}
+      ),
+    );
 
 class _GpsInfoDialog extends StatefulWidget {
   const _GpsInfoDialog({

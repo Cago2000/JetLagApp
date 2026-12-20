@@ -1140,52 +1140,35 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
               ),
             ],
           ),
-          bottomNavigationBar: Container(
-            decoration: BoxDecoration(
-              color: isJetLagTheme
-                  ? jetLagNavyColor
-                  : theme.colorScheme.surface,
-              border: Border(
-                top: BorderSide(
-                  color: theme.colorScheme.outlineVariant,
+          bottomNavigationBar: BottomBarSurface(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  stations.isEmpty
+                      ? 'Add or load at least 1 train station in Step 3 before opening the lobby (required for Hiding Zone selection).'
+                      : hasArea
+                          ? 'Ready: ${analysis.totalAreaSqKm.toStringAsFixed(1)} km² region • ${stations.length} station(s) (setup locks when lobby opens)'
+                          : '${stations.length} station(s) ready — setup locks once you open the lobby.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                        color: isDark
+                            ? Colors.white
+                            : (stations.isEmpty
+                                ? Colors.orange.shade800
+                                : null),
+                        fontWeight: stations.isEmpty ? FontWeight.w600 : null,
+                      ),
+                  textAlign: TextAlign.center,
                 ),
-              ),
-            ),
-            child: SafeArea(
-              top: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      stations.isEmpty
-                          ? 'Add or load at least 1 train station in Step 3 before opening the lobby (required for Hiding Zone selection).'
-                          : hasArea
-                              ? 'Ready: ${analysis.totalAreaSqKm.toStringAsFixed(1)} km² region • ${stations.length} station(s) (setup locks when lobby opens)'
-                              : '${stations.length} station(s) ready — setup locks once you open the lobby.',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                            color: isDark
-                                ? Colors.white
-                                : (stations.isEmpty
-                                    ? Colors.orange.shade800
-                                    : null),
-                            fontWeight:
-                                stations.isEmpty ? FontWeight.w600 : null,
-                          ),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 8),
-                    FilledButton.icon(
-                      onPressed:
-                          stations.isEmpty ? null : _finishSetupAndOpenLobby,
-                      icon: const Icon(Icons.groups),
-                      label: const Text('Open Lobby'),
-                    ),
-                  ],
+                const SizedBox(height: 8),
+                FilledButton.icon(
+                  onPressed:
+                      stations.isEmpty ? null : _finishSetupAndOpenLobby,
+                  icon: const Icon(Icons.groups),
+                  label: const Text('Open Lobby'),
                 ),
-              ),
+              ],
             ),
           ),
         );

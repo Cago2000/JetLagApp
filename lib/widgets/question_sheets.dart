@@ -1,5 +1,4 @@
-export 'question_sheets/matching_sheet.dart'
-    show MatchingCategoryGroup, TransitMatchingOption, showMatchingSheet;
+export 'question_sheets/matching_sheet.dart' show showMatchingSheet;
 export 'question_sheets/measuring_sheet.dart' show showMeasuringSheet;
 export 'question_sheets/photo_sheet.dart' show showPhotoSheet;
 export 'question_sheets/radar_sheet.dart' show showRadarSheet;

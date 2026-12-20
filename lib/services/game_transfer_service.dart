@@ -379,16 +379,6 @@ class GameTransferService {
     );
   }
 
-  /// Reads and inspects a `.json` file on disk before importing.
-  Future<GameTransferPreview> inspectFile(String filePath) async {
-    try {
-      final raw = await readJsonFromDeviceFile(filePath);
-      return inspectJson(raw);
-    } catch (e) {
-      return GameTransferPreview.invalid('Could not read file: $e');
-    }
-  }
-
   /// Parses JSON text exported from this app (v1 or v2 wrapped envelope, raw
   /// game object, or list of games).
   GameImportResult decodeGames(

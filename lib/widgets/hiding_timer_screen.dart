@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../state/game_controller.dart';
 import 'map_hud_widgets.dart';
+import 'ui_kit.dart';
 
 /// Minimal full-screen hiding period countdown displayed after Start Game.
 /// Advances automatically to Hiding Zone selection when the countdown ends or is aborted.
@@ -28,37 +29,16 @@ class HidingTimerScreen extends StatelessWidget {
   }
 
   Future<void> _confirmAbortTimer(BuildContext context) async {
-    final confirmed = await showAppDialog<bool>(
+    final confirmed = await showConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        icon: Icon(
-          Icons.warning_amber_rounded,
-          color: Theme.of(ctx).brightness == Brightness.dark
-              ? Colors.red.shade300
-              : Colors.red.shade700,
-          size: 32,
-        ),
-        title: const Text('Skip Hiding Timer?'),
-        content: const Text(
+      icon: Icons.warning_amber_rounded,
+      title: 'Skip Hiding Timer?',
+      message:
           'Are you sure you want to skip the rest of the hiding timer and move directly to Hiding Zone selection?',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Colors.red.shade700,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Skip Timer'),
-          ),
-        ],
-      ),
+      confirmLabel: 'Skip Timer',
+      isDestructive: true,
     );
-    if (confirmed == true) {
+    if (confirmed) {
       await controller.completeHidingTimerNow(broadcastToLobby: true);
     }
   }

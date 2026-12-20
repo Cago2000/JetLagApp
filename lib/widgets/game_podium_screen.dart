@@ -321,20 +321,12 @@ class _PodiumColumn extends StatelessWidget {
     final displayRank = entry?.rank ?? slotRank;
     final colorScheme = Theme.of(context).colorScheme;
 
-    final (IconData icon, Color medalColor) = switch (slotRank) {
-      1 => (
-          Icons.emoji_events_rounded,
-          isDark ? Colors.amber.shade300 : Colors.amber.shade800,
-        ),
-      2 => (
-          Icons.military_tech_rounded,
-          isDark ? const Color(0xFFD0D7E2) : Colors.blueGrey.shade600,
-        ),
-      _ => (
-          Icons.military_tech_rounded,
-          isDark ? const Color(0xFFE09F67) : Colors.brown.shade600,
-        ),
-    };
+    final (icon: icon, color: medalColor, badge: _) = rankMedalInfo(
+      slotRank,
+      isDark: isDark,
+      fallbackColor: subtleColor,
+      firstPlaceIcon: Icons.emoji_events_rounded,
+    );
 
     final stepBg = isJetLag
         ? Color.alphaBlend(
