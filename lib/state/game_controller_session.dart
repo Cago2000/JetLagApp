@@ -504,15 +504,27 @@ mixin _GameControllerSession on _GameControllerBase {
     );
   }
 
+  bool get _hasActiveHiderInLobby =>
+      _activeGame.lobby.enabled &&
+      _withLocalPlayerUpserted(_activeGame.lobby).hiderPlayers.isNotEmpty;
+
   /// Moves the active round into Time Bonus entry (`GamePhase.endingRound`) —
   /// usable by either Hiders or Seekers — freezing the run timer and
   /// broadcasting so Hiders enter bonus minutes and Seekers wait.
+  /// If no Hider is present (e.g. single-device debugging), skips the time
+  /// bonus wait screen and advances directly to the next round lobby.
   Future<LobbyPublishResult> beginRoundOverTimeBonus({
     int? baseElapsedSeconds,
   }) async {
     if (_activeGame.phase != GamePhase.playing) {
       return const LobbyPublishResult.failure(
         'Cannot mark round over outside of active gameplay.',
+      );
+    }
+    if (_activeGame.role != PlayerRole.hider && !_hasActiveHiderInLobby) {
+      return endRoundAndPrepareNextRound(
+        bonusMinutes: 0,
+        baseElapsedSeconds: baseElapsedSeconds,
       );
     }
 
@@ -547,9 +559,10 @@ mixin _GameControllerSession on _GameControllerBase {
     );
   }
 
-  /// Ends the active round (Hider-only), resets per-round progress while
+  /// Ends the active round (Hider-only when Hiders exist), resets per-round progress while
   /// keeping Game Setup locked, rotates teams round-robin preserving Hider team
   /// size, and returns everyone to the Lobby for the next round.
+  @override
   Future<LobbyPublishResult> endRoundAndPrepareNextRound({
     int bonusMinutes = 0,
     int? baseElapsedSeconds,
@@ -560,7 +573,7 @@ mixin _GameControllerSession on _GameControllerBase {
         'Cannot end round outside of active gameplay.',
       );
     }
-    if (_activeGame.role != PlayerRole.hider) {
+    if (_activeGame.role != PlayerRole.hider && _hasActiveHiderInLobby) {
       return const LobbyPublishResult.failure(
         'Only Hiders can mark the round as over.',
       );

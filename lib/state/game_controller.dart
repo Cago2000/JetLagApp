@@ -1457,6 +1457,10 @@ abstract class _GameControllerBase extends ChangeNotifier {
   });
   Future<void> deleteGame(String gameId);
   Future<ElevationGrid?> ensureElevationGridLoaded();
+  Future<LobbyPublishResult> endRoundAndPrepareNextRound({
+    int bonusMinutes = 0,
+    int? baseElapsedSeconds,
+  });
   Future<GeoPoint?> fetchCurrentLocation();
   DistrictBoundary? findDistrictForPoint(GeoPoint point);
   DistrictBoundary? findCityForPoint(GeoPoint point);
