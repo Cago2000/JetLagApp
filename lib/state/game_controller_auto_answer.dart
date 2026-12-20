@@ -664,151 +664,139 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     }
   }
 
-  @override
-  Future<void> _publishQuestionsToLobby() async {
+  /// Queued publisher shared by questions and cards so overlapping edits
+  /// coalesce cleanly while respecting rate-limit backoff and error retries.
+  Future<void> _runQueuedLobbyPublish({
+    required bool Function() isPublishing,
+    required void Function(bool) setPublishing,
+    required void Function(bool) setPending,
+    required bool Function() isPending,
+    required bool Function() isResyncNeeded,
+    required void Function(bool) setResyncNeeded,
+    required Timer? Function() getRetryTimer,
+    required void Function(Timer?) setRetryTimer,
+    required Future<LobbyPublishResult> Function(
+      GameLobbyState lobby,
+      String batchId,
+    ) publish,
+    required void Function(String batchId, int sentAtMs) onSuccess,
+    required Future<void> Function() retryFn,
+  }) async {
     final l = _activeGame.lobby;
     if (!l.enabled || l.roomCode.trim().isEmpty) {
-      _hasPendingQuestionsPublish = false;
-      _questionsPublishResyncNeeded = false;
-      _questionsRetryTimer?.cancel();
+      setPending(false);
+      setResyncNeeded(false);
+      getRetryTimer()?.cancel();
       return;
     }
-    _localQuestionsMutationEpoch++;
-    if (_isPublishingQuestions) {
-      _questionsPublishResyncNeeded = true;
-      _hasPendingQuestionsPublish = true;
+    if (isPublishing()) {
+      setResyncNeeded(true);
+      setPending(true);
       return;
     }
     if (_isLobbyBackedOff) {
-      _hasPendingQuestionsPublish = true;
+      setPending(true);
       return;
     }
-    _isPublishingQuestions = true;
+    setPublishing(true);
     try {
       while (!_isDisposed) {
-        _questionsPublishResyncNeeded = false;
-        _questionsRetryTimer?.cancel();
+        setResyncNeeded(false);
+        getRetryTimer()?.cancel();
         final currentLobby = _activeGame.lobby;
         if (!currentLobby.enabled || currentLobby.roomCode.trim().isEmpty) {
-          _hasPendingQuestionsPublish = false;
+          setPending(false);
           return;
         }
-        final snapshotQuestions =
-            List<TrackedQuestion>.from(_activeGame.questions);
         final batchId = _uuid.v4();
         final sentAtMs = DateTime.now().millisecondsSinceEpoch;
-        final res = await _lobbySyncService.publishQuestions(
-          roomCode: currentLobby.roomCode,
-          questions: snapshotQuestions,
-          clientId: _lobbyClientId,
-          batchId: batchId,
-          roundNumber: _activeGame.roundNumber,
-          relayBaseUrl: currentLobby.relayBaseUrl,
-        );
+        final res = await publish(currentLobby, batchId);
         if (_isDisposed) return;
         if (res.isSuccess) {
-          _appliedQuestionsBatchIds.add(batchId);
-          if (sentAtMs > _lastSyncedQuestionsUpdatedAtMs) {
-            _lastSyncedQuestionsUpdatedAtMs = sentAtMs;
-          }
-          if (!_questionsPublishResyncNeeded) {
-            _hasPendingQuestionsPublish = false;
+          onSuccess(batchId, sentAtMs);
+          if (!isResyncNeeded()) {
+            setPending(false);
             return;
           }
           continue;
         }
-        _hasPendingQuestionsPublish = true;
+        setPending(true);
         if (res.isRateLimited) {
           _applyLobbyRateLimit(res.retryAfterSeconds);
         } else {
           _lobbySyncError = res.errorMessage;
-          _questionsRetryTimer = Timer(const Duration(seconds: 2), () {
-            if (!_isDisposed &&
-                _hasPendingQuestionsPublish &&
-                !_isLobbyBackedOff) {
-              unawaited(_publishQuestionsToLobby());
-            }
-          });
+          setRetryTimer(
+            Timer(const Duration(seconds: 2), () {
+              if (!_isDisposed && isPending() && !_isLobbyBackedOff) {
+                unawaited(retryFn());
+              }
+            }),
+          );
         }
         notifyListeners();
         return;
       }
     } finally {
-      _isPublishingQuestions = false;
+      setPublishing(false);
     }
   }
 
   @override
-  Future<void> _publishCardsToLobby() async {
-    final l = _activeGame.lobby;
-    if (!l.enabled || l.roomCode.trim().isEmpty) {
-      _hasPendingCardsPublish = false;
-      _cardsPublishResyncNeeded = false;
-      _cardsRetryTimer?.cancel();
-      return;
-    }
-    if (_isPublishingCards) {
-      _cardsPublishResyncNeeded = true;
-      _hasPendingCardsPublish = true;
-      return;
-    }
-    if (_isLobbyBackedOff) {
-      _hasPendingCardsPublish = true;
-      return;
-    }
-    _isPublishingCards = true;
-    try {
-      while (!_isDisposed) {
-        _cardsPublishResyncNeeded = false;
-        _cardsRetryTimer?.cancel();
-        final currentLobby = _activeGame.lobby;
-        if (!currentLobby.enabled || currentLobby.roomCode.trim().isEmpty) {
-          _hasPendingCardsPublish = false;
-          return;
+  Future<void> _publishQuestionsToLobby() {
+    _localQuestionsMutationEpoch++;
+    return _runQueuedLobbyPublish(
+      isPublishing: () => _isPublishingQuestions,
+      setPublishing: (v) => _isPublishingQuestions = v,
+      setPending: (v) => _hasPendingQuestionsPublish = v,
+      isPending: () => _hasPendingQuestionsPublish,
+      isResyncNeeded: () => _questionsPublishResyncNeeded,
+      setResyncNeeded: (v) => _questionsPublishResyncNeeded = v,
+      getRetryTimer: () => _questionsRetryTimer,
+      setRetryTimer: (t) => _questionsRetryTimer = t,
+      publish: (lobby, batchId) => _lobbySyncService.publishQuestions(
+        roomCode: lobby.roomCode,
+        questions: List<TrackedQuestion>.from(_activeGame.questions),
+        clientId: _lobbyClientId,
+        batchId: batchId,
+        roundNumber: _activeGame.roundNumber,
+        relayBaseUrl: lobby.relayBaseUrl,
+      ),
+      onSuccess: (batchId, sentAtMs) {
+        _appliedQuestionsBatchIds.add(batchId);
+        if (sentAtMs > _lastSyncedQuestionsUpdatedAtMs) {
+          _lastSyncedQuestionsUpdatedAtMs = sentAtMs;
         }
-        final snapshotCards = List<HiderCard>.from(_activeGame.cards);
-        final batchId = _uuid.v4();
-        final sentAtMs = DateTime.now().millisecondsSinceEpoch;
-        final res = await _lobbySyncService.publishCards(
-          roomCode: currentLobby.roomCode,
-          cards: snapshotCards,
+      },
+      retryFn: _publishQuestionsToLobby,
+    );
+  }
+
+  @override
+  Future<void> _publishCardsToLobby() => _runQueuedLobbyPublish(
+        isPublishing: () => _isPublishingCards,
+        setPublishing: (v) => _isPublishingCards = v,
+        setPending: (v) => _hasPendingCardsPublish = v,
+        isPending: () => _hasPendingCardsPublish,
+        isResyncNeeded: () => _cardsPublishResyncNeeded,
+        setResyncNeeded: (v) => _cardsPublishResyncNeeded = v,
+        getRetryTimer: () => _cardsRetryTimer,
+        setRetryTimer: (t) => _cardsRetryTimer = t,
+        publish: (lobby, batchId) => _lobbySyncService.publishCards(
+          roomCode: lobby.roomCode,
+          cards: List<HiderCard>.from(_activeGame.cards),
           clientId: _lobbyClientId,
           batchId: batchId,
           roundNumber: _activeGame.roundNumber,
-          relayBaseUrl: currentLobby.relayBaseUrl,
-        );
-        if (_isDisposed) return;
-        if (res.isSuccess) {
+          relayBaseUrl: lobby.relayBaseUrl,
+        ),
+        onSuccess: (batchId, sentAtMs) {
           _appliedCardsBatchIds.add(batchId);
           if (sentAtMs > _lastSyncedCardsUpdatedAtMs) {
             _lastSyncedCardsUpdatedAtMs = sentAtMs;
           }
-          if (!_cardsPublishResyncNeeded) {
-            _hasPendingCardsPublish = false;
-            return;
-          }
-          continue;
-        }
-        _hasPendingCardsPublish = true;
-        if (res.isRateLimited) {
-          _applyLobbyRateLimit(res.retryAfterSeconds);
-        } else {
-          _lobbySyncError = res.errorMessage;
-          _cardsRetryTimer = Timer(const Duration(seconds: 2), () {
-            if (!_isDisposed &&
-                _hasPendingCardsPublish &&
-                !_isLobbyBackedOff) {
-              unawaited(_publishCardsToLobby());
-            }
-          });
-        }
-        notifyListeners();
-        return;
-      }
-    } finally {
-      _isPublishingCards = false;
-    }
-  }
+        },
+        retryFn: _publishCardsToLobby,
+      );
 
   /// Resolves any pending 5-minute waiting questions immediately (e.g. timer
   /// elapsed, Hider sends early answer, or Debug Skip Wait enabled).

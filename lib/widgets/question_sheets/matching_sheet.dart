@@ -30,12 +30,11 @@ enum MatchingCategoryGroup {
 }
 
 enum TransitMatchingOption {
-  commercialAirport('Commercial Airport', Icons.flight),
-  stationNameLength('Station Name Length', Icons.text_fields);
+  commercialAirport('Commercial Airport'),
+  stationNameLength('Station Name Length');
 
-  const TransitMatchingOption(this.label, this.icon);
+  const TransitMatchingOption(this.label);
   final String label;
-  final IconData icon;
 }
 
 enum AdminMatchingOption {

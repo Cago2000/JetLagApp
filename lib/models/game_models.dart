@@ -483,11 +483,6 @@ class JetLagGame {
 
   bool get hasElevationGrid => elevationGrid != null && elevationGrid!.isValid;
 
-  int get totalCachedLandmarkCount =>
-      cachedLandmarks.values.fold(0, (sum, list) => sum + list.length) +
-      waterFeatures.length +
-      (hasElevationGrid ? 1 : 0);
-
   factory JetLagGame.createDefault({
     required String id,
     String name = 'New Hide & Seek Game',

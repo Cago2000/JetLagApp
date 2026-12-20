@@ -47,13 +47,6 @@ class CachedRegionData {
 
   bool get hasLoadedData => totalItemCount > 0;
 
-  SelectedRegion toSelectedRegion() => SelectedRegion(
-        id: id,
-        name: name,
-        points: points,
-        placeType: placeType,
-      );
-
   CachedRegionData copyWith({
     String? id,
     String? name,

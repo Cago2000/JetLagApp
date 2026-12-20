@@ -20,7 +20,7 @@ import 'widgets/hider_question_dialog.dart';
 import 'widgets/hiding_timer_screen.dart';
 import 'widgets/hiding_zone_select_screen.dart';
 import 'widgets/lobby_sheet.dart';
-import 'widgets/map_hud_widgets.dart';
+import 'widgets/ui_kit.dart';
 import 'widgets/map_tracker_tab.dart';
 import 'widgets/question_history_tab.dart';
 import 'widgets/round_time_bonus_screen.dart';
@@ -246,29 +246,15 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
         final navCtx = _navigatorKey.currentContext;
         if (navCtx == null || !mounted) return;
         final runningName = _controller.activeGame.name;
-        final confirmed = await showAppDialog<bool>(
+        final confirmed = await showConfirmDialog(
           context: navCtx,
-          builder: (ctx) => AlertDialog(
-            title: const Text('Join new lobby?'),
-            content: Text(
+          title: 'Join new lobby?',
+          message:
               'Joining lobby $normalizedTarget will abort your currently running game "$runningName". Are you sure?',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: Colors.red.shade700,
-                ),
-                onPressed: () => Navigator.of(ctx).pop(true),
-                child: const Text('Join Lobby'),
-              ),
-            ],
-          ),
+          confirmLabel: 'Join Lobby',
+          isDestructive: true,
         );
-        if (confirmed != true || !mounted) return;
+        if (!confirmed || !mounted) return;
       }
 
       _scaffoldMessengerKey.currentState
@@ -638,6 +624,26 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
     }
   }
 
+  void _scheduleAlertPopup(
+    Future<void> Function(BuildContext navCtx) showPopup, {
+    bool Function()? cancelIf,
+  }) {
+    _showingAlertPopup = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final navCtx = _navigatorKey.currentContext;
+      if (navCtx == null || !mounted || (cancelIf?.call() ?? false)) {
+        _showingAlertPopup = false;
+        return;
+      }
+      try {
+        await showPopup(navCtx);
+      } finally {
+        _showingAlertPopup = false;
+        _maybeShowAlertPopup();
+      }
+    });
+  }
+
   void _maybeShowAlertPopup() {
     if (!mounted ||
         !_controller.isInitialized ||
@@ -650,86 +656,38 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
       final vetoed = _controller.pendingSeekerVetoAlerts.firstOrNull;
       if (vetoed != null) {
         _controller.dismissSeekerVetoAlert(vetoed.id);
-        _showingAlertPopup = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) async {
-          final navCtx = _navigatorKey.currentContext;
-          if (navCtx == null || !mounted) {
-            _showingAlertPopup = false;
-            return;
-          }
-          try {
-            await showQuestionVetoedPopup(navCtx, _controller, vetoed);
-          } finally {
-            _showingAlertPopup = false;
-            _maybeShowAlertPopup();
-          }
-        });
+        _scheduleAlertPopup(
+          (ctx) => showQuestionVetoedPopup(ctx, _controller, vetoed),
+        );
         return;
       }
       final randomized = _controller.pendingSeekerRandomizedAlerts.firstOrNull;
       if (randomized != null) {
         _controller.dismissSeekerRandomizedAlert(randomized.replacement.id);
-        _showingAlertPopup = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) async {
-          final navCtx = _navigatorKey.currentContext;
-          if (navCtx == null || !mounted) {
-            _showingAlertPopup = false;
-            return;
-          }
-          try {
-            await showQuestionRandomizedPopup(
-              navCtx,
-              _controller,
-              randomized,
-            );
-          } finally {
-            _showingAlertPopup = false;
-            _maybeShowAlertPopup();
-          }
-        });
+        _scheduleAlertPopup(
+          (ctx) => showQuestionRandomizedPopup(ctx, _controller, randomized),
+        );
         return;
       }
       final arrived = _controller.pendingSeekerAnswerAlerts.firstOrNull;
       if (arrived != null) {
         _controller.dismissSeekerAnswerAlert(arrived.id);
-        _showingAlertPopup = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) async {
-          final navCtx = _navigatorKey.currentContext;
-          if (navCtx == null || !mounted) {
-            _showingAlertPopup = false;
-            return;
-          }
-          try {
-            await showAnsweredQuestionPopup(
-              navCtx,
-              _controller,
-              arrived,
-              isHider: false,
-            );
-          } finally {
-            _showingAlertPopup = false;
-            _maybeShowAlertPopup();
-          }
-        });
+        _scheduleAlertPopup(
+          (ctx) => showAnsweredQuestionPopup(
+            ctx,
+            _controller,
+            arrived,
+            isHider: false,
+          ),
+        );
         return;
       }
       final receivedCurse = _controller.pendingSeekerCurseAlerts.firstOrNull;
       if (receivedCurse != null) {
         _controller.dismissSeekerCurseAlert(receivedCurse.id);
-        _showingAlertPopup = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) async {
-          final navCtx = _navigatorKey.currentContext;
-          if (navCtx == null || !mounted) {
-            _showingAlertPopup = false;
-            return;
-          }
-          try {
-            await showCurseReceivedPopup(navCtx, receivedCurse);
-          } finally {
-            _showingAlertPopup = false;
-            _maybeShowAlertPopup();
-          }
-        });
+        _scheduleAlertPopup(
+          (ctx) => showCurseReceivedPopup(ctx, receivedCurse),
+        );
       }
       return;
     }
@@ -748,89 +706,44 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
       if (_tabIndexNotifier.value == 1) {
         return;
       }
-      _showingAlertPopup = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
-        final navCtx = _navigatorKey.currentContext;
-        if (navCtx == null || !mounted || _tabIndexNotifier.value == 1) {
-          _showingAlertPopup = false;
-          return;
-        }
-        try {
-          await showHiderQuestionPopup(navCtx, _controller, pending);
-        } finally {
-          _showingAlertPopup = false;
-          _maybeShowAlertPopup();
-        }
-      });
+      _scheduleAlertPopup(
+        (ctx) => showHiderQuestionPopup(ctx, _controller, pending),
+        cancelIf: () => _tabIndexNotifier.value == 1,
+      );
       return;
     }
 
     final hiderAnswered = _controller.pendingHiderAnswerAlerts.firstOrNull;
     if (hiderAnswered != null) {
       _controller.dismissHiderAnswerAlert(hiderAnswered.id);
-      _showingAlertPopup = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
-        final navCtx = _navigatorKey.currentContext;
-        if (navCtx == null || !mounted) {
-          _showingAlertPopup = false;
-          return;
-        }
-        try {
-          await showAnsweredQuestionPopup(
-            navCtx,
-            _controller,
-            hiderAnswered,
-            isHider: true,
-          );
-        } finally {
-          _showingAlertPopup = false;
-          _maybeShowAlertPopup();
-        }
-      });
+      _scheduleAlertPopup(
+        (ctx) => showAnsweredQuestionPopup(
+          ctx,
+          _controller,
+          hiderAnswered,
+          isHider: true,
+        ),
+      );
       return;
     }
 
     final clearedCurse = _controller.pendingClearedCurseAlerts.firstOrNull;
     if (clearedCurse != null) {
       _controller.dismissClearedCurseAlert(clearedCurse.id);
-      _showingAlertPopup = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
-        final navCtx = _navigatorKey.currentContext;
-        if (navCtx == null || !mounted) {
-          _showingAlertPopup = false;
-          return;
-        }
-        try {
-          await showCurseClearedPopup(navCtx, clearedCurse);
-        } finally {
-          _showingAlertPopup = false;
-          _maybeShowAlertPopup();
-        }
-      });
+      _scheduleAlertPopup(
+        (ctx) => showCurseClearedPopup(ctx, clearedCurse),
+      );
     }
   }
 
   Future<void> _confirmReturnToMainMenu(BuildContext context) async {
-    final confirmed = await showAppDialog<bool>(
+    final confirmed = await showConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Return to Main Menu?'),
-        content: const Text(
-          'Your current game and lobby settings will remain saved.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Main Menu'),
-          ),
-        ],
-      ),
+      title: 'Return to Main Menu?',
+      message: 'Your current game and lobby settings will remain saved.',
+      confirmLabel: 'Main Menu',
     );
-    if (confirmed == true && mounted) {
+    if (confirmed && mounted) {
       _resetTabsToMap();
       setState(() {
         _showingHome = true;
@@ -847,8 +760,13 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
     required Color unselectedLabelColor,
   }) =>
       NavigationBarThemeData(
+        height: 68,
         backgroundColor: backgroundColor,
         indicatorColor: indicatorColor,
+        indicatorShape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+        ),
+        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
         overlayColor: const WidgetStatePropertyAll(Colors.transparent),
         iconTheme: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
@@ -860,6 +778,7 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
           final selected = states.contains(WidgetState.selected);
           return TextStyle(
             fontSize: 12,
+            letterSpacing: 0.1,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             color: selected ? selectedLabelColor : unselectedLabelColor,
           );
@@ -888,26 +807,65 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
             statusBarColor: Colors.transparent,
             statusBarIconBrightness: Brightness.light,
             statusBarBrightness: Brightness.dark,
-            systemNavigationBarColor: Color(0xFF202F40),
-            systemNavigationBarDividerColor: Color(0xFF202F40),
+            systemNavigationBarColor: JetLagPalette.navy,
+            systemNavigationBarDividerColor: JetLagPalette.navy,
             systemNavigationBarIconBrightness: Brightness.light,
             systemNavigationBarContrastEnforced: false,
           ),
       };
 
   ThemeData _buildThemeForMode(AppThemeMode mode) {
-    // Signature Jet Lag / lifack.ch palette: deep navy #202F40, signal red #D93236,
-    // sunset orange #F57A3C, golden yellow #FFBF40.
-    const jetLagNavy = Color(0xFF202F40);
-    const jetLagOrange = Color(0xFFF57A3C);
+    // Signature Jet Lag / lifack.ch palette via JetLagPalette + golden yellow #FFBF40.
+    const jetLagNavy = JetLagPalette.navy;
+    const jetLagOrange = JetLagPalette.activeOrange;
     const jetLagGold = Color(0xFFFFBF40);
+
+    final sharedFilledButtonTheme = FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        textStyle: const TextStyle(fontWeight: FontWeight.w700),
+      ),
+    );
+    final sharedOutlinedButtonTheme = OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        textStyle: const TextStyle(fontWeight: FontWeight.w600),
+      ),
+    );
+    final sharedInputTheme = InputDecorationTheme(
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+    );
+    const sharedBottomSheetTheme = BottomSheetThemeData(
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+    );
 
     switch (mode) {
       case AppThemeMode.light:
+        final lightCs = ColorScheme.fromSeed(
+          seedColor: const Color(0xFF0F766E),
+          brightness: Brightness.light,
+        );
         return ThemeData(
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: const Color(0xFF0F766E),
-            brightness: Brightness.light,
+          colorScheme: lightCs,
+          cardTheme: CardThemeData(
+            elevation: 1,
+            surfaceTintColor: Colors.transparent,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: lightCs.outlineVariant.withValues(alpha: 0.6)),
+            ),
+          ),
+          filledButtonTheme: sharedFilledButtonTheme,
+          outlinedButtonTheme: sharedOutlinedButtonTheme,
+          inputDecorationTheme: sharedInputTheme,
+          bottomSheetTheme: sharedBottomSheetTheme,
+          dialogTheme: DialogThemeData(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(22),
+            ),
           ),
           appBarTheme: AppBarTheme(
             systemOverlayStyle: _systemOverlayStyleForMode(AppThemeMode.light),
@@ -934,7 +892,23 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
         return ThemeData(
           colorScheme: cs,
           scaffoldBackgroundColor: cs.surface,
-          cardTheme: CardThemeData(color: cs.surfaceContainerLow),
+          cardTheme: CardThemeData(
+            color: cs.surfaceContainerLow,
+            surfaceTintColor: Colors.transparent,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.35)),
+            ),
+          ),
+          filledButtonTheme: sharedFilledButtonTheme,
+          outlinedButtonTheme: sharedOutlinedButtonTheme,
+          inputDecorationTheme: sharedInputTheme,
+          bottomSheetTheme: sharedBottomSheetTheme,
+          dialogTheme: DialogThemeData(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(22),
+            ),
+          ),
           appBarTheme: AppBarTheme(
             backgroundColor: cs.surfaceContainer,
             foregroundColor: cs.onSurface,
@@ -975,15 +949,20 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
         );
         return ThemeData(
           colorScheme: cs,
-          scaffoldBackgroundColor: const Color(0xFF334B66),
+          scaffoldBackgroundColor: JetLagPalette.lightBlueTag,
           cardTheme: CardThemeData(
             color: Colors.white,
             surfaceTintColor: Colors.transparent,
+            elevation: 2,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(16),
               side: const BorderSide(color: Color(0xFFCBD5E1)),
             ),
           ),
+          filledButtonTheme: sharedFilledButtonTheme,
+          outlinedButtonTheme: sharedOutlinedButtonTheme,
+          inputDecorationTheme: sharedInputTheme,
+          bottomSheetTheme: sharedBottomSheetTheme,
           appBarTheme: AppBarTheme(
             backgroundColor: jetLagNavy,
             foregroundColor: Colors.white,
@@ -995,15 +974,17 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
             titleTextStyle: const TextStyle(
               color: Colors.white,
               fontSize: 20,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.2,
             ),
             contentTextStyle: const TextStyle(
               color: Color(0xFFE5E7EB),
               fontSize: 14,
+              height: 1.4,
             ),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
-              side: const BorderSide(color: Color(0xFF38506B)),
+              borderRadius: BorderRadius.circular(22),
+              side: const BorderSide(color: JetLagPalette.borderStrong),
             ),
           ),
           popupMenuTheme: PopupMenuThemeData(
@@ -1015,13 +996,18 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
               TextStyle(color: Colors.white, fontSize: 14),
             ),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-              side: const BorderSide(color: Color(0xFF38506B)),
+              borderRadius: BorderRadius.circular(14),
+              side: const BorderSide(color: JetLagPalette.borderSubtle),
             ),
           ),
-          snackBarTheme: const SnackBarThemeData(
+          snackBarTheme: SnackBarThemeData(
             backgroundColor: jetLagNavy,
-            contentTextStyle: TextStyle(color: Colors.white),
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: const BorderSide(color: JetLagPalette.borderSubtle),
+            ),
+            contentTextStyle: const TextStyle(color: Colors.white),
             actionTextColor: jetLagOrange,
           ),
           navigationBarTheme: _buildNavigationBarTheme(

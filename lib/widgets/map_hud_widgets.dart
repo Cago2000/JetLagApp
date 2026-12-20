@@ -8,259 +8,8 @@ import '../models/map_layer_models.dart';
 import '../models/question_models.dart';
 import '../state/game_controller.dart';
 import 'hider_question_dialog.dart';
-
-const Color _jetLagHudNavy = Color(0xFF202F40);
-const Color _jetLagHudActive = Color(0xFFF57A3C);
-const Color jetLagNavyColor = _jetLagHudNavy;
-const Color jetLagLightBlueTagColor = Color(0xFF334B66);
-
-/// Returns true when the enclosing theme uses the JetLag dark-navy chrome.
-bool isJetLagHudTheme(ThemeData theme) =>
-    theme.appBarTheme.backgroundColor == _jetLagHudNavy;
-
-bool _isJetLagHudTheme(ThemeData theme) => isJetLagHudTheme(theme);
-
-final Expando<Map<int, ThemeData>> _jetLagDarkBlueThemeCache =
-    Expando<Map<int, ThemeData>>();
-
-/// Localized dark-blue theme used by JetLag panels, sheets, and lighter-blue tags.
-ThemeData jetLagDarkBlueTheme(
-  BuildContext context, {
-  Color cardColor = _jetLagHudNavy,
-}) {
-  final base = Theme.of(context);
-  final byColor = _jetLagDarkBlueThemeCache[base] ??= <int, ThemeData>{};
-  final colorKey = cardColor.toARGB32();
-  final existing = byColor[colorKey];
-  if (existing != null) return existing;
-
-  final cs = base.colorScheme.copyWith(
-    brightness: Brightness.dark,
-    surface: _jetLagHudNavy,
-    surfaceContainerLowest: const Color(0xFF192634),
-    surfaceContainerLow: cardColor,
-    surfaceContainer: const Color(0xFF283A4E),
-    surfaceContainerHigh: const Color(0xFF30445B),
-    surfaceContainerHighest: const Color(0xFF39506B),
-    onSurface: Colors.white,
-    onSurfaceVariant: const Color(0xFFD1D5DB),
-    outline: const Color(0xFF6B84A0),
-    outlineVariant: const Color(0xFF38506B),
-  );
-  return byColor[colorKey] = base.copyWith(
-    brightness: Brightness.dark,
-    colorScheme: cs,
-    disabledColor: const Color(0x99FFFFFF),
-    canvasColor: const Color(0xFF283A4E),
-    scaffoldBackgroundColor: jetLagLightBlueTagColor,
-    bottomSheetTheme: base.bottomSheetTheme.copyWith(
-      backgroundColor: _jetLagHudNavy,
-      modalBackgroundColor: _jetLagHudNavy,
-      surfaceTintColor: Colors.transparent,
-    ),
-    textTheme: base.textTheme.apply(
-      bodyColor: Colors.white,
-      displayColor: Colors.white,
-    ),
-    listTileTheme: base.listTileTheme.copyWith(
-      textColor: Colors.white,
-      iconColor: Colors.white,
-      titleTextStyle: const TextStyle(
-        color: Colors.white,
-        fontSize: 15,
-        fontWeight: FontWeight.w500,
-      ),
-      subtitleTextStyle: const TextStyle(
-        color: Color(0xFFD1D5DB),
-        fontSize: 12,
-      ),
-    ),
-    iconTheme: const IconThemeData(color: Colors.white),
-    cardTheme: base.cardTheme.copyWith(
-      color: cardColor,
-      surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: const BorderSide(color: Color(0xFF38506B)),
-      ),
-    ),
-    chipTheme: base.chipTheme.copyWith(
-      backgroundColor: jetLagLightBlueTagColor,
-      selectedColor: cs.primary,
-      secondarySelectedColor: cs.primary,
-      checkmarkColor: Colors.white,
-      side: const BorderSide(color: Color(0xFF4E6D92)),
-      labelStyle: const TextStyle(color: Colors.white),
-      secondaryLabelStyle: const TextStyle(
-        color: Colors.white,
-        fontWeight: FontWeight.w600,
-      ),
-      iconTheme: const IconThemeData(color: Colors.white),
-      deleteIconColor: Colors.white70,
-    ),
-    segmentedButtonTheme: SegmentedButtonThemeData(
-      style: SegmentedButton.styleFrom(
-        backgroundColor: jetLagLightBlueTagColor,
-        foregroundColor: Colors.white,
-        selectedBackgroundColor: cs.primary,
-        selectedForegroundColor: Colors.white,
-        side: const BorderSide(color: Color(0xFF4E6D92)),
-      ),
-    ),
-    dialogTheme: DialogThemeData(
-      backgroundColor: _jetLagHudNavy,
-      surfaceTintColor: Colors.transparent,
-      titleTextStyle: const TextStyle(
-        color: Colors.white,
-        fontSize: 20,
-        fontWeight: FontWeight.w700,
-      ),
-      contentTextStyle: const TextStyle(
-        color: Color(0xFFE5E7EB),
-        fontSize: 14,
-      ),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: const BorderSide(color: Color(0xFF38506B)),
-      ),
-    ),
-    popupMenuTheme: PopupMenuThemeData(
-      color: _jetLagHudNavy,
-      surfaceTintColor: Colors.transparent,
-      iconColor: Colors.white,
-      textStyle: const TextStyle(color: Colors.white, fontSize: 14),
-      labelTextStyle: const WidgetStatePropertyAll(
-        TextStyle(color: Colors.white, fontSize: 14),
-      ),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: const BorderSide(color: Color(0xFF38506B)),
-      ),
-    ),
-    textButtonTheme: TextButtonThemeData(
-      style: TextButton.styleFrom(foregroundColor: Colors.white),
-    ),
-    filledButtonTheme: FilledButtonThemeData(
-      style: FilledButton.styleFrom(
-        backgroundColor: cs.primary,
-        foregroundColor: Colors.white,
-      ),
-    ),
-    outlinedButtonTheme: OutlinedButtonThemeData(
-      style: OutlinedButton.styleFrom(
-        foregroundColor: Colors.white,
-        side: const BorderSide(color: Color(0xFF4E6D92)),
-      ),
-    ),
-    switchTheme: SwitchThemeData(
-      thumbColor: WidgetStateProperty.resolveWith((states) {
-        if (states.contains(WidgetState.selected)) return Colors.white;
-        return const Color(0xFFD1D5DB);
-      }),
-      trackColor: WidgetStateProperty.resolveWith((states) {
-        if (states.contains(WidgetState.selected)) return cs.primary;
-        return jetLagLightBlueTagColor;
-      }),
-      trackOutlineColor: WidgetStateProperty.resolveWith((states) {
-        if (states.contains(WidgetState.selected)) return cs.primary;
-        return const Color(0xFF6B84A0);
-      }),
-    ),
-    checkboxTheme: CheckboxThemeData(
-      fillColor: WidgetStateProperty.resolveWith((states) {
-        if (states.contains(WidgetState.selected)) return cs.primary;
-        return Colors.transparent;
-      }),
-      checkColor: const WidgetStatePropertyAll(Colors.white),
-      side: const BorderSide(color: Color(0xFF8EA4BE), width: 1.5),
-    ),
-    inputDecorationTheme: base.inputDecorationTheme.copyWith(
-      labelStyle: const TextStyle(color: Color(0xFFD1D5DB)),
-      floatingLabelStyle: const TextStyle(color: Colors.white),
-      hintStyle: const TextStyle(color: Color(0xFF9CA3AF)),
-      suffixStyle: const TextStyle(color: Color(0xFFD1D5DB)),
-      prefixStyle: const TextStyle(color: Color(0xFFD1D5DB)),
-      prefixIconColor: const Color(0xFFD1D5DB),
-      enabledBorder: const OutlineInputBorder(
-        borderSide: BorderSide(color: Color(0xFF4E6D92)),
-      ),
-      focusedBorder: const OutlineInputBorder(
-        borderSide: BorderSide(color: Colors.white, width: 1.5),
-      ),
-    ),
-  );
-}
-
-/// Applies [jetLagDarkBlueTheme] together with a white [DefaultTextStyle] so
-/// modal bottom sheets do not inherit dark light-mode ink from `BottomSheet`.
-class JetLagDarkBlueScope extends StatelessWidget {
-  const JetLagDarkBlueScope({
-    super.key,
-    required this.child,
-    this.cardColor = _jetLagHudNavy,
-  });
-
-  final Widget child;
-  final Color cardColor;
-
-  @override
-  Widget build(BuildContext context) {
-    final darkTheme = jetLagDarkBlueTheme(context, cardColor: cardColor);
-    return Theme(
-      data: darkTheme,
-      child: DefaultTextStyle.merge(
-        style: TextStyle(color: darkTheme.colorScheme.onSurface),
-        child: child,
-      ),
-    );
-  }
-}
-
-/// Shows an `AlertDialog` styled with [JetLagDarkBlueScope] when JetLag theme
-/// is active so popup surfaces stay dark blue with white text and themed buttons.
-Future<T?> showAppDialog<T>({
-  required BuildContext context,
-  required WidgetBuilder builder,
-  bool barrierDismissible = true,
-}) {
-  final isJetLag = isJetLagHudTheme(Theme.of(context));
-  return showDialog<T>(
-    context: context,
-    barrierDismissible: barrierDismissible,
-    builder: (ctx) => isJetLag
-        ? JetLagDarkBlueScope(
-            cardColor: const Color(0xFF283A4E),
-            child: Builder(builder: builder),
-          )
-        : Builder(builder: builder),
-  );
-}
-
-/// Single-line text that scales down cleanly instead of truncating with ellipsis.
-class ScaledSingleLineText extends StatelessWidget {
-  const ScaledSingleLineText(
-    this.text, {
-    super.key,
-    this.style,
-  });
-
-  final String text;
-  final TextStyle? style;
-
-  @override
-  Widget build(BuildContext context) {
-    return FittedBox(
-      fit: BoxFit.scaleDown,
-      alignment: Alignment.centerLeft,
-      child: Text(
-        text,
-        maxLines: 1,
-        softWrap: false,
-        style: style,
-      ),
-    );
-  }
-}
+import 'ui_kit.dart';
+export 'ui_kit.dart';
 
 /// Compact floating button that opens the terrain layer menu.
 class TerrainLayerButton extends StatelessWidget {
@@ -278,28 +27,30 @@ class TerrainLayerButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isJetLag = _isJetLagHudTheme(theme);
+    final isJetLag = isJetLagHudTheme(theme);
     return Material(
       elevation: 4,
       shape: const CircleBorder(),
-      color: isJetLag ? _jetLagHudNavy : theme.colorScheme.surface,
+      color: isJetLag ? JetLagPalette.navy : theme.colorScheme.surface,
       child: PopupMenuButton<MapTerrainLayer>(
         tooltip: 'Terrain layers',
         initialValue: selected,
         onSelected: onSelected,
-        color: isJetLag ? _jetLagHudNavy : null,
+        color: isJetLag ? JetLagPalette.navy : null,
         surfaceTintColor: isJetLag ? Colors.transparent : null,
         shape: isJetLag
             ? RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
-                side: const BorderSide(color: Color(0xFF38506B)),
+                side: const BorderSide(color: JetLagPalette.borderSubtle),
               )
             : null,
         icon: Icon(
           Icons.layers,
           color: selected == MapTerrainLayer.standard
               ? (isJetLag ? Colors.white : null)
-              : (isJetLag ? _jetLagHudActive : theme.colorScheme.primary),
+              : (isJetLag
+                  ? JetLagPalette.activeOrange
+                  : theme.colorScheme.primary),
         ),
         itemBuilder: (context) => [
           for (final layer in layers)
@@ -313,7 +64,7 @@ class TerrainLayerButton extends StatelessWidget {
                       layer == selected ? Icons.check : Icons.layers_outlined,
                       size: 18,
                       color: layer == selected
-                          ? _jetLagHudActive
+                          ? JetLagPalette.activeOrange
                           : Colors.white70,
                     ),
                     const SizedBox(width: 10),
@@ -393,7 +144,7 @@ class AreaStatusCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isJetLag = _isJetLagHudTheme(theme);
+    final isJetLag = isJetLagHudTheme(theme);
     final isDarkTextContext =
         theme.brightness == Brightness.dark || isJetLag;
     final primaryFg = isJetLag ? Colors.white : null;
@@ -425,16 +176,21 @@ class AreaStatusCard extends StatelessWidget {
         );
 
     return Card(
-      elevation: 4,
-      color: isJetLag ? _jetLagHudNavy : null,
+      elevation: 5,
+      color: isJetLag ? JetLagPalette.navy : null,
       shape: isJetLag
           ? RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-              side: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
+              borderRadius: BorderRadius.circular(18),
+              side: BorderSide(color: Colors.white.withValues(alpha: 0.18)),
             )
-          : null,
+          : RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: BorderSide(
+                color: theme.colorScheme.outlineVariant.withValues(alpha: 0.55),
+              ),
+            ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -449,12 +205,13 @@ class AreaStatusCard extends StatelessWidget {
                               ? '${analysis.remainingAreaSqKm.toStringAsFixed(1)} km² area left (${analysis.remainingPercent.toStringAsFixed(1)}%)'
                               : 'No Game Area Set',
                           style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.2,
                             color: primaryFg,
                           ),
                         ),
                         if (subtitle != null || hasRoundTime) ...[
-                          const SizedBox(height: 2),
+                          const SizedBox(height: 3),
                           Align(
                             alignment: Alignment.centerLeft,
                             child: FittedBox(
@@ -473,34 +230,56 @@ class AreaStatusCard extends StatelessWidget {
                                       ),
                                     ),
                                   if (subtitle != null && hasRoundTime)
-                                    Text(
-                                      ' • ',
-                                      maxLines: 1,
-                                      softWrap: false,
-                                      style: theme.textTheme.bodySmall?.copyWith(
-                                        color: secondaryFg,
+                                    const SizedBox(width: 8),
+                                  if (hasRoundTime)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 7,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: isJetLag
+                                            ? JetLagPalette.lightBlueTag
+                                                .withValues(alpha: 0.72)
+                                            : theme.colorScheme.primary
+                                                .withValues(alpha: 0.11),
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                        border: Border.all(
+                                          color: (isJetLag
+                                                  ? JetLagPalette.activeOrange
+                                                  : theme.colorScheme.primary)
+                                              .withValues(alpha: 0.45),
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.timer_outlined,
+                                            size: 12,
+                                            color: isJetLag
+                                                ? JetLagPalette.activeOrange
+                                                : theme.colorScheme.primary,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          if (clockTickListenable != null &&
+                                              roundElapsedSecondsProvider !=
+                                                  null)
+                                            ListenableBuilder(
+                                              listenable: clockTickListenable!,
+                                              builder: (_, _) =>
+                                                  buildRoundTimeText(
+                                                roundElapsedSecondsProvider!(),
+                                              ),
+                                            )
+                                          else
+                                            buildRoundTimeText(
+                                              effectiveElapsed,
+                                            ),
+                                        ],
                                       ),
                                     ),
-                                  if (hasRoundTime) ...[
-                                    Icon(
-                                      Icons.timer_outlined,
-                                      size: 13,
-                                      color: isJetLag
-                                          ? _jetLagHudActive
-                                          : theme.colorScheme.primary,
-                                    ),
-                                    const SizedBox(width: 3),
-                                    if (clockTickListenable != null &&
-                                        roundElapsedSecondsProvider != null)
-                                      ListenableBuilder(
-                                        listenable: clockTickListenable!,
-                                        builder: (_, _) => buildRoundTimeText(
-                                          roundElapsedSecondsProvider!(),
-                                        ),
-                                      )
-                                    else
-                                      buildRoundTimeText(effectiveElapsed),
-                                  ],
                                 ],
                               ),
                             ),
@@ -856,11 +635,11 @@ class QuestionPreviewBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final isJetLag = _isJetLagHudTheme(theme);
+    final isJetLag = isJetLagHudTheme(theme);
     final bannerFg = isJetLag ? Colors.white : cs.onPrimaryContainer;
     return Card(
       clipBehavior: Clip.antiAlias,
-      color: isJetLag ? _jetLagHudNavy : cs.primaryContainer,
+      color: isJetLag ? JetLagPalette.navy : cs.primaryContainer,
       shape: isJetLag
           ? RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(14),
@@ -1038,7 +817,7 @@ class PlacementBanner extends StatelessWidget {
 
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final isJetLag = _isJetLagHudTheme(theme);
+    final isJetLag = isJetLagHudTheme(theme);
     final bannerFg = isJetLag ? Colors.white : cs.onPrimaryContainer;
     final promptStyle = theme.textTheme.bodyMedium?.copyWith(
           fontWeight: FontWeight.w600,
@@ -1087,7 +866,7 @@ class PlacementBanner extends StatelessWidget {
         isJetLag ? TextButton.styleFrom(foregroundColor: Colors.white) : null;
 
     return Card(
-      color: isJetLag ? _jetLagHudNavy : cs.primaryContainer,
+      color: isJetLag ? JetLagPalette.navy : cs.primaryContainer,
       shape: isJetLag
           ? RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(14),
@@ -1271,8 +1050,7 @@ class QuestionWaitBanner extends StatelessWidget {
 
   Widget _buildBanner(BuildContext context) {
     final secs = controller.questionWaitRemainingSeconds;
-    final mins = (secs ~/ 60).toString().padLeft(2, '0');
-    final rem = (secs % 60).toString().padLeft(2, '0');
+    final formattedTime = formatMmSs(secs);
     final canReveal = controller.activeGame.role == PlayerRole.hider;
     final pendingQuestion = controller.activeGame.questions
         .where((q) => q.isWaitingForAnswer)
@@ -1281,25 +1059,26 @@ class QuestionWaitBanner extends StatelessWidget {
     final isHeldForGpsOnly = secs <= 0 && controller.hasQuestionHeldForGps;
 
     final theme = Theme.of(context);
-    final isJetLag = _isJetLagHudTheme(theme);
+    final isJetLag = isJetLagHudTheme(theme);
     final isDark = theme.brightness == Brightness.dark;
-    final bannerBg = (isJetLag || isDark)
-        ? jetLagLightBlueTagColor
-        : Colors.lightBlue.shade100;
-    final bannerFg =
-        (isJetLag || isDark) ? Colors.white : Colors.lightBlue.shade900;
+    final bannerColors = infoBannerColors(theme);
+    final bannerBg = bannerColors.background;
+    final bannerFg = bannerColors.foreground;
 
     return Card(
       color: bannerBg,
       shape: (isJetLag || isDark)
           ? RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-              side: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: Colors.white.withValues(alpha: 0.18)),
             )
-          : null,
-      elevation: 3,
+          : RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: Colors.lightBlue.shade200),
+            ),
+      elevation: 4,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
         child: Row(
           children: [
             Icon(
@@ -1315,8 +1094,8 @@ class QuestionWaitBanner extends StatelessWidget {
                 isHeldForGpsOnly
                     ? 'Question held — waiting for Hider GPS'
                     : (isPhotoWait
-                        ? 'Photo timer: $mins:$rem'
-                        : 'Waiting for answer: $mins:$rem'),
+                        ? 'Photo timer: $formattedTime'
+                        : 'Waiting for answer: $formattedTime'),
                 style: TextStyle(
                   fontSize: 13.5,
                   fontWeight: FontWeight.w600,

@@ -156,15 +156,30 @@ class QuestionHistoryTab extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                 child: Card(
                   child: Padding(
-                    padding: const EdgeInsets.all(14),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
                     child: Row(
                       children: [
+                        IconFrameBadge(
+                          icon: Icons.quiz_outlined,
+                          accentColor: isJetLag
+                              ? JetLagPalette.activeOrange
+                              : theme.colorScheme.primary,
+                          size: 36,
+                          iconSize: 19,
+                          borderRadius: 10,
+                        ),
+                        const SizedBox(width: 12),
                         Expanded(
                           child: Text(
                             '$activeCount / ${questions.length} Active Questions',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleMedium,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w800,
+                            ),
                           ),
                         ),
                         if (canDebugEditQuestions) ...[
@@ -207,12 +222,9 @@ class QuestionHistoryTab extends StatelessWidget {
                     final theme = Theme.of(context);
                     final isJetLag = isJetLagHudTheme(theme);
                     final isDark = theme.brightness == Brightness.dark;
-                    final bannerBg = (isJetLag || isDark)
-                        ? jetLagLightBlueTagColor
-                        : Colors.lightBlue.shade100;
-                    final bannerFg = (isJetLag || isDark)
-                        ? Colors.white
-                        : Colors.lightBlue.shade900;
+                    final bannerColors = infoBannerColors(theme);
+                    final bannerBg = bannerColors.background;
+                    final bannerFg = bannerColors.foreground;
                     return Padding(
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                       child: Card(
@@ -244,12 +256,8 @@ class QuestionHistoryTab extends StatelessWidget {
                                   builder: (_, _) {
                                     final waitSecs =
                                         controller.questionWaitRemainingSeconds;
-                                    final waitMins =
-                                        (waitSecs ~/ 60).toString().padLeft(2, '0');
-                                    final waitRemSecs =
-                                        (waitSecs % 60).toString().padLeft(2, '0');
                                     return Text(
-                                      'Waiting for answer ($waitMins:$waitRemSecs)',
+                                      'Waiting for answer (${formatMmSs(waitSecs)})',
                                       style: TextStyle(
                                         fontSize: 13.5,
                                         fontWeight: FontWeight.w600,
@@ -271,31 +279,19 @@ class QuestionHistoryTab extends StatelessWidget {
                 child: questions.isEmpty
                     ? Center(
                         child: Padding(
-                          padding: const EdgeInsets.all(32),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.quiz_outlined,
-                                size: 56,
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                              const SizedBox(height: 12),
-                              Text(
-                                isHider
-                                    ? 'No questions asked yet'
-                                    : 'No questions tracked yet',
-                                style: theme.textTheme.titleMedium,
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                isHider
-                                    ? 'All questions asked by the Seekers show up in this tab.'
-                                    : 'Use questions from the panel to start narrowing down the hiding zone',
-                                textAlign: TextAlign.center,
-                                style: theme.textTheme.bodySmall,
-                              ),
-                            ],
+                          padding: const EdgeInsets.all(24),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 420),
+                            child: EmptyStatePanel(
+                              inCard: false,
+                              icon: Icons.quiz_outlined,
+                              title: isHider
+                                  ? 'No questions asked yet'
+                                  : 'No questions tracked yet',
+                              subtitle: isHider
+                                  ? 'All questions asked by the Seekers show up in this tab.'
+                                  : 'Use questions from the panel to start narrowing down the hiding zone',
+                            ),
                           ),
                         ),
                       )
@@ -449,9 +445,7 @@ class _QuestionCard extends StatelessWidget {
         );
 
     Widget buildStatusLine() {
-      final waitSecs = question.answerWaitRemainingSeconds;
-      final waitLabel =
-          '${(waitSecs ~/ 60).toString().padLeft(2, '0')}:${(waitSecs % 60).toString().padLeft(2, '0')}';
+      final waitLabel = formatMmSs(question.answerWaitRemainingSeconds);
       final (String? answerText, String statusText) = question.isVetoed
           ? ('Vetoed', 'Next ask costs 2x  •  $timeStr')
           : question.isRandomizedReplaced
@@ -508,10 +502,19 @@ class _QuestionCard extends StatelessWidget {
             : '$baseTitle ($repeatNumber)')
         : baseTitle;
 
+    final isCardLive = question.isWaitingForAnswer || question.isActive;
     return Card(
       margin: EdgeInsets.only(bottom: bottomMargin),
+      shape: isCardLive
+          ? RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(
+                color: color.withValues(alpha: isDark ? 0.36 : 0.28),
+              ),
+            )
+          : null,
       child: Opacity(
-        opacity: (question.isWaitingForAnswer || question.isActive) ? 1.0 : 0.52,
+        opacity: isCardLive ? 1.0 : 0.52,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 10, 8, 0),
           child: IntrinsicHeight(
@@ -567,7 +570,7 @@ class _QuestionCard extends StatelessWidget {
                                     .textTheme
                                     .titleSmall
                                     ?.copyWith(
-                                      fontWeight: FontWeight.w600,
+                                      fontWeight: FontWeight.w700,
                                     ),
                               ),
                             ),

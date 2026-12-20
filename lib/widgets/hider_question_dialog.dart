@@ -44,9 +44,7 @@ Future<void> showHiderQuestionPopup(
           final showRandomize = current.canBeVetoedOrRandomized &&
               controller.randomizeTokens > 0 &&
               controller.canRandomizeQuestion(current);
-        final secs = current.answerWaitRemainingSeconds;
-        final mins = (secs ~/ 60).toString().padLeft(2, '0');
-        final rem = (secs % 60).toString().padLeft(2, '0');
+        final formattedWait = formatMmSs(current.answerWaitRemainingSeconds);
         final isPhoto = current is PhotoQuestion;
         final liveLabel = controller.livePendingAnswerLabel(current);
         final isMissingGps =
@@ -72,11 +70,9 @@ Future<void> showHiderQuestionPopup(
         final dialogTheme = Theme.of(ctx);
         final isJetLag = isJetLagHudTheme(dialogTheme);
         final isDark = dialogTheme.brightness == Brightness.dark;
-        final bannerBg = (isJetLag || isDark)
-            ? jetLagLightBlueTagColor
-            : Colors.lightBlue.shade100;
-        final bannerFg =
-            (isJetLag || isDark) ? Colors.white : Colors.lightBlue.shade900;
+        final bannerColors = infoBannerColors(dialogTheme);
+        final bannerBg = bannerColors.background;
+        final bannerFg = bannerColors.foreground;
         final answerBtnBg = (isJetLag || isDark)
             ? jetLagLightBlueTagColor
             : Colors.lightBlue.shade600;
@@ -167,14 +163,14 @@ Future<void> showHiderQuestionPopup(
                 child: Text(
                   isPhoto
                       ? (current.isWaitingForAnswer
-                          ? 'Time left: $mins:$rem  •  Send photo via chat'
+                          ? 'Time left: $formattedWait  •  Send photo via chat'
                           : 'Time ran out')
                       : current.isHeldForMissingGps
                           ? 'Held — waiting for Hider GPS'
                           : isMissingGps
-                              ? 'Awaiting Hider GPS  •  Sends in $mins:$rem'
+                              ? 'Awaiting Hider GPS  •  Sends in $formattedWait'
                               : current.isWaitingForAnswer
-                                  ? 'Answer: ${liveLabel ?? current.answerLabel}  •  Sends in $mins:$rem'
+                                  ? 'Answer: ${liveLabel ?? current.answerLabel}  •  Sends in $formattedWait'
                                   : 'Answer: ${current.answerLabel}',
                   style: TextStyle(
                     fontSize: 13.5,
@@ -761,24 +757,20 @@ Future<void> showQuestionRandomizedPopup(
     replacement.type,
     controller.effectiveQuestionCostMultiplierById(replacement.id),
   );
-  final waitSecs = replacement.answerWaitRemainingSeconds;
-  final mins = (waitSecs ~/ 60).toString().padLeft(2, '0');
-  final rem = (waitSecs % 60).toString().padLeft(2, '0');
+  final waitLabel = formatMmSs(replacement.answerWaitRemainingSeconds);
   return showAppDialog<void>(
     context: context,
     builder: (ctx) {
       final theme = Theme.of(ctx);
       final isDark = theme.brightness == Brightness.dark;
-      final bannerBg = isJetLagHudTheme(theme) || isDark
-          ? jetLagLightBlueTagColor
-          : Colors.lightBlue.shade100;
-      final bannerFg =
-          isJetLagHudTheme(theme) || isDark ? Colors.white : Colors.lightBlue.shade900;
+      final bannerColors = infoBannerColors(theme);
+      final bannerBg = bannerColors.background;
+      final bannerFg = bannerColors.foreground;
       final statusLine = replacement.isAnswerRevealed
           ? 'Answer: ${replacement.answerLabel}'
           : replacement is PhotoQuestion
-              ? 'Photo question  •  Send via chat ($mins:$rem)'
-              : 'Waiting ($mins:$rem)';
+              ? 'Photo question  •  Send via chat ($waitLabel)'
+              : 'Waiting ($waitLabel)';
       return AlertDialog(
         title: Row(
           children: [
