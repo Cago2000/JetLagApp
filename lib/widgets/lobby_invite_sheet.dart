@@ -114,7 +114,7 @@ class _LobbyInviteSheetState extends State<_LobbyInviteSheet> {
     return SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(
         16,
-        16,
+        10,
         16,
         mq.viewInsets.bottom + systemBottom + 16,
       ),
@@ -122,41 +122,23 @@ class _LobbyInviteSheetState extends State<_LobbyInviteSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Icon(
-                Icons.qr_code_2,
-                color: theme.brightness == Brightness.dark
-                    ? Colors.white
-                    : theme.colorScheme.primary,
+          const SheetDragHandle(),
+          SheetHeaderRow(
+            icon: Icons.qr_code_2,
+            title: 'Invite Players',
+            trailing: IconButton(
+              tooltip: _boostBrightness
+                  ? 'Reset brightness'
+                  : 'Increase brightness',
+              isSelected: _boostBrightness,
+              selectedIcon: Icon(
+                Icons.wb_sunny,
+                color: Colors.amber.shade400,
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Invite Players',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-              IconButton(
-                tooltip: _boostBrightness
-                    ? 'Reset brightness'
-                    : 'Increase brightness',
-                isSelected: _boostBrightness,
-                selectedIcon: Icon(
-                  Icons.wb_sunny,
-                  color: Colors.amber.shade400,
-                ),
-                icon: const Icon(Icons.wb_sunny_outlined),
-                onPressed: () => _setBrightnessBoost(!_boostBrightness),
-              ),
-              IconButton(
-                tooltip: 'Close',
-                onPressed: () => Navigator.of(context).pop(),
-                icon: const Icon(Icons.close),
-              ),
-            ],
+              icon: const Icon(Icons.wb_sunny_outlined),
+              onPressed: () => _setBrightnessBoost(!_boostBrightness),
+            ),
+            compactClose: true,
           ),
           const SizedBox(height: 4),
           Text(

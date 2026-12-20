@@ -176,16 +176,21 @@ class AreaStatusCard extends StatelessWidget {
         );
 
     return Card(
-      elevation: 4,
+      elevation: 5,
       color: isJetLag ? JetLagPalette.navy : null,
       shape: isJetLag
           ? RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-              side: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
+              borderRadius: BorderRadius.circular(18),
+              side: BorderSide(color: Colors.white.withValues(alpha: 0.18)),
             )
-          : null,
+          : RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: BorderSide(
+                color: theme.colorScheme.outlineVariant.withValues(alpha: 0.55),
+              ),
+            ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -200,12 +205,13 @@ class AreaStatusCard extends StatelessWidget {
                               ? '${analysis.remainingAreaSqKm.toStringAsFixed(1)} km² area left (${analysis.remainingPercent.toStringAsFixed(1)}%)'
                               : 'No Game Area Set',
                           style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.2,
                             color: primaryFg,
                           ),
                         ),
                         if (subtitle != null || hasRoundTime) ...[
-                          const SizedBox(height: 2),
+                          const SizedBox(height: 3),
                           Align(
                             alignment: Alignment.centerLeft,
                             child: FittedBox(
@@ -224,34 +230,56 @@ class AreaStatusCard extends StatelessWidget {
                                       ),
                                     ),
                                   if (subtitle != null && hasRoundTime)
-                                    Text(
-                                      ' • ',
-                                      maxLines: 1,
-                                      softWrap: false,
-                                      style: theme.textTheme.bodySmall?.copyWith(
-                                        color: secondaryFg,
+                                    const SizedBox(width: 8),
+                                  if (hasRoundTime)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 7,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: isJetLag
+                                            ? JetLagPalette.lightBlueTag
+                                                .withValues(alpha: 0.72)
+                                            : theme.colorScheme.primary
+                                                .withValues(alpha: 0.11),
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                        border: Border.all(
+                                          color: (isJetLag
+                                                  ? JetLagPalette.activeOrange
+                                                  : theme.colorScheme.primary)
+                                              .withValues(alpha: 0.45),
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.timer_outlined,
+                                            size: 12,
+                                            color: isJetLag
+                                                ? JetLagPalette.activeOrange
+                                                : theme.colorScheme.primary,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          if (clockTickListenable != null &&
+                                              roundElapsedSecondsProvider !=
+                                                  null)
+                                            ListenableBuilder(
+                                              listenable: clockTickListenable!,
+                                              builder: (_, _) =>
+                                                  buildRoundTimeText(
+                                                roundElapsedSecondsProvider!(),
+                                              ),
+                                            )
+                                          else
+                                            buildRoundTimeText(
+                                              effectiveElapsed,
+                                            ),
+                                        ],
                                       ),
                                     ),
-                                  if (hasRoundTime) ...[
-                                    Icon(
-                                      Icons.timer_outlined,
-                                      size: 13,
-                                      color: isJetLag
-                                          ? JetLagPalette.activeOrange
-                                          : theme.colorScheme.primary,
-                                    ),
-                                    const SizedBox(width: 3),
-                                    if (clockTickListenable != null &&
-                                        roundElapsedSecondsProvider != null)
-                                      ListenableBuilder(
-                                        listenable: clockTickListenable!,
-                                        builder: (_, _) => buildRoundTimeText(
-                                          roundElapsedSecondsProvider!(),
-                                        ),
-                                      )
-                                    else
-                                      buildRoundTimeText(effectiveElapsed),
-                                  ],
                                 ],
                               ),
                             ),
@@ -1041,13 +1069,16 @@ class QuestionWaitBanner extends StatelessWidget {
       color: bannerBg,
       shape: (isJetLag || isDark)
           ? RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-              side: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: Colors.white.withValues(alpha: 0.18)),
             )
-          : null,
-      elevation: 3,
+          : RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: Colors.lightBlue.shade200),
+            ),
+      elevation: 4,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
         child: Row(
           children: [
             Icon(

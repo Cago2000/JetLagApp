@@ -276,10 +276,10 @@ class _ActiveLobbyTile extends StatelessWidget {
             : cs.surfaceContainerLow);
 
     return Container(
-      padding: const EdgeInsets.all(10),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: tileColor,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: borderColor,
           width: isMostRecent ? 1.5 : 1,

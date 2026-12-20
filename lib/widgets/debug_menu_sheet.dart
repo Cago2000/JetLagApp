@@ -80,13 +80,14 @@ Future<void> showDebugMenuSheet(
                 padding: EdgeInsets.only(
                   left: 16 + pad.left,
                   right: 16 + pad.right,
-                  top: 16,
+                  top: 10,
                 ),
                 child: SingleChildScrollView(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      const SheetDragHandle(),
                       SheetHeaderRow(
                         icon: Icons.bug_report,
                         iconColor: Theme.of(ctx).brightness == Brightness.dark

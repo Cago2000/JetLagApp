@@ -93,19 +93,32 @@ class _GamePodiumScreenState extends State<GamePodiumScreen> {
                     children: [
                       Center(
                         child: Container(
-                          width: 64,
-                          height: 64,
+                          width: 72,
+                          height: 72,
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
                             color: accentColor.withValues(alpha: 0.16),
                             border: Border.all(
-                              color: accentColor.withValues(alpha: 0.55),
-                              width: 1.5,
+                              color: (isDark
+                                      ? Colors.amber.shade300
+                                      : Colors.amber.shade700)
+                                  .withValues(alpha: 0.55),
+                              width: 1.8,
                             ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: (isDark
+                                        ? Colors.amber.shade300
+                                        : Colors.amber.shade700)
+                                    .withValues(alpha: 0.24),
+                                blurRadius: 20,
+                                spreadRadius: 2,
+                              ),
+                            ],
                           ),
                           child: Icon(
                             Icons.emoji_events_rounded,
-                            size: 34,
+                            size: 38,
                             color: isDark
                                 ? Colors.amber.shade300
                                 : Colors.amber.shade800,
@@ -131,11 +144,20 @@ class _GamePodiumScreenState extends State<GamePodiumScreen> {
                       ),
                       const SizedBox(height: 22),
                       Container(
-                        padding: const EdgeInsets.fromLTRB(10, 18, 10, 14),
+                        padding: const EdgeInsets.fromLTRB(12, 20, 12, 16),
                         decoration: BoxDecoration(
                           color: cardBg,
-                          borderRadius: BorderRadius.circular(18),
-                          border: Border.all(color: borderCol),
+                          borderRadius: BorderRadius.circular(22),
+                          border: Border.all(color: borderCol, width: 1.2),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(
+                                alpha: isDark ? 0.26 : 0.07,
+                              ),
+                              blurRadius: 18,
+                              offset: const Offset(0, 8),
+                            ),
+                          ],
                         ),
                         child: sorted.isEmpty
                             ? Padding(
@@ -396,15 +418,34 @@ class _PodiumColumn extends StatelessWidget {
           width: double.infinity,
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
           decoration: BoxDecoration(
-            color: stepBg,
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                stepBg,
+                Color.alphaBlend(
+                  Colors.black.withValues(alpha: isDark ? 0.22 : 0.06),
+                  stepBg,
+                ),
+              ],
+            ),
             borderRadius: const BorderRadius.vertical(
-              top: Radius.circular(12),
-              bottom: Radius.circular(6),
+              top: Radius.circular(14),
+              bottom: Radius.circular(8),
             ),
             border: Border.all(
               color: stepBorder,
               width: slotRank == 1 ? 1.8 : 1.2,
             ),
+            boxShadow: slotRank == 1 && entry != null
+                ? [
+                    BoxShadow(
+                      color: medalColor.withValues(alpha: 0.18),
+                      blurRadius: 12,
+                      offset: const Offset(0, 3),
+                    ),
+                  ]
+                : null,
           ),
           child: FittedBox(
             fit: BoxFit.scaleDown,

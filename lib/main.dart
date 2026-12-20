@@ -760,8 +760,13 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
     required Color unselectedLabelColor,
   }) =>
       NavigationBarThemeData(
+        height: 68,
         backgroundColor: backgroundColor,
         indicatorColor: indicatorColor,
+        indicatorShape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+        ),
+        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
         overlayColor: const WidgetStatePropertyAll(Colors.transparent),
         iconTheme: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
@@ -773,6 +778,7 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
           final selected = states.contains(WidgetState.selected);
           return TextStyle(
             fontSize: 12,
+            letterSpacing: 0.1,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             color: selected ? selectedLabelColor : unselectedLabelColor,
           );
@@ -814,12 +820,52 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
     const jetLagOrange = JetLagPalette.activeOrange;
     const jetLagGold = Color(0xFFFFBF40);
 
+    final sharedFilledButtonTheme = FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        textStyle: const TextStyle(fontWeight: FontWeight.w700),
+      ),
+    );
+    final sharedOutlinedButtonTheme = OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        textStyle: const TextStyle(fontWeight: FontWeight.w600),
+      ),
+    );
+    final sharedInputTheme = InputDecorationTheme(
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+    );
+    const sharedBottomSheetTheme = BottomSheetThemeData(
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+    );
+
     switch (mode) {
       case AppThemeMode.light:
+        final lightCs = ColorScheme.fromSeed(
+          seedColor: const Color(0xFF0F766E),
+          brightness: Brightness.light,
+        );
         return ThemeData(
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: const Color(0xFF0F766E),
-            brightness: Brightness.light,
+          colorScheme: lightCs,
+          cardTheme: CardThemeData(
+            elevation: 1,
+            surfaceTintColor: Colors.transparent,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: lightCs.outlineVariant.withValues(alpha: 0.6)),
+            ),
+          ),
+          filledButtonTheme: sharedFilledButtonTheme,
+          outlinedButtonTheme: sharedOutlinedButtonTheme,
+          inputDecorationTheme: sharedInputTheme,
+          bottomSheetTheme: sharedBottomSheetTheme,
+          dialogTheme: DialogThemeData(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(22),
+            ),
           ),
           appBarTheme: AppBarTheme(
             systemOverlayStyle: _systemOverlayStyleForMode(AppThemeMode.light),
@@ -846,7 +892,23 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
         return ThemeData(
           colorScheme: cs,
           scaffoldBackgroundColor: cs.surface,
-          cardTheme: CardThemeData(color: cs.surfaceContainerLow),
+          cardTheme: CardThemeData(
+            color: cs.surfaceContainerLow,
+            surfaceTintColor: Colors.transparent,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.35)),
+            ),
+          ),
+          filledButtonTheme: sharedFilledButtonTheme,
+          outlinedButtonTheme: sharedOutlinedButtonTheme,
+          inputDecorationTheme: sharedInputTheme,
+          bottomSheetTheme: sharedBottomSheetTheme,
+          dialogTheme: DialogThemeData(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(22),
+            ),
+          ),
           appBarTheme: AppBarTheme(
             backgroundColor: cs.surfaceContainer,
             foregroundColor: cs.onSurface,
@@ -891,11 +953,16 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
           cardTheme: CardThemeData(
             color: Colors.white,
             surfaceTintColor: Colors.transparent,
+            elevation: 2,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(16),
               side: const BorderSide(color: Color(0xFFCBD5E1)),
             ),
           ),
+          filledButtonTheme: sharedFilledButtonTheme,
+          outlinedButtonTheme: sharedOutlinedButtonTheme,
+          inputDecorationTheme: sharedInputTheme,
+          bottomSheetTheme: sharedBottomSheetTheme,
           appBarTheme: AppBarTheme(
             backgroundColor: jetLagNavy,
             foregroundColor: Colors.white,
@@ -907,15 +974,17 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
             titleTextStyle: const TextStyle(
               color: Colors.white,
               fontSize: 20,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.2,
             ),
             contentTextStyle: const TextStyle(
               color: Color(0xFFE5E7EB),
               fontSize: 14,
+              height: 1.4,
             ),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
-              side: const BorderSide(color: JetLagPalette.borderSubtle),
+              borderRadius: BorderRadius.circular(22),
+              side: const BorderSide(color: JetLagPalette.borderStrong),
             ),
           ),
           popupMenuTheme: PopupMenuThemeData(
@@ -927,13 +996,18 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
               TextStyle(color: Colors.white, fontSize: 14),
             ),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(14),
               side: const BorderSide(color: JetLagPalette.borderSubtle),
             ),
           ),
-          snackBarTheme: const SnackBarThemeData(
+          snackBarTheme: SnackBarThemeData(
             backgroundColor: jetLagNavy,
-            contentTextStyle: TextStyle(color: Colors.white),
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: const BorderSide(color: JetLagPalette.borderSubtle),
+            ),
+            contentTextStyle: const TextStyle(color: Colors.white),
             actionTextColor: jetLagOrange,
           ),
           navigationBarTheme: _buildNavigationBarTheme(

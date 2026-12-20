@@ -58,51 +58,33 @@ class _GpsInfoDialogState extends State<_GpsInfoDialog> {
     return Padding(
       padding: EdgeInsets.fromLTRB(
         16,
-        20,
-        8,
+        10,
+        12,
         mq.viewInsets.bottom + systemBottom + 20,
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(
-                Icons.my_location,
-                color: isJetLag ? Colors.white : accent,
-                size: 20,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  widget.title,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    color: isJetLag ? Colors.white : null,
-                  ),
-                ),
-              ),
-              if (_resolving)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: isJetLag ? Colors.white : null,
+          const SheetDragHandle(),
+          SheetHeaderRow(
+            icon: Icons.my_location,
+            iconColor: isJetLag ? Colors.white : accent,
+            title: widget.title,
+            compactClose: true,
+            trailing: _resolving
+                ? Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: isJetLag ? Colors.white : null,
+                      ),
                     ),
-                  ),
-                ),
-              IconButton(
-                tooltip: 'Close',
-                visualDensity: VisualDensity.compact,
-                color: isJetLag ? Colors.white : null,
-                icon: const Icon(Icons.close, size: 18),
-                onPressed: () => Navigator.of(context).pop(),
-              ),
-            ],
+                  )
+                : null,
           ),
           const SizedBox(height: 12),
           LocationInfoRows(

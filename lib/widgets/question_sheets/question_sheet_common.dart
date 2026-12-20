@@ -57,13 +57,14 @@ class QuestionSheetShell extends StatelessWidget {
       padding: EdgeInsets.only(
         left: 16 + pad.left,
         right: 16 + pad.right,
-        top: 16,
+        top: 10,
       ),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            const SheetDragHandle(),
             ...children,
             const KeyboardInsetSpacer(extra: 16),
           ],
@@ -314,14 +315,18 @@ class QuestionSheetHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final accent = isDark ? JetLagPalette.activeOrange : theme.colorScheme.primary;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        CircleAvatar(
-          backgroundColor: isDark ? jetLagLightBlueTagColor : null,
-          foregroundColor: isDark ? Colors.white : null,
-          child: Icon(icon),
+        IconFrameBadge(
+          icon: icon,
+          accentColor: isDark ? Colors.white : accent,
+          size: 44,
+          iconSize: 22,
+          borderRadius: 12,
         ),
         const SizedBox(width: 12),
         Expanded(
@@ -334,11 +339,14 @@ class QuestionSheetHeader extends StatelessWidget {
                 child: Text(
                   title,
                   maxLines: 1,
-                  style: Theme.of(context).textTheme.titleLarge,
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.2,
+                  ),
                 ),
               ),
               const SizedBox(height: 2),
-              Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
+              Text(subtitle, style: theme.textTheme.bodySmall),
               if (costType != null) ...[
                 const SizedBox(height: 2),
                 _QuestionCostText(

@@ -25,8 +25,9 @@ Future<void> showLobbySheet(BuildContext context, GameController controller) {
           builder: (context, _) {
             return ListView(
               controller: scrollController,
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
               children: [
+                const SheetDragHandle(),
                 SheetHeaderRow(
                   icon: Icons.groups,
                   title: 'Lobby',
