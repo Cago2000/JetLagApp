@@ -4,6 +4,7 @@ import '../models/cached_region_models.dart';
 import '../models/game_models.dart';
 import '../models/geo_models.dart';
 import '../models/question_models.dart';
+import '../services/lobby_sync_service.dart';
 import '../state/game_controller.dart';
 import 'map_hud_widgets.dart';
 
@@ -78,30 +79,48 @@ class CachedDataScreen extends StatelessWidget {
       builder: (context, _) {
         final isJetLag = controller.themeMode == AppThemeMode.jetLag;
         final regions = controller.cachedRegions;
+        final activeLobbies = controller.activeLobbyGames;
 
         Widget buildBody(BuildContext themedCtx) {
           final theme = Theme.of(themedCtx);
           return Scaffold(
             appBar: AppBar(
-              title: const Text('Cached Data'),
+              title: const Text('Cached Data & Lobbies'),
             ),
             body: SafeArea(
               top: false,
-              child: regions.isEmpty
-                  ? Center(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                children: [
+                  _ActiveLobbiesCard(
+                    controller: controller,
+                    activeLobbies: activeLobbies,
+                    isJetLag: isJetLag,
+                    onConfirmLeave: (game, code, label) => _confirmAction(
+                      themedCtx,
+                      title: 'Leave Lobby?',
+                      message:
+                          'Leave "$label" ($code)? This device will stop syncing updates and GPS for that lobby.',
+                      confirmLabel: 'Leave Lobby',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  if (regions.isEmpty)
+                    Card(
+                      margin: EdgeInsets.zero,
                       child: Padding(
-                        padding: const EdgeInsets.all(24),
+                        padding: const EdgeInsets.all(20),
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(
                               Icons.folder_off_outlined,
-                              size: 48,
+                              size: 40,
                               color: isJetLag
                                   ? Colors.white54
                                   : theme.colorScheme.outline,
                             ),
-                            const SizedBox(height: 12),
+                            const SizedBox(height: 10),
                             Text(
                               'No cached regions or cities yet.',
                               style: theme.textTheme.titleMedium?.copyWith(
@@ -119,18 +138,19 @@ class CachedDataScreen extends StatelessWidget {
                         ),
                       ),
                     )
-                  : ListView.separated(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-                      itemCount: regions.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 12),
-                      itemBuilder: (_, index) => _CachedRegionCard(
-                        region: regions[index],
+                  else
+                    for (var i = 0; i < regions.length; i++) ...[
+                      if (i > 0) const SizedBox(height: 12),
+                      _CachedRegionCard(
+                        region: regions[i],
                         controller: controller,
                         isJetLag: isJetLag,
                         onConfirmDelete: _confirmAction,
                         onPromptEdit: _promptEditItem,
                       ),
-                    ),
+                    ],
+                ],
+              ),
             ),
             bottomNavigationBar: Container(
               decoration: BoxDecoration(
@@ -186,6 +206,215 @@ class CachedDataScreen extends StatelessWidget {
               )
             : buildBody(context);
       },
+    );
+  }
+}
+
+class _ActiveLobbiesCard extends StatelessWidget {
+  const _ActiveLobbiesCard({
+    required this.controller,
+    required this.activeLobbies,
+    required this.isJetLag,
+    required this.onConfirmLeave,
+  });
+
+  final GameController controller;
+  final List<JetLagGame> activeLobbies;
+  final bool isJetLag;
+  final Future<bool> Function(JetLagGame game, String code, String label)
+      onConfirmLeave;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final accent = isJetLag ? Colors.white : cs.primary;
+    final dangerColor =
+        (isDark || isJetLag) ? Colors.red.shade300 : Colors.red.shade700;
+    final subtitleStyle = theme.textTheme.bodySmall?.copyWith(
+      color: isJetLag ? const Color(0xFFD1D5DB) : cs.onSurfaceVariant,
+    );
+
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.groups_outlined, color: accent),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Active Lobbies',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: isJetLag ? Colors.white : null,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            if (activeLobbies.isEmpty)
+              Text(
+                'No active lobbies on this device.',
+                style: subtitleStyle,
+              )
+            else ...[
+              Text(
+                'Leaving removes this device from that lobby and stops its background updates.',
+                style: subtitleStyle,
+              ),
+              const SizedBox(height: 10),
+              for (var i = 0; i < activeLobbies.length; i++) ...[
+                if (i > 0) const SizedBox(height: 8),
+                _ActiveLobbyTile(
+                  lobbyGame: activeLobbies[i],
+                  isMostRecent: i == 0,
+                  isJetLag: isJetLag,
+                  dangerColor: dangerColor,
+                  onLeave: () async {
+                    final game = activeLobbies[i];
+                    final code =
+                        LobbySyncService.normalizeRoomCode(game.lobby.roomCode);
+                    final label = game.name.trim().isEmpty
+                        ? 'Lobby $code'
+                        : game.name.trim();
+                    final ok = await onConfirmLeave(game, code, label);
+                    if (ok) {
+                      await controller.leaveLobbyByGameId(game.id);
+                    }
+                  },
+                ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ActiveLobbyTile extends StatelessWidget {
+  const _ActiveLobbyTile({
+    required this.lobbyGame,
+    required this.isMostRecent,
+    required this.isJetLag,
+    required this.dangerColor,
+    required this.onLeave,
+  });
+
+  final JetLagGame lobbyGame;
+  final bool isMostRecent;
+  final bool isJetLag;
+  final Color dangerColor;
+  final VoidCallback onLeave;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final code = LobbySyncService.normalizeRoomCode(lobbyGame.lobby.roomCode);
+    final displayName =
+        lobbyGame.name.trim().isEmpty ? 'Lobby $code' : lobbyGame.name.trim();
+    final borderColor = isMostRecent
+        ? (isJetLag ? Colors.amber.shade300 : cs.primary)
+        : (isJetLag
+            ? Colors.white.withValues(alpha: 0.18)
+            : cs.outlineVariant);
+    final tileColor = isJetLag
+        ? jetLagLightBlueTagColor.withValues(alpha: isMostRecent ? 0.55 : 0.35)
+        : (isMostRecent
+            ? cs.primaryContainer.withValues(alpha: 0.32)
+            : cs.surfaceContainerLow);
+
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: tileColor,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: borderColor,
+          width: isMostRecent ? 1.5 : 1,
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      displayName,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: isJetLag ? Colors.white : null,
+                      ),
+                    ),
+                    if (isMostRecent)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isJetLag
+                              ? Colors.amber.shade300
+                              : cs.primary,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          'Most Recent',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontWeight: FontWeight.w800,
+                            color: isJetLag
+                                ? const Color(0xFF1A2634)
+                                : cs.onPrimary,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '$code • ${lobbyGame.role.label} • ${lobbyGame.phase.label}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: isJetLag
+                        ? const Color(0xFFE5E7EB)
+                        : cs.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: dangerColor,
+              side: BorderSide(color: dangerColor.withValues(alpha: 0.7)),
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            ),
+            onPressed: onLeave,
+            icon: const Icon(Icons.logout, size: 16),
+            label: const Text('Leave'),
+          ),
+        ],
+      ),
     );
   }
 }

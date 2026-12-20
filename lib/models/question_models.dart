@@ -1817,6 +1817,7 @@ class PhotoQuestion extends TrackedQuestion {
     required this.category,
     this.timeLimitMinutes = 10,
     this.isAnswered = false,
+    this.cannotSend = false,
     super.notes,
     super.answerAvailableAtEpochMs,
     super.isAwaitingHiderGps = false,
@@ -1830,8 +1831,11 @@ class PhotoQuestion extends TrackedQuestion {
   final int timeLimitMinutes;
 
   /// `true` when the Hider marked the photo as answered early; `false` when
-  /// still waiting or when the photo timer ran out without being cleared.
+  /// still waiting, marked cannot send, or when the timer ran out.
   final bool isAnswered;
+
+  /// `true` when the Hider indicated they cannot send this photo.
+  final bool cannotSend;
 
   @override
   QuestionType get type => QuestionType.photo;
@@ -1842,7 +1846,9 @@ class PhotoQuestion extends TrackedQuestion {
   @override
   String get answerLabel => isWaitingForAnswer
       ? 'Waiting for photo in chat'
-      : (isAnswered ? positiveAnswerLabel : negativeAnswerLabel);
+      : (isAnswered
+          ? positiveAnswerLabel
+          : (cannotSend ? 'Cannot send photo' : negativeAnswerLabel));
 
   @override
   String get positiveAnswerLabel => 'Photo sent';
@@ -1866,6 +1872,7 @@ class PhotoQuestion extends TrackedQuestion {
     bool? isActive,
     String? notes,
     bool? positiveOutcome,
+    bool? cannotSend,
     int? answerAvailableAtEpochMs,
     bool clearAnswerWait = false,
     bool? isAwaitingHiderGps,
@@ -1879,7 +1886,8 @@ class PhotoQuestion extends TrackedQuestion {
         isActive: isActive ?? this.isActive,
         category: category,
         timeLimitMinutes: timeLimitMinutes,
-        isAnswered: positiveOutcome ?? isAnswered,
+        isAnswered: cannotSend == true ? false : (positiveOutcome ?? isAnswered),
+        cannotSend: cannotSend ?? (positiveOutcome == true ? false : this.cannotSend),
         notes: notes ?? this.notes,
         answerAvailableAtEpochMs: clearAnswerWait
             ? null
@@ -1901,6 +1909,7 @@ class PhotoQuestion extends TrackedQuestion {
         'category': category.name,
         'timeLimitMinutes': timeLimitMinutes,
         'isAnswered': isAnswered,
+        if (cannotSend) 'cannotSend': true,
         'notes': notes,
         'answerAvailableAtEpochMs': answerAvailableAtEpochMs,
         'isAwaitingHiderGps': false,
@@ -1918,6 +1927,7 @@ class PhotoQuestion extends TrackedQuestion {
         ),
         timeLimitMinutes: (json['timeLimitMinutes'] as num?)?.toInt() ?? 10,
         isAnswered: json['isAnswered'] as bool? ?? false,
+        cannotSend: json['cannotSend'] as bool? ?? false,
         notes: json['notes'] as String? ?? '',
         answerAvailableAtEpochMs:
             (json['answerAvailableAtEpochMs'] as num?)?.toInt(),

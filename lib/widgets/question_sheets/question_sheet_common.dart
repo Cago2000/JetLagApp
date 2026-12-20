@@ -434,6 +434,8 @@ class QuestionPointSelectorRow extends StatelessWidget {
     required this.onUseGps,
     required this.onPickOnMap,
     this.emptyHint = 'Not set',
+    this.isLocked = false,
+    this.onUnlock,
   });
 
   final String label;
@@ -443,6 +445,8 @@ class QuestionPointSelectorRow extends StatelessWidget {
   final VoidCallback onUseGps;
   final VoidCallback onPickOnMap;
   final String emptyHint;
+  final bool isLocked;
+  final VoidCallback? onUnlock;
 
   @override
   Widget build(BuildContext context) {
@@ -479,13 +483,39 @@ class QuestionPointSelectorRow extends StatelessWidget {
               ],
             ),
           ),
+          if (isLocked) ...[
+            if (onUnlock != null)
+              IconButton(
+                key: const Key('point_unlock_btn'),
+                tooltip: 'Unlock $label',
+                visualDensity: VisualDensity.compact,
+                constraints:
+                    const BoxConstraints.tightFor(width: 34, height: 34),
+                padding: EdgeInsets.zero,
+                onPressed: onUnlock,
+                icon: Icon(
+                  Icons.lock_outline,
+                  size: 18,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Icon(
+                  Icons.lock_outline,
+                  size: 18,
+                  color: Theme.of(context).colorScheme.outline,
+                ),
+              ),
+          ],
           IconButton(
-            tooltip: 'Use current GPS',
+            tooltip: isLocked ? '$label locked (GPS)' : 'Use current GPS',
             visualDensity: VisualDensity.compact,
             constraints: const BoxConstraints.tightFor(width: 36, height: 36),
             padding: EdgeInsets.zero,
-            onPressed: isLocating ? null : onUseGps,
-            icon: isLocating
+            onPressed: (isLocating || isLocked) ? null : onUseGps,
+            icon: isLocating && !isLocked
                 ? const SizedBox(
                     width: 18,
                     height: 18,
@@ -499,7 +529,7 @@ class QuestionPointSelectorRow extends StatelessWidget {
               minimumSize: const Size(0, 34),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
-            onPressed: onPickOnMap,
+            onPressed: isLocked ? null : onPickOnMap,
             icon: const Icon(Icons.touch_app, size: 17),
             label: const Text('Tap Map', maxLines: 1, softWrap: false),
           ),

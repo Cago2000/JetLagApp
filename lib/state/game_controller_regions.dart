@@ -22,13 +22,16 @@ mixin _GameControllerRegions on _GameControllerBase {
   void cancelPlacement() {
     switch (_activeTool) {
       case MapPlacementTool.radarCenter:
+      case MapPlacementTool.radarEdge:
         _draftRadarCenter = null;
+        _draftRadarEdge = null;
         _draftRadarRadiusMeters = null;
         _draftRadarIsCustom = false;
       case MapPlacementTool.thermometerStart:
       case MapPlacementTool.thermometerEnd:
         _draftThermoStart = null;
         _draftThermoEnd = null;
+        _draftThermoStartLockedByGps = false;
         _draftThermoTargetMeters = null;
       case MapPlacementTool.measuringSeeker:
       case MapPlacementTool.measuringLandmark:
@@ -53,17 +56,22 @@ mixin _GameControllerRegions on _GameControllerBase {
   void handleMapTap(GeoPoint point) {
     switch (_activeTool) {
       case MapPlacementTool.none:
+        if (_activeQuestionPreview == QuestionMapPreviewType.radar &&
+            _draftRadarIsCustom) {
+          setDraftRadarEdge(point);
+        }
         return;
       case MapPlacementTool.drawGameArea:
         _draftAreaPoints = [..._draftAreaPoints, point];
         notifyListeners();
       case MapPlacementTool.radarCenter:
-        _draftRadarCenter = point;
-        // Stay on the map previewing the radius at the tapped spot until the
-        // user presses the return icon to go back to the Radar sheet.
-        notifyListeners();
+        setDraftRadarCenter(point);
+      case MapPlacementTool.radarEdge:
+        // Stay on the map previewing the custom radar size until returning.
+        setDraftRadarEdge(point);
       case MapPlacementTool.thermometerStart:
         _draftThermoStart = point;
+        _draftThermoStartLockedByGps = false;
         _activeTool = _draftThermoEnd == null
             ? MapPlacementTool.thermometerEnd
             : MapPlacementTool.none;
@@ -634,24 +642,88 @@ mixin _GameControllerRegions on _GameControllerBase {
   // Draft point setters (for GPS / explicit updates)
   void setDraftRadarCenter(GeoPoint point) {
     _draftRadarCenter = point;
+    if (_draftRadarEdge != null) {
+      final dist = GeoMath.haversineMeters(point, _draftRadarEdge!);
+      _draftRadarRadiusMeters = dist < 1.0 ? 1.0 : dist;
+      _draftRadarIsCustom = true;
+    }
     notifyListeners();
   }
 
-  void setDraftRadarRadius(double? meters, {bool? isCustom}) {
+  void setDraftRadarEdge(GeoPoint point, {GeoPoint? centerFallback}) {
+    final origin = _draftRadarCenter ??
+        centerFallback ??
+        effectiveSeekerGroupLocation ??
+        currentLocation;
+    if (origin == null) return;
+    _draftRadarCenter ??= origin;
+    _draftRadarEdge = point;
+    final dist = GeoMath.haversineMeters(origin, point);
+    _draftRadarRadiusMeters = dist < 1.0 ? 1.0 : dist;
+    _draftRadarIsCustom = true;
+    notifyListeners();
+  }
+
+  void setDraftRadarRadius(
+    double? meters, {
+    bool? isCustom,
+    bool clearEdge = false,
+  }) {
     final nextCustom = isCustom ?? _draftRadarIsCustom;
-    if (_draftRadarRadiusMeters == meters && _draftRadarIsCustom == nextCustom) {
+    final clearingEdge = clearEdge && _draftRadarEdge != null;
+    if (_draftRadarRadiusMeters == meters &&
+        _draftRadarIsCustom == nextCustom &&
+        !clearingEdge) {
       return;
     }
     _draftRadarRadiusMeters = meters;
     _draftRadarIsCustom = nextCustom;
+    if (clearEdge) {
+      _draftRadarEdge = null;
+    }
+    notifyListeners();
+  }
+
+  /// Starts Seeker endgame at [stationLocation], de-eliminating all area
+  /// inside that station's hiding zone circle while keeping subsequent
+  /// endgame questions able to narrow the circle down.
+  Future<void> startEndgameAtStation(GeoPoint stationLocation) async {
+    if (_activeGame.role != PlayerRole.seeker) return;
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        endgameStation: stationLocation,
+        endgameBeforeQuestionIds: {
+          for (final q in _activeGame.questions) q.id,
+        },
+      ),
+      recompute: true,
+    );
+    notifyListeners();
+  }
+
+  /// Exits active endgame mode and re-applies full question history.
+  Future<void> clearEndgame() async {
+    if (_activeGame.endgameStation == null &&
+        _activeGame.endgameBeforeQuestionIds.isEmpty) {
+      return;
+    }
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        clearEndgame: true,
+        endgameBeforeQuestionIds: const {},
+      ),
+      recompute: true,
+    );
     notifyListeners();
   }
 
   /// Clears any unsubmitted Radar center/radius preview from the map.
   void clearDraftRadar() {
     final clearedPreview = _activeQuestionPreview == QuestionMapPreviewType.radar;
-    final clearedTool = _activeTool == MapPlacementTool.radarCenter;
+    final clearedTool = _activeTool == MapPlacementTool.radarCenter ||
+        _activeTool == MapPlacementTool.radarEdge;
     if (_draftRadarCenter == null &&
+        _draftRadarEdge == null &&
         _draftRadarRadiusMeters == null &&
         !_draftRadarIsCustom &&
         !clearedPreview &&
@@ -659,6 +731,7 @@ mixin _GameControllerRegions on _GameControllerBase {
       return;
     }
     _draftRadarCenter = null;
+    _draftRadarEdge = null;
     _draftRadarRadiusMeters = null;
     _draftRadarIsCustom = false;
     if (clearedPreview) _activeQuestionPreview = null;
@@ -674,6 +747,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         _activeTool == MapPlacementTool.thermometerEnd;
     if (_draftThermoStart == null &&
         _draftThermoEnd == null &&
+        !_draftThermoStartLockedByGps &&
         _draftThermoTargetMeters == null &&
         !clearedPreview &&
         !clearedTool) {
@@ -681,6 +755,7 @@ mixin _GameControllerRegions on _GameControllerBase {
     }
     _draftThermoStart = null;
     _draftThermoEnd = null;
+    _draftThermoStartLockedByGps = false;
     _draftThermoTargetMeters = null;
     if (clearedPreview) _activeQuestionPreview = null;
     if (clearedTool) _activeTool = MapPlacementTool.none;
@@ -790,8 +865,15 @@ mixin _GameControllerRegions on _GameControllerBase {
     notifyListeners();
   }
 
-  void setDraftThermoStart(GeoPoint point) {
+  void setDraftThermoStart(GeoPoint point, {bool lockFromGps = false}) {
     _draftThermoStart = point;
+    _draftThermoStartLockedByGps = lockFromGps;
+    notifyListeners();
+  }
+
+  void unlockDraftThermoStart() {
+    if (!_draftThermoStartLockedByGps) return;
+    _draftThermoStartLockedByGps = false;
     notifyListeners();
   }
 
@@ -1293,10 +1375,12 @@ mixin _GameControllerRegions on _GameControllerBase {
   @override
   void clearQuestionDrafts() {
     _draftRadarCenter = null;
+    _draftRadarEdge = null;
     _draftRadarRadiusMeters = null;
     _draftRadarIsCustom = false;
     _draftThermoStart = null;
     _draftThermoEnd = null;
+    _draftThermoStartLockedByGps = false;
     _draftThermoTargetMeters = null;
     _draftMeasuringSeeker = null;
     _draftMeasuringLandmarks.clear();

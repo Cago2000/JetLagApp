@@ -50,4 +50,18 @@ class BackgroundLobbyService {
       return false;
     }
   }
+
+  /// Launches an external `https://` URL using the host platform browser.
+  static Future<bool> openExternalUrl(String url) async {
+    if (!_isAndroid) return false;
+    try {
+      final result = await _channel.invokeMethod<bool>(
+        'openUrl',
+        {'url': url},
+      );
+      return result ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
 }

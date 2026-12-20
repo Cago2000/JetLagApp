@@ -134,7 +134,20 @@ void main() {
       findsNothing,
     );
 
-    // All 4 GameSize segments stay single-line
+    // Step 1 (Select Play Region) appears first without City/Radius/Polygon selector
+    expectSingleLineText(tester, find.text('Select Play Region'));
+    expect(find.text('City / Region'), findsNothing);
+    expect(find.text('Radius'), findsNothing);
+    expect(find.text('Polygon'), findsNothing);
+    expectSingleLineText(tester, find.text('Find'));
+
+    // Scroll to Step 2 (Game Scale) and verify all 4 GameSize segments stay single-line
+    await tester.scrollUntilVisible(
+      find.text('Custom'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
     for (final s in GameSize.values) {
       expectSingleLineText(tester, find.text(s.label));
     }
@@ -143,6 +156,12 @@ void main() {
     await tester.tap(find.text('Custom'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+    await tester.scrollUntilVisible(
+      find.textContaining('Configure Questions'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
     expectSingleLineText(tester, find.textContaining('Configure Questions'));
 
     // Open Configure Questions page and verify no overflow / wrapping
@@ -155,18 +174,6 @@ void main() {
     // Pop back to Game Setup
     await tester.pageBack();
     await tester.pumpAndSettle();
-
-    // Scroll to Step 2 and check City search is active directly without City/Radius/Polygon selector
-    await tester.scrollUntilVisible(
-      find.text('Select Play Region'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('City / Region'), findsNothing);
-    expect(find.text('Radius'), findsNothing);
-    expect(find.text('Polygon'), findsNothing);
-    expectSingleLineText(tester, find.text('Find'));
 
     // Scroll to Step 3 and verify Station Source selector is removed (API-only in Setup)
     await tester.scrollUntilVisible(
@@ -361,7 +368,7 @@ void main() {
     );
     expect(wandAvatar.backgroundColor, Colors.deepPurple.shade500);
 
-    // Settings tab (Hider shows Round Over card too; JetLag panels are grey-black)
+    // Settings tab (JetLag panels are dark blue)
     await controller.setRole(PlayerRole.hider, forceDebug: true);
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
@@ -674,14 +681,22 @@ void main() {
     expect(find.text('Station Source'), findsNothing);
 
     // Configure Questions scrolls cleanly without bottom bar collision
-    final setupScrollable =
-        tester.state<ScrollableState>(find.byType(Scrollable).first);
-    setupScrollable.position.jumpTo(0);
+    await tester.scrollUntilVisible(
+      find.text('Game Scale'),
+      -200,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pumpAndSettle();
     final setupTheme = Theme.of(tester.element(find.text('Game Scale')));
     expect(setupTheme.brightness, Brightness.dark);
     expect(setupTheme.scaffoldBackgroundColor, const Color(0xFF334B66));
     expect(setupTheme.cardTheme.color, const Color(0xFF202F40));
+    await tester.scrollUntilVisible(
+      find.textContaining('Configure Questions'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
     expect(
       tester.widget<Text>(find.textContaining('hiding period').first).style?.color,
       Colors.white,
@@ -1570,6 +1585,11 @@ void main() {
     expect(find.text('Polygon'), findsNothing);
 
     // Selected SegmentedButton & FilterChips use primary color (same as Switch slider)
+    await tester.scrollUntilVisible(
+      find.byType(SegmentedButton<GameSize>),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     final gameSizeBtn = tester.widget<SegmentedButton<GameSize>>(
       find.byType(SegmentedButton<GameSize>),
     );

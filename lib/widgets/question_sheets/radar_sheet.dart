@@ -204,7 +204,11 @@ class _RadarSheetState extends State<_RadarSheet> {
                         _useCustom = false;
                         _radiusMeters = r;
                       });
-                      widget.controller.setDraftRadarRadius(r, isCustom: false);
+                      widget.controller.setDraftRadarRadius(
+                        r,
+                        isCustom: false,
+                        clearEdge: true,
+                      );
                     },
                   ),
                 if (customEnabled)
@@ -247,6 +251,7 @@ class _RadarSheetState extends State<_RadarSheet> {
                         widget.controller.setDraftRadarRadius(
                           _effectiveRadiusMeters,
                           isCustom: true,
+                          clearEdge: true,
                         );
                       },
                     ),
@@ -274,10 +279,75 @@ class _RadarSheetState extends State<_RadarSheet> {
                       widget.controller.setDraftRadarRadius(
                         _effectiveRadiusMeters,
                         isCustom: true,
+                        clearEdge: true,
                       );
                     },
                   ),
                 ],
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Theme.of(context)
+                      .colorScheme
+                      .surfaceContainerHighest
+                      .withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: Theme.of(context).colorScheme.outlineVariant,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.straighten,
+                      size: 18,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Size by 2nd Point',
+                            style: Theme.of(context).textTheme.labelMedium,
+                          ),
+                          Text(
+                            widget.controller.draftRadarEdge != null
+                                ? '${widget.controller.draftRadarEdge!.latitude.toStringAsFixed(4)}, ${widget.controller.draftRadarEdge!.longitude.toStringAsFixed(4)}'
+                                : 'Tap map to set radius',
+                            style: Theme.of(context).textTheme.bodySmall,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                    TextButton.icon(
+                      key: const Key('radar_custom_edge_tap_btn'),
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        minimumSize: const Size(0, 34),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () {
+                        widget.controller.setDraftRadarCenter(center);
+                        widget.controller.setDraftRadarRadius(
+                          _effectiveRadiusMeters,
+                          isCustom: true,
+                        );
+                        widget.controller
+                            .setActiveTool(MapPlacementTool.radarEdge);
+                        Navigator.of(context).pop(SheetCloseReason.pickOnMap);
+                      },
+                      icon: const Icon(Icons.touch_app, size: 17),
+                      label: const Text('Tap Map', maxLines: 1, softWrap: false),
+                    ),
+                  ],
+                ),
               ),
             ],
             if (effectiveRadius > 0) ...[

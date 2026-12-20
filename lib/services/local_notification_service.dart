@@ -7,9 +7,13 @@ import 'notification_background_handler.dart';
 
 /// Cross-platform local push notification wrapper for question & answer alerts.
 class LocalNotificationService {
-  LocalNotificationService({this.plugin});
+  LocalNotificationService({
+    this.plugin,
+    this.requestPermissionOnInit = true,
+  });
 
   static const String answerQuestionActionId = 'answer_question';
+  static const String cannotSendPhotoActionId = 'cannot_send_photo';
   static const String waitQuestionActionId = 'wait_question';
   static const String vetoQuestionActionId = 'veto_question';
   static const String confirmVetoQuestionActionId = 'confirm_veto_question';
@@ -21,7 +25,9 @@ class LocalNotificationService {
   static const String pendingQuestionCategoryId = 'jetlag_pending_question';
 
   final FlutterLocalNotificationsPlugin? plugin;
+  final bool requestPermissionOnInit;
   bool _initialized = false;
+  Future<void>? _initFuture;
   void Function(String? payload, String? actionId)? _onNotificationResponse;
 
   FlutterLocalNotificationsPlugin get _resolvedPlugin =>
@@ -33,9 +39,12 @@ class LocalNotificationService {
     _onNotificationResponse = handler;
   }
 
-  Future<void> initialize() async {
-    if (_initialized) return;
-    _initialized = true;
+  Future<void> initialize() {
+    if (_initialized) return Future<void>.value();
+    return _initFuture ??= _performInitialize();
+  }
+
+  Future<void> _performInitialize() async {
     try {
       final darwinCategories = <DarwinNotificationCategory>[
         DarwinNotificationCategory(
@@ -55,9 +64,9 @@ class LocalNotificationService {
       final settings = InitializationSettings(
         android: const AndroidInitializationSettings('@mipmap/ic_launcher'),
         iOS: DarwinInitializationSettings(
-          requestAlertPermission: true,
-          requestBadgePermission: true,
-          requestSoundPermission: true,
+          requestAlertPermission: requestPermissionOnInit,
+          requestBadgePermission: requestPermissionOnInit,
+          requestSoundPermission: requestPermissionOnInit,
           defaultPresentAlert: true,
           defaultPresentBanner: true,
           defaultPresentList: true,
@@ -65,9 +74,9 @@ class LocalNotificationService {
           notificationCategories: darwinCategories,
         ),
         macOS: DarwinInitializationSettings(
-          requestAlertPermission: true,
-          requestBadgePermission: true,
-          requestSoundPermission: true,
+          requestAlertPermission: requestPermissionOnInit,
+          requestBadgePermission: requestPermissionOnInit,
+          requestSoundPermission: requestPermissionOnInit,
           defaultPresentAlert: true,
           defaultPresentBanner: true,
           defaultPresentList: true,
@@ -89,14 +98,19 @@ class LocalNotificationService {
         onDidReceiveBackgroundNotificationResponse:
             jetLagNotificationTapBackground,
       );
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      if (requestPermissionOnInit &&
+          !kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android) {
         await _resolvedPlugin
             .resolvePlatformSpecificImplementation<
                 AndroidFlutterLocalNotificationsPlugin>()
             ?.requestNotificationsPermission();
       }
+      _initialized = true;
     } catch (_) {
       // No-op in headless/test environments without platform notification channels.
+    } finally {
+      _initFuture = null;
     }
   }
 
@@ -122,6 +136,8 @@ class LocalNotificationService {
     try {
       final hasCountdown = ongoing && countdownToEpochMs != null;
       final effectiveAutoCancel = autoCancel ?? !ongoing;
+      final isPhotoPending = includeAnswerAction &&
+          (title.contains('Photo') || body.startsWith('Photo: '));
       final List<AndroidNotificationAction>? androidActions = includeDismissAction
           ? <AndroidNotificationAction>[
               const AndroidNotificationAction(
@@ -160,13 +176,21 @@ class LocalNotificationService {
                   ),
                 ]
               : <AndroidNotificationAction>[
-                  const AndroidNotificationAction(
+                  AndroidNotificationAction(
                     answerQuestionActionId,
-                    'Send Answer',
-                    titleColor: Color(0xFFF57A3C),
+                    isPhotoPending ? 'Photo sent' : 'Send Answer',
+                    titleColor: const Color(0xFFF57A3C),
                     showsUserInterface: false,
                     cancelNotification: false,
                   ),
+                  if (isPhotoPending)
+                    const AndroidNotificationAction(
+                      cannotSendPhotoActionId,
+                      'Cannot send photo',
+                      titleColor: Color(0xFFEF4444),
+                      showsUserInterface: false,
+                      cancelNotification: false,
+                    ),
                   if (includeVetoAction)
                     const AndroidNotificationAction(
                       vetoQuestionActionId,
@@ -175,7 +199,8 @@ class LocalNotificationService {
                       showsUserInterface: false,
                       cancelNotification: false,
                     ),
-                  if (includeRandomizeAction)
+                  if (includeRandomizeAction &&
+                      (!isPhotoPending || !includeVetoAction))
                     const AndroidNotificationAction(
                       randomizeQuestionActionId,
                       'Randomize',
@@ -265,6 +290,17 @@ class LocalNotificationService {
     }
     try {
       await _resolvedPlugin.cancel(id: id);
+    } catch (_) {
+      // Ignore platform channel errors in unsupported or test environments.
+    }
+  }
+
+  Future<void> cancelAll() async {
+    if (!_initialized) {
+      await initialize();
+    }
+    try {
+      await _resolvedPlugin.cancelAll();
     } catch (_) {
       // Ignore platform channel errors in unsupported or test environments.
     }

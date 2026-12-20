@@ -30,6 +30,7 @@ class QuestionHistoryTab extends StatelessWidget {
         final waitMins = (waitSecs ~/ 60).toString().padLeft(2, '0');
         final waitRemSecs = (waitSecs % 60).toString().padLeft(2, '0');
         final isJetLag = controller.themeMode == AppThemeMode.jetLag;
+        final canDebugEditQuestions = !isHider && controller.isDebugModeEnabled;
 
         Widget buildContent(BuildContext tabCtx) {
           final theme = Theme.of(tabCtx);
@@ -120,6 +121,14 @@ class QuestionHistoryTab extends StatelessWidget {
                   );
                 }
               },
+              onCannotSendPhoto: q is PhotoQuestion
+                  ? () async {
+                      await controller.answerQuestionEarly(
+                        q.id,
+                        cannotSendPhoto: true,
+                      );
+                    }
+                  : null,
               onToggle: () {
                 if (q.isWaitingForAnswer &&
                     isHider &&
@@ -136,9 +145,9 @@ class QuestionHistoryTab extends StatelessWidget {
                 }
                 controller.toggleQuestionActive(q.id);
               },
-              onDelete: isHider
-                  ? null
-                  : () => controller.removeQuestion(q.id),
+              onDelete: canDebugEditQuestions
+                  ? () => controller.removeQuestion(q.id)
+                  : null,
             );
           }
 
@@ -159,7 +168,7 @@ class QuestionHistoryTab extends StatelessWidget {
                             style: theme.textTheme.titleMedium,
                           ),
                         ),
-                        if (!isHider) ...[
+                        if (canDebugEditQuestions) ...[
                           IconButton(
                             tooltip: 'Undo last question',
                             visualDensity: VisualDensity.compact,
@@ -340,6 +349,7 @@ class _QuestionCard extends StatelessWidget {
     required this.bottomMargin,
     required this.liveHiderAnswerLabel,
     required this.onSendAutoAnswerEarly,
+    this.onCannotSendPhoto,
     required this.onToggle,
     required this.onDelete,
   });
@@ -360,6 +370,7 @@ class _QuestionCard extends StatelessWidget {
   final double bottomMargin;
   final String? liveHiderAnswerLabel;
   final VoidCallback onSendAutoAnswerEarly;
+  final VoidCallback? onCannotSendPhoto;
   final VoidCallback onToggle;
   final VoidCallback? onDelete;
 
@@ -412,7 +423,9 @@ class _QuestionCard extends StatelessWidget {
                           ),
                         PhotoQuestion p => (
                             Icons.photo_camera,
-                            p.isAnswered ? tealAccent : pendingAmber,
+                            p.isAnswered
+                                ? tealAccent
+                                : (p.cannotSend ? orangeAccent : pendingAmber),
                           ),
                       };
 
@@ -593,35 +606,85 @@ class _QuestionCard extends StatelessWidget {
                           ),
                         if (canHiderAnswerEarly) ...[
                           const SizedBox(height: 8),
-                          FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: answerBtnBg,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 6,
+                          if (isPhoto)
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                FilledButton.icon(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: answerBtnBg,
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 6,
+                                    ),
+                                    minimumSize: const Size(0, 34),
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  onPressed: onSendAutoAnswerEarly,
+                                  icon: const Icon(
+                                    Icons.check_circle_outline,
+                                    size: 15,
+                                  ),
+                                  label: const Text(
+                                    'Photo sent',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                  ),
+                                ),
+                                FilledButton.icon(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: Colors.deepOrange.shade700,
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 6,
+                                    ),
+                                    minimumSize: const Size(0, 34),
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  onPressed: onCannotSendPhoto,
+                                  icon: const Icon(
+                                    Icons.no_photography_outlined,
+                                    size: 15,
+                                  ),
+                                  label: const Text(
+                                    'Cannot send photo',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                  ),
+                                ),
+                              ],
+                            )
+                          else
+                            FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: answerBtnBg,
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 6,
+                                ),
+                                minimumSize: const Size(0, 34),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                               ),
-                              minimumSize: const Size(0, 34),
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            ),
-                            onPressed: onSendAutoAnswerEarly,
-                            icon: Icon(
-                              isPhoto
-                                  ? Icons.check_circle_outline
-                                  : (isMissingGps
-                                      ? Icons.my_location
-                                      : Icons.send),
-                              size: 15,
-                            ),
-                            label: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(
-                                isPhoto ? 'Mark Photo Answered' : 'Answer',
-                                maxLines: 1,
-                                softWrap: false,
+                              onPressed: onSendAutoAnswerEarly,
+                              icon: Icon(
+                                isMissingGps ? Icons.my_location : Icons.send,
+                                size: 15,
+                              ),
+                              label: const FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  'Answer',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                ),
                               ),
                             ),
-                          ),
                           if (canVeto || canRandomize) ...[
                             const SizedBox(height: 6),
                             Wrap(

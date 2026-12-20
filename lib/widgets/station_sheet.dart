@@ -49,6 +49,12 @@ Future<void> showStationDetailSheet(
     controller.activeGame.effectiveHidingZoneRadiusMeters,
   );
   final isJetLag = isJetLagHudTheme(Theme.of(context));
+  final isEndgameHere = controller.activeGame.endgameStation != null &&
+      GeoMath.haversineMeters(
+            controller.activeGame.endgameStation!,
+            station.location,
+          ) <
+          1.0;
 
   return showModalBottomSheet<void>(
     context: context,
@@ -196,6 +202,32 @@ Future<void> showStationDetailSheet(
                 ),
               const SizedBox(height: 8),
             ],
+          ],
+          if (controller.activeGame.role == PlayerRole.seeker && hasArea) ...[
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.deepOrange.shade700,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () async {
+                if (isEndgameHere) {
+                  await controller.clearEndgame();
+                } else {
+                  await controller.startEndgameAtStation(station.location);
+                }
+                if (ctx.mounted) Navigator.of(ctx).pop();
+              },
+              icon: Icon(isEndgameHere ? Icons.close : Icons.flag_circle),
+              label: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  isEndgameHere ? 'Exit endgame' : 'Start endgame',
+                  maxLines: 1,
+                  softWrap: false,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
           ],
           if (station.source == StationSource.custom &&
               !controller.isSetupLocked) ...[

@@ -572,9 +572,11 @@ void _addDraftAndPreviewOverlays({
 
   // Radar draft preview
   final draftRadarCenter = controller.draftRadarCenter;
+  final draftRadarEdge = controller.draftRadarEdge;
   final draftRadarRadius = controller.draftRadarRadiusMeters;
   final showRadarPreview = showGuides ||
       activeTool == MapPlacementTool.radarCenter ||
+      activeTool == MapPlacementTool.radarEdge ||
       activePreview == QuestionMapPreviewType.radar;
   final radarPreviewCenter = draftRadarCenter ??
       (draftRadarRadius != null
@@ -630,6 +632,23 @@ void _addDraftAndPreviewOverlays({
     }
   }
   if (draftRadarCenter != null && showRadarPreview) {
+    if (draftRadarEdge != null) {
+      polylines.add(
+        Polyline(
+          points: [_toLatLng(draftRadarCenter), _toLatLng(draftRadarEdge)],
+          color: Colors.teal.shade600,
+          strokeWidth: 2.0,
+          pattern: StrokePattern.dashed(segments: const [6, 4]),
+        ),
+      );
+      markers.add(
+        _badgeMarker(
+          point: _toLatLng(draftRadarEdge),
+          label: 'R2',
+          color: Colors.teal.shade700,
+        ),
+      );
+    }
     markers.add(
       _badgeMarker(
         point: _toLatLng(draftRadarCenter),
@@ -1090,6 +1109,8 @@ void _addStationAndHidingZoneOverlays({
       (game.role == PlayerRole.hider || controller.debugRevealHiderToSeeker)
           ? game.hidingStation
           : null;
+  final endgameStation =
+      game.role == PlayerRole.seeker ? game.endgameStation : null;
   if (game.showStationsOnMap) {
     final hasArea = game.hasGameArea;
     final zoneRadius = game.effectiveHidingZoneRadiusMeters;
@@ -1098,6 +1119,8 @@ void _addStationAndHidingZoneOverlays({
       final isCustom = station.source == StationSource.custom;
       final isHidingZone = hidingStation != null &&
           GeoMath.haversineMeters(station.location, hidingStation) < 1.0;
+      final isEndgameZone = endgameStation != null &&
+          GeoMath.haversineMeters(station.location, endgameStation) < 1.0;
       final cityColor =
           cityColorForPoint(station.location, game.selectedRegions);
       final zoneColor = cityColor ?? Colors.teal;
@@ -1138,8 +1161,10 @@ void _addStationAndHidingZoneOverlays({
                   border: Border.all(
                     color: isHidingZone
                         ? Colors.blue.shade600
-                        : (isCustom ? Colors.amber.shade200 : Colors.white),
-                    width: isHidingZone ? 3.2 : 1.8,
+                        : isEndgameZone
+                            ? Colors.deepOrange.shade500
+                            : (isCustom ? Colors.amber.shade200 : Colors.white),
+                    width: (isHidingZone || isEndgameZone) ? 3.2 : 1.8,
                   ),
                   boxShadow: const [
                     BoxShadow(
@@ -1166,6 +1191,18 @@ void _addStationAndHidingZoneOverlays({
         useRadiusInMeter: true,
         color: Colors.blue.withValues(alpha: 0.08),
         borderColor: Colors.blue.shade700,
+        borderStrokeWidth: 2.5,
+      ),
+    );
+  }
+  if (endgameStation != null) {
+    circles.add(
+      CircleMarker(
+        point: _toLatLng(endgameStation),
+        radius: game.effectiveHidingZoneRadiusMeters,
+        useRadiusInMeter: true,
+        color: Colors.deepOrange.withValues(alpha: 0.08),
+        borderColor: Colors.deepOrange.shade600,
         borderStrokeWidth: 2.5,
       ),
     );

@@ -352,9 +352,110 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             children: [
-              // 1. Game Details & Scale
+              // 1. Play Region
               SetupSectionCard(
                 stepNumber: '1',
+                title: 'Select Play Region',
+                trailing: hasArea
+                    ? Chip(
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        label: Text(
+                          '${analysis.totalAreaSqKm.toStringAsFixed(1)} km²',
+                          maxLines: 1,
+                          softWrap: false,
+                        ),
+                        backgroundColor:
+                            Colors.teal.withValues(alpha: isDark ? 0.28 : 0.14),
+                      )
+                    : null,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: SizedBox(
+                        height: (MediaQuery.sizeOf(context).height * 0.25)
+                            .clamp(185.0, 250.0),
+                        child: widget.mapBuilder != null
+                            ? widget.mapBuilder!(
+                                context,
+                                mapController: _previewMapController,
+                                initialCenter: LatLng(
+                                  _fallbackCenter.latitude,
+                                  _fallbackCenter.longitude,
+                                ),
+                                polygons: previewPolygons,
+                                polylines: previewPolylines,
+                                circles: previewCircles,
+                                markers: previewMarkers,
+                                onCameraCenterChanged: (_) {},
+                                onTap: (_) {},
+                              )
+                            : FlutterMap(
+                                mapController: _previewMapController,
+                                options: MapOptions(
+                                  initialCenter: LatLng(
+                                    _fallbackCenter.latitude,
+                                    _fallbackCenter.longitude,
+                                  ),
+                                  initialZoom: 11.0,
+                                  interactionOptions: const InteractionOptions(
+                                    flags: InteractiveFlag.none,
+                                  ),
+                                  onMapReady: () {
+                                    _previewMapReady = true;
+                                    _fitPreviewIfReady();
+                                  },
+                                ),
+                                children: [
+                                  TileLayer(
+                                    urlTemplate:
+                                        'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                                    userAgentPackageName:
+                                        'com.example.jetlag_app',
+                                  ),
+                                  PolygonLayer(polygons: previewPolygons),
+                                  PolylineLayer(polylines: previewPolylines),
+                                  CircleLayer(circles: previewCircles),
+                                  MarkerLayer(markers: previewMarkers),
+                                ],
+                              ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    CityRegionSearchPanel(
+                      controller: widget.controller,
+                      onRegionChanged: _fitPreviewIfReady,
+                    ),
+                    if (hasArea && game.selectedRegions.isEmpty) ...[
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          onPressed: widget.controller.clearGameArea,
+                          icon: Icon(
+                            Icons.delete_outline,
+                            size: 18,
+                            color: isDark ? Colors.red.shade300 : Colors.red,
+                          ),
+                          label: Text(
+                            'Clear Region',
+                            style: TextStyle(
+                              color: isDark ? Colors.red.shade300 : Colors.red,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              // 2. Game Details & Scale
+              SetupSectionCard(
+                stepNumber: '2',
                 title: 'Game Scale',
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -494,7 +595,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                         label: FittedBox(
                           fit: BoxFit.scaleDown,
                           child: Text(
-                            'Configure Questions (${game.enabledQuestionCount}/${QuestionCatalog.items.length} enabled)',
+                            'Configure Questions (${game.enabledQuestionCount}/${game.availableCatalogItems.length} enabled)',
                             maxLines: 1,
                             softWrap: false,
                           ),
@@ -571,107 +672,6 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                         ],
                       ),
                     ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-
-              // 2. Play Region
-              SetupSectionCard(
-                stepNumber: '2',
-                title: 'Select Play Region',
-                trailing: hasArea
-                    ? Chip(
-                        visualDensity: VisualDensity.compact,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        label: Text(
-                          '${analysis.totalAreaSqKm.toStringAsFixed(1)} km²',
-                          maxLines: 1,
-                          softWrap: false,
-                        ),
-                        backgroundColor:
-                            Colors.teal.withValues(alpha: isDark ? 0.28 : 0.14),
-                      )
-                    : null,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: SizedBox(
-                        height: (MediaQuery.sizeOf(context).height * 0.25)
-                            .clamp(185.0, 250.0),
-                        child: widget.mapBuilder != null
-                            ? widget.mapBuilder!(
-                                context,
-                                mapController: _previewMapController,
-                                initialCenter: LatLng(
-                                  _fallbackCenter.latitude,
-                                  _fallbackCenter.longitude,
-                                ),
-                                polygons: previewPolygons,
-                                polylines: previewPolylines,
-                                circles: previewCircles,
-                                markers: previewMarkers,
-                                onCameraCenterChanged: (_) {},
-                                onTap: (_) {},
-                              )
-                            : FlutterMap(
-                                mapController: _previewMapController,
-                                options: MapOptions(
-                                  initialCenter: LatLng(
-                                    _fallbackCenter.latitude,
-                                    _fallbackCenter.longitude,
-                                  ),
-                                  initialZoom: 11.0,
-                                  interactionOptions: const InteractionOptions(
-                                    flags: InteractiveFlag.none,
-                                  ),
-                                  onMapReady: () {
-                                    _previewMapReady = true;
-                                    _fitPreviewIfReady();
-                                  },
-                                ),
-                                children: [
-                                  TileLayer(
-                                    urlTemplate:
-                                        'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                                    userAgentPackageName:
-                                        'com.example.jetlag_app',
-                                  ),
-                                  PolygonLayer(polygons: previewPolygons),
-                                  PolylineLayer(polylines: previewPolylines),
-                                  CircleLayer(circles: previewCircles),
-                                  MarkerLayer(markers: previewMarkers),
-                                ],
-                              ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    CityRegionSearchPanel(
-                      controller: widget.controller,
-                      onRegionChanged: _fitPreviewIfReady,
-                    ),
-                    if (hasArea && game.selectedRegions.isEmpty) ...[
-                      const SizedBox(height: 8),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: TextButton.icon(
-                          onPressed: widget.controller.clearGameArea,
-                          icon: Icon(
-                            Icons.delete_outline,
-                            size: 18,
-                            color: isDark ? Colors.red.shade300 : Colors.red,
-                          ),
-                          label: Text(
-                            'Clear Region',
-                            style: TextStyle(
-                              color: isDark ? Colors.red.shade300 : Colors.red,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
                   ],
                 ),
               ),
@@ -1059,7 +1059,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                       Padding(
                         padding: const EdgeInsets.only(top: 6),
                         child: Text(
-                          'Select a play region in Step 2 first so all API data is filtered to your region.',
+                          'Select a play region in Step 1 first so all API data is filtered to your region.',
                           style: theme.textTheme.bodySmall,
                         ),
                       ),

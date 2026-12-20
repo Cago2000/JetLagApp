@@ -262,7 +262,8 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.text('Mark Answered'), findsOneWidget);
+    expect(find.text('Photo sent'), findsOneWidget);
+    expect(find.text('Cannot send photo'), findsOneWidget);
 
     // Tap Wait -> timer keeps running
     await tester.tap(find.text('Wait'));
@@ -292,26 +293,44 @@ void main() {
     await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();
 
-    // 2) Second Photo question: Hider marks it answered early from popup
+    // 2) Second Photo question: Hider marks it Photo sent early from popup
     await controller.addPhotoQuestion(
       category: PhotoCategory.aTree,
     );
     await tester.pumpAndSettle();
     expect(find.text('Incoming Photo Question'), findsOneWidget);
 
-    await tester.tap(find.text('Mark Answered'));
+    await tester.tap(find.text('Photo sent'));
     await tester.pumpAndSettle();
 
     final cleared = controller.activeGame.questions.last as PhotoQuestion;
     expect(cleared.isAnswered, isTrue);
+    expect(cleared.cannotSend, isFalse);
     expect(cleared.isWaitingForAnswer, isFalse);
     expect(cleared.answerLabel, 'Photo sent');
     expect(controller.isQuestionWaitActive, isFalse);
 
-    // Verify Questions tab shows "Photo sent" for cleared early and "Time ran out" for expired
+    // 3) Third Photo question: Hider Wait -> answers "Cannot send photo" from Questions tab
+    await controller.addPhotoQuestion(
+      category: PhotoCategory.you,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Incoming Photo Question'), findsOneWidget);
+    await tester.tap(find.text('Wait'));
+    await tester.pumpAndSettle();
+
     await tester.tap(find.text('Questions'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Photo sent'), findsOneWidget);
+    expect(find.text('Photo sent'), findsOneWidget);
+    expect(find.text('Cannot send photo'), findsOneWidget);
+    await tester.tap(find.text('Cannot send photo'));
+    await tester.pumpAndSettle();
+
+    final impossible = controller.activeGame.questions.last as PhotoQuestion;
+    expect(impossible.isAnswered, isFalse);
+    expect(impossible.cannotSend, isTrue);
+    expect(impossible.isWaitingForAnswer, isFalse);
+    expect(impossible.answerLabel, 'Cannot send photo');
     expect(find.textContaining('Time ran out'), findsOneWidget);
 
     controller.dispose();
@@ -482,12 +501,36 @@ void main() {
       isTrue,
     );
     expect(find.text('Photo Answered'), findsOneWidget);
-    expect(find.text('Photo sent (cleared early)'), findsOneWidget);
+    expect(find.text('Photo sent'), findsOneWidget);
     expect(
       find.text('The Hider marked this photo question as answered in chat.'),
       findsNothing,
     );
     expect(find.text('Marked as answered and synced to Seekers.'), findsNothing);
+
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+
+    // Also test "Cannot send photo" syncs push + popup to Seeker
+    final pendingCannot = await seeker.addPhotoQuestion(
+      category: PhotoCategory.aTree,
+    );
+    await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+    await hider.answerQuestionEarly(pendingCannot.id, cannotSendPhoto: true);
+
+    await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+    await tester.pumpAndSettle();
+
+    expect(
+      seekerNotifs.sent.any(
+        (n) =>
+            n.title == 'Cannot Send Photo' &&
+            n.body == 'Cannot send photo of: A Tree',
+      ),
+      isTrue,
+    );
+    expect(find.text('Cannot Send Photo'), findsOneWidget);
+    expect(find.text('Cannot send photo'), findsOneWidget);
 
     await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();

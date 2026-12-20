@@ -6,6 +6,28 @@ mixin _GameControllerLobby on _GameControllerBase {
   // ---------------------------------------------------------------------------
 
   @override
+  void _resetLobbySyncStateForNewSession() {
+    _lastPollUnixSeconds = null;
+    _appliedControlEventIds.clear();
+    _lastAppliedControlTs = 0;
+    _leftPlayersAtMs.clear();
+    _lastSyncedQuestionsUpdatedAtMs = 0;
+    _appliedQuestionsBatchIds.clear();
+    _hasPendingQuestionsPublish = false;
+    _questionsPublishResyncNeeded = false;
+    _questionsRetryTimer?.cancel();
+    _awaitingInitialLobbyQuestionPull = false;
+    _lastSyncedCardsUpdatedAtMs = 0;
+    _appliedCardsBatchIds.clear();
+    _hasPendingCardsPublish = false;
+    _cardsPublishResyncNeeded = false;
+    _cardsRetryTimer?.cancel();
+    _pendingControlEvent = null;
+    _firebaseResyncPending = false;
+    _lastPublishedPresenceSignature = null;
+  }
+
+  @override
   GameLobbyState _withLocalPlayerUpserted(
     GameLobbyState lobby, {
     PlayerRole? roleOverride,
@@ -15,9 +37,14 @@ mixin _GameControllerLobby on _GameControllerBase {
         ? lobby.localPlayerId
         : _lobbyClientId;
     final role = roleOverride ?? _activeGame.role;
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final rawNowMs = DateTime.now().millisecondsSinceEpoch;
+    final roomCode = LobbySyncService.normalizeRoomCode(lobby.roomCode);
+    final minJoinMs = (_lastLeftAtMsByRoom[roomCode] ?? 0) + 1;
+    final nowMs = rawNowMs >= minJoinMs ? rawNowMs : minJoinMs;
     final existingIdx = lobby.players.indexWhere((p) => p.id == id);
     final existing = existingIdx >= 0 ? lobby.players[existingIdx] : null;
+    final existingJoined = existing?.joinedAtEpochMs ?? 0;
+    final joinedAtMs = existingJoined > 0 ? existingJoined : nowMs;
     final hasGps = currentLocation != null ||
         (role == PlayerRole.hider
             ? lobby.hiderGroupGps != null
@@ -29,7 +56,7 @@ mixin _GameControllerLobby on _GameControllerBase {
           : lobby.playerName.trim(),
       role: role,
       isHost: lobby.isHost,
-      joinedAtEpochMs: existing?.joinedAtEpochMs ?? nowMs,
+      joinedAtEpochMs: joinedAtMs,
       updatedAtEpochMs: nowMs,
       hasGps: hasGps,
     );
@@ -45,6 +72,55 @@ mixin _GameControllerLobby on _GameControllerBase {
     );
   }
 
+  /// Ensures exactly one active player holds host status: honors [preferredHostId]
+  /// when present, resolves any split-brain ties deterministically, and otherwise
+  /// promotes the player who has been in the lobby the longest (or the first
+  /// player joining an empty lobby).
+  GameLobbyState _reconcileLobbyHost(
+    GameLobbyState lobby, {
+    String? preferredHostId,
+  }) {
+    if (!lobby.enabled || lobby.players.isEmpty) return lobby;
+    final validPlayers = lobby.players.where((p) => p.id.isNotEmpty).toList();
+    if (validPlayers.isEmpty) return lobby;
+
+    LobbyPlayer? chosenHost;
+    if (preferredHostId != null && preferredHostId.isNotEmpty) {
+      chosenHost =
+          validPlayers.where((p) => p.id == preferredHostId).firstOrNull;
+    }
+    if (chosenHost == null) {
+      final existingHosts = validPlayers.where((p) => p.isHost).toList();
+      if (existingHosts.length == 1) {
+        chosenHost = existingHosts.first;
+      } else if (existingHosts.length > 1) {
+        chosenHost = GameLobbyState.electHostPlayer(existingHosts);
+      } else {
+        chosenHost = GameLobbyState.electHostPlayer(validPlayers);
+      }
+    }
+    if (chosenHost == null) return lobby;
+
+    final targetHostId = chosenHost.id;
+    final nextIsHost = targetHostId == localPlayerId;
+    var playersChanged = false;
+    final updatedPlayers = <LobbyPlayer>[];
+    for (final p in lobby.players) {
+      final shouldBeHost = p.id == targetHostId;
+      if (p.isHost != shouldBeHost) {
+        playersChanged = true;
+        updatedPlayers.add(p.copyWith(isHost: shouldBeHost));
+      } else {
+        updatedPlayers.add(p);
+      }
+    }
+    if (!playersChanged && nextIsHost == lobby.isHost) return lobby;
+    return lobby.copyWith(
+      isHost: nextIsHost,
+      players: playersChanged ? updatedPlayers : null,
+    );
+  }
+
   @override
   List<LobbyPlayer> _mergePlayerUpdates(
     List<LobbyPlayer> current,
@@ -55,14 +131,21 @@ mixin _GameControllerLobby on _GameControllerBase {
     final newcomers = <LobbyPlayer>[];
     for (final p in incoming) {
       if (p.id.isEmpty || p.id == localPlayerId) continue;
+      final leftAt = _leftPlayersAtMs[p.id] ?? 0;
+      if (leftAt > 0) {
+        if (p.updatedAtEpochMs <= leftAt) continue;
+        _leftPlayersAtMs.remove(p.id);
+      }
       final idx = result.indexWhere((existing) => existing.id == p.id);
       if (idx >= 0) {
         if (p.updatedAtEpochMs >= result[idx].updatedAtEpochMs) {
-          result[idx] = p.copyWith(
-            joinedAtEpochMs: result[idx].joinedAtEpochMs > 0
-                ? result[idx].joinedAtEpochMs
-                : p.joinedAtEpochMs,
-          );
+          final currentJoined = result[idx].joinedAtEpochMs;
+          final nextJoined = currentJoined <= 0
+              ? p.joinedAtEpochMs
+              : (p.joinedAtEpochMs > currentJoined
+                  ? p.joinedAtEpochMs
+                  : currentJoined);
+          result[idx] = p.copyWith(joinedAtEpochMs: nextJoined);
         }
       } else {
         newcomers.add(p);
@@ -334,6 +417,17 @@ mixin _GameControllerLobby on _GameControllerBase {
     if (role != null && role != _activeGame.role) {
       await _updateActiveGame(_activeGame.copyWith(role: role));
     }
+    if (_activeGame.phase == GamePhase.setup) {
+      _resetLobbySyncStateForNewSession();
+      await _updateActiveGame(
+        _activeGame.copyWith(
+          lobby: _activeGame.lobby.copyWith(
+            localPlayerId: _lobbyClientId,
+            players: const <LobbyPlayer>[],
+          ),
+        ),
+      );
+    }
     await updateLobbyConfig(
       enabled: true,
       isHost: false,
@@ -391,6 +485,7 @@ mixin _GameControllerLobby on _GameControllerBase {
       );
     }
 
+    _lobbySessionEpoch++;
     final hadRunningGame = isSetupLocked || phase != GamePhase.setup;
     final previousGameId = hadRunningGame ? _activeGame.id : null;
     String? tempGameId;
@@ -474,6 +569,150 @@ mixin _GameControllerLobby on _GameControllerBase {
         invite.roomCode,
         relayBaseUrl: invite.relayBaseUrl,
       );
+
+  bool _isActiveLobbyGame(JetLagGame g) =>
+      g.lobby.enabled &&
+      g.lobby.liveSyncEnabled &&
+      LobbySyncService.normalizeRoomCode(g.lobby.roomCode).isNotEmpty &&
+      g.phase != GamePhase.setup &&
+      g.phase != GamePhase.gameOver;
+
+  /// All active live lobbies stored on this device, ordered newest first so
+  /// index 0 is the most recently updated lobby.
+  List<JetLagGame> get activeLobbyGames {
+    final active = _games.where(_isActiveLobbyGame).toList()
+      ..sort((a, b) {
+        final cmp = b.updatedAt.compareTo(a.updatedAt);
+        if (cmp != 0) return cmp;
+        if (a.id == _activeGame.id) return -1;
+        if (b.id == _activeGame.id) return 1;
+        return 0;
+      });
+    return List.unmodifiable(active);
+  }
+
+  Future<void> _publishLeaveForGame(JetLagGame target) async {
+    final l = target.lobby;
+    final roomCode = LobbySyncService.normalizeRoomCode(l.roomCode);
+    final wasLive = l.enabled && l.liveSyncEnabled && roomCode.isNotEmpty;
+    final myId = l.localPlayerId.trim().isNotEmpty
+        ? l.localPlayerId
+        : _lobbyClientId;
+    final nowMs = _nextMonotonicControlTs();
+    final remainingPlayers = l.players
+        .where((p) => p.id.isNotEmpty && p.id != myId)
+        .toList();
+    final nextHost = l.isHost
+        ? GameLobbyState.electHostPlayer(remainingPlayers)
+        : null;
+    if (roomCode.isNotEmpty) {
+      _lastLeftAtMsByRoom[roomCode] = nowMs;
+    }
+    if (!wasLive) return;
+    await Future.wait([
+      _lobbySyncService.removePlayerPresence(
+        roomCode: roomCode,
+        playerId: myId,
+        relayBaseUrl: l.relayBaseUrl,
+      ),
+      _lobbySyncService.publishGameControl(
+        roomCode: roomCode,
+        relayBaseUrl: l.relayBaseUrl,
+        event: LobbyControlEvent(
+          action: 'player_left',
+          phase: target.phase,
+          roundNumber: target.roundNumber,
+          ts: nowMs,
+          eventId: _uuid.v4(),
+          senderId: myId,
+          leftPlayerId: myId,
+          newHostId: nextHost?.id,
+        ),
+      ),
+    ]).timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => const <LobbyPublishResult>[],
+    );
+  }
+
+  /// Leaves any active lobby stored on this device by its [gameId].
+  /// If [gameId] is the currently open game, delegates to [leaveLobby];
+  /// otherwise notifies the room (removing presence and transferring host if
+  /// needed) and removes the lobby from saved local games.
+  Future<void> leaveLobbyByGameId(String gameId) async {
+    if (gameId == _activeGame.id) {
+      await leaveLobby();
+      return;
+    }
+    final target = _games.where((g) => g.id == gameId).firstOrNull;
+    if (target == null) return;
+    await _publishLeaveForGame(target);
+    _games = _games.where((g) => g.id != gameId).toList();
+    if (_stashedRunningGameId == gameId) {
+      _stashedRunningGameId = null;
+    }
+    await _persist();
+    notifyListeners();
+  }
+
+  /// Leaves the current joined/hosted lobby cleanly for this device, removing
+  /// local presence from Firebase, stopping background sync/GPS, and returning
+  /// to a clean unconfigured home state without affecting other players' game.
+  Future<void> leaveLobby() async {
+    _lobbySessionEpoch++;
+    final leavingGame = _activeGame;
+    final leftGameId = leavingGame.id;
+
+    _gpsSharingEnabled = false;
+    _gpsSharingOptedOut = true;
+    await _stopBackgroundLocationTracking();
+    _resetLobbySyncStateForNewSession();
+    _hasPendingSetupPublish = false;
+    _hasPendingPresencePublish = false;
+    _hiderPreviewPendingQuestionIds.clear();
+    _pendingClearedCurseAlerts.clear();
+    _pendingSeekerCurseAlerts.clear();
+    _pendingSeekerAnswerAlerts.clear();
+    _pendingHiderAnswerAlerts.clear();
+    _pendingSeekerVetoAlerts.clear();
+    _notifiedSeekerVetoIds.clear();
+    _dismissedVetoPopupIds.clear();
+    _pendingSeekerRandomizedAlerts.clear();
+    _notifiedSeekerRandomizedIds.clear();
+    _armedPushActionByQuestion.clear();
+    for (final id in _activePendingNotificationIds.keys.toList()) {
+      _cancelPendingQuestionNotification(id);
+    }
+    unawaited(_notificationService.cancelAll());
+    unawaited(BackgroundLobbyService.stop());
+
+    await _publishLeaveForGame(leavingGame);
+
+    final clean = JetLagGame.createDefault(
+      id: _uuid.v4(),
+      name: 'Game 1 (Medium)',
+      size: leavingGame.size,
+      customHidingPeriodMinutes: leavingGame.customHidingPeriodMinutes,
+      customHidingZoneRadiusMeters: leavingGame.customHidingZoneRadiusMeters,
+    ).copyWith(
+      lobby: GameLobbyState(relayBaseUrl: _defaultRelayBaseUrl),
+    );
+    _stashedRunningGameId = null;
+    _draftHostGameId = null;
+    _draftJoinGameId = null;
+    _games = [
+      clean,
+      for (final g in _games)
+        if (g.id != leftGameId) g,
+    ];
+    _activeGame = clean;
+    clearQuestionDrafts();
+    _recomputeRegion();
+    _syncTicker();
+    _syncLobbyTicker();
+    await _persist();
+    notifyListeners();
+  }
 
   /// Whether joining another lobby would abort a game that is already running.
   bool get wouldAbortGameOnJoin =>
@@ -764,6 +1003,7 @@ mixin _GameControllerLobby on _GameControllerBase {
         ? (_lastPollUnixSeconds! > 10 ? _lastPollUnixSeconds! - 10 : 0)
             .toString()
         : '30m';
+    _pollStartedQuestionsEpoch = _localQuestionsMutationEpoch;
     final poll = await _lobbySyncService.pollRoom(
       roomCode: _activeGame.lobby.roomCode,
       relayBaseUrl: _activeGame.lobby.relayBaseUrl,
@@ -780,27 +1020,49 @@ mixin _GameControllerLobby on _GameControllerBase {
     bool forcePoll = false,
     String? since,
   }) async {
+    final sessionEpoch = _lobbySessionEpoch;
     final poll = await _pollLobbyRaw(
       fetchLocationFirst: fetchLocationFirst,
       forcePoll: forcePoll,
       since: since,
     );
-    if (_isDisposed || !poll.isSuccess && !_activeGame.lobby.enabled) {
+    if (_isDisposed ||
+        sessionEpoch != _lobbySessionEpoch ||
+        !_activeGame.lobby.enabled) {
+      _isSyncingLobby = false;
       return poll;
     }
-    if (_isDisposed) return poll;
 
     if (poll.isSuccess) {
-      await _applySuccessfulLobbyPoll(poll);
+      await _applySuccessfulLobbyPoll(
+        poll,
+        ignoreStaleQuestions:
+            _localQuestionsMutationEpoch != _pollStartedQuestionsEpoch,
+      );
+      _awaitingInitialLobbyQuestionPull = false;
     } else if (poll.isRateLimited) {
+      _awaitingInitialLobbyQuestionPull = false;
       _applyLobbyRateLimit(poll.retryAfterSeconds);
     } else {
+      _awaitingInitialLobbyQuestionPull = false;
       _lobbySyncError = poll.errorMessage;
+    }
+
+    if (!_isDisposed &&
+        _activeGame.questions.any(
+          (q) =>
+              q.answerAvailableAtEpochMs != null &&
+              DateTime.now().millisecondsSinceEpoch >=
+                  q.answerAvailableAtEpochMs!,
+        )) {
+      await revealPendingQuestionAnswersNow();
     }
 
     notifyListeners();
     if (_firebaseResyncPending &&
         !_isDisposed &&
+        sessionEpoch == _lobbySessionEpoch &&
+        _activeGame.lobby.enabled &&
         !_isSyncingLobby &&
         !_isLobbyBackedOff) {
       _firebaseResyncPending = false;
@@ -887,6 +1149,9 @@ mixin _GameControllerLobby on _GameControllerBase {
   }
 
   Future<LobbyPollResult?> _republishLocationForSync() async {
+    if (isHeadlessBackground && !_shouldRunBackgroundLocationTracking) {
+      return null;
+    }
     final isStale = _lastLocationFetchedAt == null ||
         DateTime.now().difference(_lastLocationFetchedAt!) >=
             const Duration(seconds: 60);
@@ -939,6 +1204,8 @@ mixin _GameControllerLobby on _GameControllerBase {
     LobbyPollResult poll, {
     bool forceRecompute = false,
     bool suppressHistoricalResolvedNotifications = false,
+    bool forceReplayOwnControls = false,
+    bool ignoreStaleQuestions = false,
   }) async {
     _consecutiveLobby429s = 0;
     _lobbyBackoffUntil = null;
@@ -946,6 +1213,8 @@ mixin _GameControllerLobby on _GameControllerBase {
       _lastPollUnixSeconds = poll.latestServerEventTimeSeconds;
     }
 
+    final prevLocalIsHost = _activeGame.lobby.isHost;
+    String? preferredHostId;
     var nextLobby = _withLocalPlayerUpserted(_activeGame.lobby);
     if (poll.seekerGps != null &&
         (nextLobby.seekerGroupGps == null ||
@@ -1000,8 +1269,11 @@ mixin _GameControllerLobby on _GameControllerBase {
       if (control.ts > _lastAppliedControlTs) {
         _lastAppliedControlTs = control.ts;
       }
-      // Events originated by this device were already applied locally.
-      if (control.senderId.isNotEmpty && control.senderId == localPlayerId) {
+      // Events originated by this device during the current session were already
+      // applied locally; when joining/rejoining fresh, replay full history.
+      if (!forceReplayOwnControls &&
+          control.senderId.isNotEmpty &&
+          control.senderId == localPlayerId) {
         continue;
       }
       if (control.debugModeEnabled != null) {
@@ -1013,6 +1285,32 @@ mixin _GameControllerLobby on _GameControllerBase {
         }
       }
       if (control.action == 'lobby_settings') continue;
+      if (control.action == 'player_left') {
+        final leftId = control.leftPlayerId ?? control.senderId;
+        if (leftId.isNotEmpty && leftId != localPlayerId) {
+          final prevLeftAt = _leftPlayersAtMs[leftId] ?? 0;
+          if (control.ts > prevLeftAt) {
+            _leftPlayersAtMs[leftId] = control.ts;
+          }
+          nextLobby = nextLobby.copyWith(
+            players: nextLobby.players
+                .where(
+                  (p) =>
+                      p.id != leftId || p.updatedAtEpochMs > control.ts,
+                )
+                .toList(),
+          );
+        }
+        if (preferredHostId == leftId) {
+          preferredHostId = null;
+        }
+        if (control.newHostId != null &&
+            control.newHostId!.isNotEmpty &&
+            control.newHostId != leftId) {
+          preferredHostId = control.newHostId;
+        }
+        continue;
+      }
       if (control.action == 'room_code_changed') {
         final migrated = control.newRoomCode?.trim().toUpperCase();
         if (migrated != null &&
@@ -1046,10 +1344,15 @@ mixin _GameControllerLobby on _GameControllerBase {
         // Round-over is the ONLY event that authoritatively rotates teams;
         // preserve any newer players who joined in the next round.
         if (control.players != null && control.players!.isNotEmpty) {
+          final localBeforeRoundOver = nextLobby.players
+              .where((p) => p.id == localPlayerId)
+              .firstOrNull;
+          final joinedAfterRoundOver = localBeforeRoundOver != null &&
+              localBeforeRoundOver.joinedAtEpochMs > control.ts;
           final selfEntry = control.players!
               .where((p) => p.id == localPlayerId)
               .firstOrNull;
-          if (selfEntry != null) {
+          if (!joinedAfterRoundOver && selfEntry != null) {
             nextRole = selfEntry.role;
           }
           final newerJoiners = [
@@ -1059,16 +1362,28 @@ mixin _GameControllerLobby on _GameControllerBase {
                   p.updatedAtEpochMs > control.ts)
                 p,
           ];
+          final updatedPlayersForRound = _mergePlayerUpdates(
+            control.players!,
+            newerJoiners,
+            sortDeterministically: false,
+          );
           nextLobby = _withLocalPlayerUpserted(
-            nextLobby.copyWith(
-              players: _mergePlayerUpdates(
-                control.players!,
-                newerJoiners,
-                sortDeterministically: false,
-              ),
-            ),
+            nextLobby.copyWith(players: updatedPlayersForRound),
             roleOverride: nextRole,
           );
+          if (joinedAfterRoundOver) {
+            nextLobby = nextLobby.copyWith(
+              players: [
+                for (final p in nextLobby.players)
+                  if (p.id == localPlayerId)
+                    p.copyWith(
+                      joinedAtEpochMs: localBeforeRoundOver.joinedAtEpochMs,
+                    )
+                  else
+                    p,
+              ],
+            );
+          }
         }
         if (control.roundHistory != null) {
           nextRoundHistory = control.roundHistory!;
@@ -1195,6 +1510,11 @@ mixin _GameControllerLobby on _GameControllerBase {
         }
       } else if (control.action == 'round_ending') {
         if (control.roundNumber >= nextRoundNumber) {
+          final frozenElapsed = _activeGame.effectiveRunElapsedSeconds();
+          if (nextRunElapsedSeconds == null ||
+              frozenElapsed > nextRunElapsedSeconds) {
+            nextRunElapsedSeconds = frozenElapsed;
+          }
           nextPhase = GamePhase.endingRound;
           nextRoundNumber = control.roundNumber;
           nextSetupComplete = true;
@@ -1243,6 +1563,11 @@ mixin _GameControllerLobby on _GameControllerBase {
       }
     }
     nextLobby = _withLocalPlayerUpserted(nextLobby, roleOverride: nextRole);
+    nextLobby = _reconcileLobbyHost(
+      nextLobby,
+      preferredHostId: preferredHostId,
+    );
+    _markPresencePendingIfChanged(nextLobby);
 
     final incomingQuestions = poll.sharedQuestions;
     final incomingTs = poll.sharedQuestionsUpdatedAtMs ?? 0;
@@ -1253,7 +1578,8 @@ mixin _GameControllerLobby on _GameControllerBase {
     final isNewQuestionsUpdate = hasBatchId
         ? !_appliedQuestionsBatchIds.contains(incomingBatchId)
         : incomingTs > _lastSyncedQuestionsUpdatedAtMs;
-    if (incomingQuestions != null &&
+    if (!ignoreStaleQuestions &&
+        incomingQuestions != null &&
         !fromSelf &&
         !_hasPendingQuestionsPublish &&
         isNewQuestionsUpdate) {
@@ -1332,6 +1658,9 @@ mixin _GameControllerLobby on _GameControllerBase {
         roundNumber: nextRoundNumber,
         hidingStation: nextHidingStation,
         clearHidingStation: clearHidingStation,
+        clearEndgame: resetRoundLocalCollections,
+        endgameBeforeQuestionIds:
+            resetRoundLocalCollections ? const {} : null,
         lobby: nextLobby,
         questions: nextQuestions,
         undoQuestionHistory: resetRoundLocalCollections ? const [] : null,
@@ -1393,7 +1722,15 @@ mixin _GameControllerLobby on _GameControllerBase {
     if (nextPhase == GamePhase.gameOver) {
       _syncLobbyTicker();
     }
+    if (nextLobby.enabled &&
+        nextLobby.liveSyncEnabled &&
+        !prevLocalIsHost &&
+        nextLobby.isHost &&
+        _hasPendingPresencePublish) {
+      unawaited(publishLobbyPresence(force: true));
+    }
     _syncBackgroundLocationTracking();
+    _awaitingInitialLobbyQuestionPull = false;
     await _resolveAwaitingGpsQuestionsIfPossible();
   }
 
@@ -1431,10 +1768,12 @@ mixin _GameControllerLobby on _GameControllerBase {
 
   void _resetDraftToolsForSync() {
     _draftRadarCenter = null;
+    _draftRadarEdge = null;
     _draftRadarRadiusMeters = null;
     _draftRadarIsCustom = false;
     _draftThermoStart = null;
     _draftThermoEnd = null;
+    _draftThermoStartLockedByGps = false;
     _draftThermoTargetMeters = null;
     _draftMeasuringSeeker = null;
     _draftMeasuringLandmarks.clear();
@@ -1766,6 +2105,7 @@ mixin _GameControllerLobby on _GameControllerBase {
       poll,
       forceRecompute: true,
       suppressHistoricalResolvedNotifications: wasSetup,
+      forceReplayOwnControls: wasSetup,
     );
     _syncTicker();
     _syncLobbyTicker();

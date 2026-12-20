@@ -306,6 +306,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
         final activePreview = widget.controller.activeQuestionPreview;
         final isPreviewing = activePreview != null;
         final isQuestionPlacement = tool == MapPlacementTool.radarCenter ||
+            tool == MapPlacementTool.radarEdge ||
             tool == MapPlacementTool.thermometerStart ||
             tool == MapPlacementTool.thermometerEnd ||
             tool == MapPlacementTool.measuringSeeker ||
@@ -336,6 +337,11 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                     previewType: activePreview,
                     controller: widget.controller,
                     onGoBack: () => _reopenFromPreview(activePreview),
+                    onRefreshGps:
+                        activePreview == QuestionMapPreviewType.thermometer &&
+                                widget.controller.isDraftThermoStartLocked
+                            ? _centerOnGps
+                            : null,
                   )
                 : null);
         final bottomClearance = bottomBanner != null

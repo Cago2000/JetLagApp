@@ -74,7 +74,7 @@ mixin _GameControllerSession on _GameControllerBase {
   ) async {
     if (isSetupLocked) return;
     final next = Set<String>.from(_activeGame.disabledQuestionKeys);
-    for (final item in QuestionCatalog.itemsForType(type)) {
+    for (final item in _activeGame.availableCatalogItemsForType(type)) {
       if (enabled) {
         next.remove(item.key);
       } else {
@@ -248,15 +248,17 @@ mixin _GameControllerSession on _GameControllerBase {
       ),
     );
     _activeTool = MapPlacementTool.none;
+    _resetLobbySyncStateForNewSession();
     _syncLobbyTicker();
     if (publishSetup) {
       _hasPendingSetupPublish = true;
-      unawaited(() async {
-        final res = await publishGameSetupToLobby();
-        if (res.isSuccess && !_isDisposed) {
-          await publishLobbyPresence(force: true);
-        }
-      }());
+      _hasPendingPresencePublish = true;
+      unawaited(
+        Future.wait([
+          publishLobbyPresence(force: true),
+          publishGameSetupToLobby(),
+        ]),
+      );
     }
     notifyListeners();
     return const LobbyPublishResult.success();
@@ -502,20 +504,15 @@ mixin _GameControllerSession on _GameControllerBase {
     );
   }
 
-  /// Moves the active round into Time Bonus entry (`GamePhase.endingRound`),
-  /// freezing the run timer and broadcasting to Seekers so they enter the
-  /// waiting screen while Hiders enter bonus minutes.
+  /// Moves the active round into Time Bonus entry (`GamePhase.endingRound`) —
+  /// usable by either Hiders or Seekers — freezing the run timer and
+  /// broadcasting so Hiders enter bonus minutes and Seekers wait.
   Future<LobbyPublishResult> beginRoundOverTimeBonus({
     int? baseElapsedSeconds,
   }) async {
     if (_activeGame.phase != GamePhase.playing) {
       return const LobbyPublishResult.failure(
         'Cannot mark round over outside of active gameplay.',
-      );
-    }
-    if (_activeGame.role != PlayerRole.hider) {
-      return const LobbyPublishResult.failure(
-        'Only Hiders can mark the round as over.',
       );
     }
 
@@ -621,10 +618,12 @@ mixin _GameControllerSession on _GameControllerBase {
       _cancelPendingQuestionNotification(id);
     }
     _draftRadarCenter = null;
+    _draftRadarEdge = null;
     _draftRadarRadiusMeters = null;
     _draftRadarIsCustom = false;
     _draftThermoStart = null;
     _draftThermoEnd = null;
+    _draftThermoStartLockedByGps = false;
     _draftThermoTargetMeters = null;
     _draftMeasuringSeeker = null;
     _draftMeasuringLandmarks.clear();
@@ -652,6 +651,8 @@ mixin _GameControllerSession on _GameControllerBase {
         redoQuestionHistory: const [],
         cards: const [],
         clearHidingStation: true,
+        clearEndgame: true,
+        endgameBeforeQuestionIds: const {},
         hidingTimer: CountdownTimerState(
           totalSeconds: hidingSeconds,
           remainingSeconds: hidingSeconds,
@@ -714,6 +715,7 @@ mixin _GameControllerSession on _GameControllerBase {
         LobbySyncService.isFirebaseUrl(relayBaseUrl) &&
         roomCode.trim().isNotEmpty;
 
+    _lobbySessionEpoch++;
     _gpsSharingEnabled = false;
     _hasPendingSetupPublish = false;
     _hasPendingPresencePublish = false;
@@ -896,6 +898,7 @@ mixin _GameControllerSession on _GameControllerBase {
     int customHidingPeriodMinutes = 60,
     double customHidingZoneRadiusMeters = 500,
   }) async {
+    _lobbySessionEpoch++;
     final created = JetLagGame.createDefault(
       id: _uuid.v4(),
       name: name.trim().isEmpty ? 'Hide & Seek (${size.label})' : name.trim(),
@@ -921,6 +924,7 @@ mixin _GameControllerSession on _GameControllerBase {
   Future<void> switchGame(String gameId) async {
     final found = _games.where((g) => g.id == gameId).firstOrNull;
     if (found == null) return;
+    _lobbySessionEpoch++;
     _activeGame = found;
     _hiderPreviewPendingQuestionIds.clear();
     clearQuestionDrafts();

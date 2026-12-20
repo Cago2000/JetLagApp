@@ -25,14 +25,7 @@ class SettingsTab extends StatelessWidget {
     return ListenableBuilder(
       listenable: controller,
       builder: (context, _) {
-        final game = controller.activeGame;
-        final canEndRound = game.role == PlayerRole.hider &&
-            game.phase == GamePhase.playing;
         final isJetLag = controller.themeMode == AppThemeMode.jetLag;
-        final isDark = Theme.of(context).brightness == Brightness.dark;
-        final dangerColor = (isDark || isJetLag)
-            ? Colors.red.shade300
-            : Colors.red.shade700;
         final headerIconColor =
             isJetLag ? Colors.white : Theme.of(context).colorScheme.primary;
         Widget buildList(BuildContext panelCtx) {
@@ -47,117 +40,6 @@ class SettingsTab extends StatelessWidget {
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
             children: [
-              if (!designOnly && canEndRound) ...[
-                Card(
-                  color: isJetLag
-                      ? jetLagNavyColor
-                      : Colors.red.withValues(alpha: 0.06),
-                  shape: isJetLag
-                      ? RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          side: BorderSide(
-                            color: Colors.red.shade400.withValues(alpha: 0.45),
-                          ),
-                        )
-                      : null,
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(Icons.flag, color: dangerColor),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Round ${game.roundNumber} Control',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: titleStyle,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          'End this round when caught. Teams will rotate round-robin and everyone will return to the Lobby for Round ${game.roundNumber + 1}.',
-                          style: bodySmallStyle,
-                        ),
-                        const SizedBox(height: 12),
-                        FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: Colors.red.shade700,
-                            foregroundColor: Colors.white,
-                          ),
-                          onPressed: () async {
-                            final confirmed = await showAppDialog<bool>(
-                              context: panelCtx,
-                              builder: (ctx) => AlertDialog(
-                                icon: Icon(
-                                  Icons.warning_amber_rounded,
-                                  color: dangerColor,
-                                  size: 32,
-                                ),
-                                title: Text('End Round ${game.roundNumber}?'),
-                                content: Text(
-                                  'Are you sure you want to mark Round ${game.roundNumber} as over?\n\n'
-                                  'Current questions, curses, and the hiding zone will be cleared, teams will be rotated round-robin, and everyone will return to the Lobby for Round ${game.roundNumber + 1}.',
-                                ),
-                                actions: [
-                                  TextButton(
-                                    onPressed: () =>
-                                        Navigator.of(ctx).pop(false),
-                                    child: const Text('Cancel'),
-                                  ),
-                                  FilledButton(
-                                    style: FilledButton.styleFrom(
-                                      backgroundColor: Colors.red.shade700,
-                                      foregroundColor: Colors.white,
-                                    ),
-                                    onPressed: () =>
-                                        Navigator.of(ctx).pop(true),
-                                    child: const Text(
-                                      'Confirm Round Over',
-                                      maxLines: 1,
-                                      softWrap: false,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            );
-                            if (confirmed == true && panelCtx.mounted) {
-                              final baseElapsed =
-                                  controller.effectiveRunElapsedSeconds;
-                              final res = await controller
-                                  .beginRoundOverTimeBonus(
-                                baseElapsedSeconds: baseElapsed,
-                              );
-                              if (!res.isSuccess &&
-                                  panelCtx.mounted &&
-                                  controller.phase != GamePhase.endingRound &&
-                                  controller.phase != GamePhase.lobby) {
-                                ScaffoldMessenger.of(panelCtx).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      res.errorMessage ??
-                                          'Could not end round.',
-                                    ),
-                                    backgroundColor: Colors.red.shade700,
-                                  ),
-                                );
-                              }
-                            }
-                          },
-                          icon: const Icon(Icons.flag),
-                          label: const Text('Round Over'),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ],
               AppearanceSettingsCard(controller: controller),
               if (!designOnly) ...[
                 const SizedBox(height: 12),
