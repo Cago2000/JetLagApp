@@ -16,6 +16,8 @@ abstract final class JetLagPalette {
 
   static const Color textMuted = Color(0xFFD1D5DB);
   static const Color activeOrange = Color(0xFFF57A3C);
+  static const Color gold = Color(0xFFFFBF40);
+  static const Color liveEmerald = Color(0xFF34D399);
 }
 
 const Color jetLagNavyColor = JetLagPalette.navy;
@@ -62,6 +64,10 @@ ThemeData jetLagDarkBlueTheme(
       backgroundColor: JetLagPalette.navy,
       modalBackgroundColor: JetLagPalette.navy,
       surfaceTintColor: Colors.transparent,
+      clipBehavior: Clip.antiAlias,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
     ),
     textTheme: base.textTheme.apply(
       bodyColor: Colors.white,
@@ -84,8 +90,9 @@ ThemeData jetLagDarkBlueTheme(
     cardTheme: base.cardTheme.copyWith(
       color: cardColor,
       surfaceTintColor: Colors.transparent,
+      elevation: 2,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(16),
         side: const BorderSide(color: JetLagPalette.borderSubtle),
       ),
     ),
@@ -95,6 +102,9 @@ ThemeData jetLagDarkBlueTheme(
       secondarySelectedColor: cs.primary,
       checkmarkColor: Colors.white,
       side: const BorderSide(color: JetLagPalette.borderStrong),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+      ),
       labelStyle: const TextStyle(color: Colors.white),
       secondaryLabelStyle: const TextStyle(
         color: Colors.white,
@@ -110,6 +120,9 @@ ThemeData jetLagDarkBlueTheme(
         selectedBackgroundColor: cs.primary,
         selectedForegroundColor: Colors.white,
         side: const BorderSide(color: JetLagPalette.borderStrong),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(11),
+        ),
       ),
     ),
     dialogTheme: DialogThemeData(
@@ -118,15 +131,17 @@ ThemeData jetLagDarkBlueTheme(
       titleTextStyle: const TextStyle(
         color: Colors.white,
         fontSize: 20,
-        fontWeight: FontWeight.w700,
+        fontWeight: FontWeight.w800,
+        letterSpacing: -0.2,
       ),
       contentTextStyle: const TextStyle(
         color: Color(0xFFE5E7EB),
         fontSize: 14,
+        height: 1.4,
       ),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: const BorderSide(color: JetLagPalette.borderSubtle),
+        borderRadius: BorderRadius.circular(22),
+        side: const BorderSide(color: JetLagPalette.borderStrong),
       ),
     ),
     popupMenuTheme: PopupMenuThemeData(
@@ -138,23 +153,36 @@ ThemeData jetLagDarkBlueTheme(
         TextStyle(color: Colors.white, fontSize: 14),
       ),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(14),
         side: const BorderSide(color: JetLagPalette.borderSubtle),
       ),
     ),
     textButtonTheme: TextButtonThemeData(
-      style: TextButton.styleFrom(foregroundColor: Colors.white),
+      style: TextButton.styleFrom(
+        foregroundColor: Colors.white,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+        ),
+      ),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         backgroundColor: cs.primary,
         foregroundColor: Colors.white,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+        textStyle: const TextStyle(fontWeight: FontWeight.w700),
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         foregroundColor: Colors.white,
         side: const BorderSide(color: JetLagPalette.borderStrong),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+        textStyle: const TextStyle(fontWeight: FontWeight.w600),
       ),
     ),
     switchTheme: SwitchThemeData(
@@ -178,6 +206,7 @@ ThemeData jetLagDarkBlueTheme(
       }),
       checkColor: const WidgetStatePropertyAll(Colors.white),
       side: const BorderSide(color: JetLagPalette.borderSoft, width: 1.5),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
     ),
     inputDecorationTheme: base.inputDecorationTheme.copyWith(
       labelStyle: const TextStyle(color: JetLagPalette.textMuted),
@@ -186,11 +215,16 @@ ThemeData jetLagDarkBlueTheme(
       suffixStyle: const TextStyle(color: JetLagPalette.textMuted),
       prefixStyle: const TextStyle(color: JetLagPalette.textMuted),
       prefixIconColor: JetLagPalette.textMuted,
-      enabledBorder: const OutlineInputBorder(
-        borderSide: BorderSide(color: JetLagPalette.borderStrong),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: JetLagPalette.borderStrong),
       ),
-      focusedBorder: const OutlineInputBorder(
-        borderSide: BorderSide(color: Colors.white, width: 1.5),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: Colors.white, width: 1.5),
+      ),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
       ),
     ),
   );
@@ -298,6 +332,10 @@ Future<T?> showThemedBottomSheet<T>({
     isScrollControlled: isScrollControlled,
     useSafeArea: useSafeArea,
     backgroundColor: isJetLag ? JetLagPalette.navy : null,
+    clipBehavior: Clip.antiAlias,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    ),
     builder: (sheetCtx) => isJetLag
         ? JetLagDarkBlueScope(
             cardColor: cardColor,
@@ -399,6 +437,116 @@ class KeyboardInsetSpacer extends StatelessWidget {
       SizedBox(height: questionSheetBottomPadding(context, extra: extra));
 }
 
+/// Centered tactile drag handle rendered at the top of modal bottom sheets.
+class SheetDragHandle extends StatelessWidget {
+  const SheetDragHandle({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    return Center(
+      child: Container(
+        width: 40,
+        height: 4,
+        margin: const EdgeInsets.only(bottom: 10),
+        decoration: BoxDecoration(
+          color: (isDark ? Colors.white : theme.colorScheme.onSurfaceVariant)
+              .withValues(alpha: 0.28),
+          borderRadius: BorderRadius.circular(999),
+        ),
+      ),
+    );
+  }
+}
+
+/// Framed rounded-square icon container with soft tint and crisp hairline rim.
+class IconFrameBadge extends StatelessWidget {
+  const IconFrameBadge({
+    super.key,
+    required this.icon,
+    required this.accentColor,
+    this.iconColor,
+    this.size = 42,
+    this.iconSize = 22,
+    this.borderRadius = 12,
+  });
+
+  final IconData icon;
+  final Color accentColor;
+  final Color? iconColor;
+  final double size;
+  final double iconSize;
+  final double borderRadius;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: accentColor.withValues(alpha: isDark ? 0.18 : 0.12),
+        borderRadius: BorderRadius.circular(borderRadius),
+        border: Border.all(
+          color: accentColor.withValues(alpha: isDark ? 0.36 : 0.24),
+        ),
+      ),
+      child: Icon(icon, size: iconSize, color: iconColor ?? accentColor),
+    );
+  }
+}
+
+/// Compact pill tag for status labels, round tags, and metadata counts.
+class StatusPillBadge extends StatelessWidget {
+  const StatusPillBadge({
+    super.key,
+    required this.label,
+    required this.color,
+    this.icon,
+  });
+
+  final String label;
+  final Color color;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: isDark ? 0.20 : 0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: color.withValues(alpha: isDark ? 0.50 : 0.35),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 12, color: color),
+            const SizedBox(width: 4),
+          ],
+          Text(
+            label,
+            maxLines: 1,
+            softWrap: false,
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.3,
+              color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Standardized modal bottom-sheet header with icon, title, optional trailing
 /// widgets, and a close button.
 class SheetHeaderRow extends StatelessWidget {
@@ -423,14 +571,18 @@ class SheetHeaderRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final resolvedIconColor =
+        iconColor ?? (isDark ? Colors.white : theme.colorScheme.primary);
     return Row(
       children: [
-        Icon(
-          icon,
-          color: iconColor ?? (isDark ? Colors.white : theme.colorScheme.primary),
-          size: compactClose ? 20 : 24,
+        IconFrameBadge(
+          icon: icon,
+          accentColor: resolvedIconColor,
+          size: compactClose ? 32 : 36,
+          iconSize: compactClose ? 18 : 20,
+          borderRadius: 10,
         ),
-        SizedBox(width: compactClose ? 10 : 8),
+        SizedBox(width: compactClose ? 10 : 12),
         Expanded(
           child: Text(
             title,
@@ -438,7 +590,8 @@ class SheetHeaderRow extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: compactClose ? 16 : 18,
-              fontWeight: compactClose ? FontWeight.w700 : FontWeight.w800,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.2,
               color: isDark ? Colors.white : null,
             ),
           ),
@@ -452,7 +605,7 @@ class SheetHeaderRow extends StatelessWidget {
               : null,
           padding: compactClose ? EdgeInsets.zero : null,
           onPressed: onClose ?? () => Navigator.of(context).pop(),
-          icon: Icon(Icons.close, size: compactClose ? 20 : 24),
+          icon: Icon(Icons.close, size: compactClose ? 20 : 22),
         ),
       ],
     );
@@ -479,8 +632,19 @@ class BottomBarSurface extends StatelessWidget {
       decoration: BoxDecoration(
         color: isJetLag ? JetLagPalette.navy : theme.colorScheme.surface,
         border: Border(
-          top: BorderSide(color: theme.colorScheme.outlineVariant),
+          top: BorderSide(
+            color: isJetLag
+                ? JetLagPalette.borderSubtle
+                : theme.colorScheme.outlineVariant,
+          ),
         ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isJetLag ? 0.22 : 0.06),
+            blurRadius: 12,
+            offset: const Offset(0, -2),
+          ),
+        ],
       ),
       child: SafeArea(
         top: false,
@@ -500,46 +664,51 @@ class EmptyStatePanel extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.subtitle,
+    this.inCard = true,
   });
 
   final IconData icon;
   final String title;
   final String subtitle;
+  final bool inCard;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isJetLag = isJetLagHudTheme(theme);
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 40,
-              color: isJetLag ? Colors.white54 : theme.colorScheme.outline,
+    final iconAccent =
+        isJetLag ? JetLagPalette.textMuted : theme.colorScheme.outline;
+    final body = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconFrameBadge(
+            icon: icon,
+            accentColor: iconAccent,
+            size: 56,
+            iconSize: 28,
+            borderRadius: 16,
+          ),
+          const SizedBox(height: 14),
+          Text(
+            title,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w800,
             ),
-            const SizedBox(height: 10),
-            Text(
-              title,
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w700,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 6),
-            Text(
-              subtitle,
-              style: theme.textTheme.bodySmall,
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            subtitle,
+            style: theme.textTheme.bodySmall?.copyWith(height: 1.4),
+            textAlign: TextAlign.center,
+          ),
+        ],
       ),
     );
+    if (!inCard) return body;
+    return Card(margin: EdgeInsets.zero, child: body);
   }
 }
 

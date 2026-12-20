@@ -68,52 +68,97 @@ class HidingTimerScreen extends StatelessWidget {
           ),
           body: SafeArea(
             child: Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        'Hiding Timer',
-                        maxLines: 1,
-                        style: theme.textTheme.headlineMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                          color: fgColor,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      StatusPillBadge(
+                        label: 'HIDING PERIOD',
+                        color: isJetLag
+                            ? JetLagPalette.activeOrange
+                            : theme.colorScheme.primary,
+                        icon: Icons.directions_run_rounded,
+                      ),
+                      const SizedBox(height: 12),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          'Hiding Timer',
+                          maxLines: 1,
+                          style: theme.textTheme.headlineMedium?.copyWith(
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.3,
+                            color: fgColor,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 16),
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        formatDuration(remaining),
-                        maxLines: 1,
-                        style: theme.textTheme.displayLarge?.copyWith(
-                          fontWeight: FontWeight.w800,
-                          color: fgColor,
-                          fontFeatures: const [FontFeature.tabularFigures()],
+                      const SizedBox(height: 20),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 24,
+                          vertical: 26,
                         ),
-                      ),
-                    ),
-                    const SizedBox(height: 32),
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: isJetLag
-                            ? Colors.red.shade200
-                            : Colors.red.shade700,
-                        side: BorderSide(
+                        decoration: BoxDecoration(
                           color: isJetLag
-                              ? Colors.red.shade300
-                              : Colors.red.shade300,
+                              ? JetLagPalette.navy
+                              : theme.colorScheme.surfaceContainerLow,
+                          borderRadius: BorderRadius.circular(24),
+                          border: Border.all(
+                            color: isJetLag
+                                ? JetLagPalette.activeOrange
+                                    .withValues(alpha: 0.45)
+                                : theme.colorScheme.outlineVariant,
+                            width: 1.5,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: (isJetLag
+                                      ? Colors.black
+                                      : theme.colorScheme.shadow)
+                                  .withValues(alpha: isJetLag ? 0.28 : 0.08),
+                              blurRadius: 20,
+                              offset: const Offset(0, 8),
+                            ),
+                          ],
+                        ),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            formatDuration(remaining),
+                            maxLines: 1,
+                            style: theme.textTheme.displayLarge?.copyWith(
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: -1,
+                              color: fgColor,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
                         ),
                       ),
-                      onPressed: () => _confirmAbortTimer(context),
-                      icon: const Icon(Icons.skip_next),
-                      label: const Text('Skip?'),
-                    ),
-                  ],
+                      const SizedBox(height: 28),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 12,
+                          ),
+                          foregroundColor: isJetLag
+                              ? Colors.red.shade200
+                              : Colors.red.shade700,
+                          side: BorderSide(
+                            color: Colors.red.shade300.withValues(alpha: 0.75),
+                          ),
+                        ),
+                        onPressed: () => _confirmAbortTimer(context),
+                        icon: const Icon(Icons.skip_next_rounded),
+                        label: const Text('Skip?'),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

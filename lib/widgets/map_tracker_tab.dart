@@ -492,20 +492,30 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                       Card(
                     color: isCursedBlocked
                         ? Colors.deepPurple.shade700
-                        : (isJetLagTheme ? const Color(0xFF202F40) : null),
-                    shape: (isJetLagTheme && !isCursedBlocked)
+                        : (isJetLagTheme ? JetLagPalette.navy : null),
+                    shape: isCursedBlocked
                         ? RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
+                            borderRadius: BorderRadius.circular(18),
                             side: BorderSide(
-                              color: Colors.white.withValues(alpha: 0.14),
+                              color: Colors.deepPurple.shade200
+                                  .withValues(alpha: 0.45),
                             ),
                           )
-                        : null,
+                        : (isJetLagTheme
+                            ? RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(18),
+                                side: BorderSide(
+                                  color: Colors.white.withValues(alpha: 0.16),
+                                ),
+                              )
+                            : RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(18),
+                              )),
                     elevation: 6,
                     child: Padding(
                       padding: EdgeInsets.fromLTRB(
                         8,
-                        isCursedBlocked ? 6 : 8,
+                        isCursedBlocked ? 7 : 8,
                         8,
                         8,
                       ),

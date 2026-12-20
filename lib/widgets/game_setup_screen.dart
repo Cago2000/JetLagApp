@@ -35,23 +35,33 @@ class SetupSectionCard extends StatelessWidget {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
+    final badgeAccent = isDark ? cs.primary : cs.primary;
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
               children: [
-                CircleAvatar(
-                  radius: 13,
-                  backgroundColor: isDark ? cs.primary : null,
-                  foregroundColor: isDark ? Colors.white : null,
+                Container(
+                  width: 28,
+                  height: 28,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: badgeAccent.withValues(alpha: isDark ? 0.22 : 0.14),
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(
+                      color: badgeAccent.withValues(alpha: 0.5),
+                    ),
+                  ),
                   child: Text(
                     stepNumber,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                      color: isDark ? Colors.white : cs.primary,
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
                 ),
@@ -62,14 +72,19 @@ class SetupSectionCard extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.2,
                         ),
                   ),
                 ),
                 ?trailing,
               ],
             ),
-            const SizedBox(height: 12),
+            Divider(
+              height: 22,
+              thickness: 1,
+              color: theme.colorScheme.outlineVariant.withValues(alpha: 0.45),
+            ),
             child,
           ],
         ),
