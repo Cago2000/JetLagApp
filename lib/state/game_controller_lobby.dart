@@ -1394,6 +1394,9 @@ mixin _GameControllerLobby on _GameControllerBase {
           if (!joinedAfterRoundOver && selfEntry != null) {
             nextRole = selfEntry.role;
           }
+          if (!joinedAfterRoundOver && nextLobby.joinedMidRound) {
+            nextLobby = nextLobby.copyWith(joinedMidRound: false);
+          }
           final newerJoiners = [
             for (final p in nextLobby.players)
               if (p.id.isNotEmpty &&
@@ -2153,6 +2156,13 @@ mixin _GameControllerLobby on _GameControllerBase {
       suppressHistoricalResolvedNotifications: wasSetup,
       forceReplayOwnControls: wasSetup,
     );
+    if (wasSetup && hasFirstRoundStarted && !_activeGame.lobby.joinedMidRound) {
+      await _updateActiveGame(
+        _activeGame.copyWith(
+          lobby: _activeGame.lobby.copyWith(joinedMidRound: true),
+        ),
+      );
+    }
     _syncTicker();
     _syncLobbyTicker();
     notifyListeners();

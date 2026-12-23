@@ -19,9 +19,6 @@ class QuestionHistoryTab extends StatelessWidget {
       listenable: controller,
       builder: (context, _) {
         final questions = controller.activeGame.questions;
-        final mapQuestions = controller.effectiveQuestionsForMap;
-        final activeCount =
-            mapQuestions.where((q) => q.isActive && q.isAnswerRevealed).length;
         final isHider = controller.activeGame.role == PlayerRole.hider;
         final hidePendingAnswer =
             controller.activeGame.role == PlayerRole.seeker &&
@@ -30,7 +27,6 @@ class QuestionHistoryTab extends StatelessWidget {
         final canDebugEditQuestions = !isHider && controller.isDebugModeEnabled;
 
         Widget buildContent(BuildContext tabCtx) {
-          final theme = Theme.of(tabCtx);
           final displayEntries = <({int index, int? linkedOriginalIndex})>[];
           var cursor = questions.length - 1;
           while (cursor >= 0) {
@@ -152,69 +148,43 @@ class QuestionHistoryTab extends StatelessWidget {
 
           return Column(
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                child: Card(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 12,
-                    ),
-                    child: Row(
-                      children: [
-                        IconFrameBadge(
-                          icon: Icons.quiz_outlined,
-                          accentColor: isJetLag
-                              ? JetLagPalette.activeOrange
-                              : theme.colorScheme.primary,
-                          size: 36,
-                          iconSize: 19,
-                          borderRadius: 10,
+              if (canDebugEditQuestions)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      IconButton(
+                        tooltip: 'Undo last question',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 36,
+                          height: 36,
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            '$activeCount / ${questions.length} Active Questions',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
+                        padding: EdgeInsets.zero,
+                        onPressed: controller.canUndoQuestion
+                            ? controller.undoLastQuestion
+                            : null,
+                        icon: const Icon(Icons.undo),
+                      ),
+                      IconButton(
+                        tooltip: 'Redo question',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 36,
+                          height: 36,
                         ),
-                        if (canDebugEditQuestions) ...[
-                          IconButton(
-                            tooltip: 'Undo last question',
-                            visualDensity: VisualDensity.compact,
-                            constraints: const BoxConstraints.tightFor(
-                              width: 36,
-                              height: 36,
-                            ),
-                            padding: EdgeInsets.zero,
-                            onPressed: controller.canUndoQuestion
-                                ? controller.undoLastQuestion
-                                : null,
-                            icon: const Icon(Icons.undo),
-                          ),
-                          IconButton(
-                            tooltip: 'Redo question',
-                            visualDensity: VisualDensity.compact,
-                            constraints: const BoxConstraints.tightFor(
-                              width: 36,
-                              height: 36,
-                            ),
-                            padding: EdgeInsets.zero,
-                            onPressed: controller.canRedoQuestion
-                                ? controller.redoLastQuestion
-                                : null,
-                            icon: const Icon(Icons.redo),
-                          ),
-                        ],
-                      ],
-                    ),
+                        padding: EdgeInsets.zero,
+                        onPressed: controller.canRedoQuestion
+                            ? controller.redoLastQuestion
+                            : null,
+                        icon: const Icon(Icons.redo),
+                      ),
+                    ],
                   ),
-                ),
-              ),
+                )
+              else
+                const SizedBox(height: 8),
               if (controller.isQuestionWaitActive &&
                   !controller.hasPendingQuestionAnswer) ...[
                 Builder(

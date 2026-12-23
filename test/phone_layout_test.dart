@@ -322,7 +322,7 @@ void main() {
     await tester.tap(find.text('Questions'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    expectSingleLineText(tester, find.textContaining('Active Questions'));
+    expect(find.textContaining('Active Questions'), findsNothing);
 
     // Curses tab (with active curse + Clear button)
     await tester.tap(find.text('Curses'));
@@ -1392,11 +1392,11 @@ void main() {
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
 
-    // Verify Questions tab & Settings Session & Mode / landmark tags use dark blue & white fonts
+    // Verify Questions tab & Settings cards / landmark tags use dark blue & white fonts
     await tester.tap(find.text('Questions'));
     await tester.pumpAndSettle();
     final qSummaryTheme =
-        Theme.of(tester.element(find.text('0 / 0 Active Questions')));
+        Theme.of(tester.element(find.text('No questions tracked yet')));
     expect(qSummaryTheme.brightness, Brightness.dark);
     expect(qSummaryTheme.colorScheme.surface, const Color(0xFF202F40));
 
@@ -1415,14 +1415,18 @@ void main() {
     await tester.pumpAndSettle();
     controller.setShowLandmarkPreviewsOnMap(true);
     await tester.pumpAndSettle();
+    expect(find.text('Session & Mode'), findsNothing);
+    expect(find.text('Return to Home Screen'), findsNothing);
     await tester.scrollUntilVisible(
-      find.text('Session & Mode'),
+      find.text('Map Visuals & Previews'),
       200,
       scrollable: find.byType(Scrollable).last,
     );
-    final sessionText = tester.widget<Text>(find.text('Session & Mode'));
-    expect(sessionText.style?.color, Colors.white);
-    final settingsTheme = Theme.of(tester.element(find.text('Session & Mode')));
+    final visualsText =
+        tester.widget<Text>(find.text('Map Visuals & Previews'));
+    expect(visualsText.style?.color, Colors.white);
+    final settingsTheme =
+        Theme.of(tester.element(find.text('Map Visuals & Previews')));
     expect(
       settingsTheme.scaffoldBackgroundColor,
       const Color(0xFF334B66),
@@ -1721,7 +1725,7 @@ void main() {
   });
 
   testWidgets(
-      'Game Setup keeps subway & light rail checkbox text white in JetLag dark-blue theme',
+      'Game Setup keeps Subway & Light Rail chip text white in JetLag dark-blue theme',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     var controller = GameController(
@@ -1760,15 +1764,20 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.text('Include subway & light rail stations'), findsNothing);
     await tester.scrollUntilVisible(
-      find.text('Include subway & light rail stations'),
+      find.text('Subway & Light Rail'),
       200,
       scrollable: find.byType(Scrollable).first,
     );
-    final subwayTitleFinder =
-        find.text('Include subway & light rail stations');
-    final subwayTitle = tester.widget<Text>(subwayTitleFinder);
-    expect(subwayTitle.style?.color, Colors.white);
+    final subwayTitleFinder = find.text('Subway & Light Rail');
+    final subwayChip = tester.widget<FilterChip>(
+      find.ancestor(
+        of: subwayTitleFinder,
+        matching: find.byType(FilterChip),
+      ),
+    );
+    expect(subwayChip.labelStyle?.color, Colors.white);
     expect(
       Theme.of(tester.element(subwayTitleFinder)).disabledColor,
       const Color(0x99FFFFFF),
@@ -2234,7 +2243,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final sessionHeader = find.text('Session & Mode');
+    final visualsHeader = find.text('Map Visuals & Previews');
     final debugHeader = find.text('Debug Mode');
     await tester.scrollUntilVisible(
       debugHeader,
@@ -2247,7 +2256,7 @@ void main() {
     expect(find.text('Lobby Debug Options'), findsNothing);
     expect(
       tester.getCenter(debugHeader).dy,
-      greaterThan(tester.getCenter(sessionHeader).dy),
+      greaterThan(tester.getCenter(visualsHeader).dy),
     );
 
     await controller.updateLobbyConfig(isHost: false);

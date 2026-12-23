@@ -180,7 +180,7 @@ void main() {
     // Switch to Questions tab and verify entry appears (without Delete All button)
     await tester.tap(find.text('Questions'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('1 / 1 Active Questions'), findsOneWidget);
+    expect(find.textContaining('Active Questions'), findsNothing);
     expect(find.byTooltip('Clear all questions'), findsNothing);
     expect(find.text('#1'), findsOneWidget);
     expect(find.text('Radar (1.60 km)'), findsOneWidget);
@@ -1013,6 +1013,9 @@ void main() {
       controller.activeGame.landmarksForCategory(MeasuringCategory.hospital).length,
       1,
     );
+    // Let the region load SnackBar expire before navigating to Hiding Zone selection.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
 
     // Lock setup -> Lobby -> assign Hider -> Start Game -> Hiding Timer -> Select train station Hiding Zone -> switch to Seeker via debug
     await tester.tap(find.text('Open Lobby'));
@@ -2390,22 +2393,16 @@ void main() {
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
 
-    // 6. Use Settings -> Return to Home Screen while keeping game locked & resumable
+    // 6. Return to Home Screen is removed from Settings; top banner Main Menu keeps game locked & resumable
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
-    final returnHomeBtn = find.text('Return to Home Screen');
-    await tester.scrollUntilVisible(
-      returnHomeBtn,
-      200,
-      scrollable: find.byType(Scrollable).last,
-    );
-    await tester.ensureVisible(returnHomeBtn);
-    await tester.pumpAndSettle();
-    await tester.tap(returnHomeBtn);
-    await tester.pumpAndSettle();
+    expect(find.text('Return to Home Screen'), findsNothing);
+    expect(find.text('Session & Mode'), findsNothing);
 
-    expect(find.text('Return to Home Screen?'), findsOneWidget);
-    await tester.tap(find.text('Return'));
+    await tester.tap(find.byTooltip('Main Menu'));
+    await tester.pumpAndSettle();
+    expect(find.text('Return to Main Menu?'), findsOneWidget);
+    await tester.tap(find.text('Main Menu').last);
     await tester.pumpAndSettle();
 
     expect(find.text('Jet Lag: Hide & Seek'), findsOneWidget);
@@ -6527,6 +6524,107 @@ void main() {
     expect(controller.activeGame.id, 'saved-lobby-1');
     expect(controller.phase, GamePhase.lobby);
     expect(find.text('ZURICH1'), findsWidgets);
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Tentacles sheet greys out and disables unloaded or out-of-range categories',
+      (WidgetTester tester) async {
+    final mockLandmarkClient = MockClient((request) async {
+      final q = request.url.queryParameters['q'] ?? '';
+      if (q == '[tourism=museum]') {
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode([
+              {
+                'name': 'Nearby Museum',
+                'lat': '47.3775',
+                'lon': '8.5425',
+              },
+            ]),
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      if (q == '[amenity=library]') {
+        // Inside the 15 km city region, but outside the 1.6 km Tentacles range from seeker
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode([
+              {
+                'name': 'Far Library',
+                'lat': '47.4500',
+                'lon': '8.5417',
+              },
+            ]),
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response('[]', 200);
+    });
+
+    final controller = GameController(
+      locationService: _FakeLocationService(),
+      landmarkService: LandmarkSearchService(client: mockLandmarkClient),
+    );
+    await controller.initialize();
+    await controller.setGameSize(GameSize.medium);
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      15000,
+    );
+    await controller.setStationSourceMode(StationSourceMode.custom);
+    await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+    await controller.preloadLandmarkCategories([MeasuringCategory.museum]);
+    await controller.preloadLandmarkCategories([MeasuringCategory.library]);
+    await controller.completeSetup();
+    await controller.updateLobbyConfig(enabled: true, roomCode: 'JET-TNDA');
+    await controller.setGroupGpsManual(
+      team: PlayerRole.seeker,
+      location: const GeoPoint(47.3769, 8.5417),
+    );
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) =>
+            Container(key: const Key('mock_osm_map')),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Tentacles'));
+    await tester.pumpAndSettle();
+
+    final dropdownFinder = find.byType(DropdownButton<TentacleCategory>);
+    expect(dropdownFinder, findsOneWidget);
+    final dropdown =
+        tester.widget<DropdownButton<TentacleCategory>>(dropdownFinder);
+    final byValue = {
+      for (final item in dropdown.items ?? const <DropdownMenuItem<TentacleCategory>>[])
+        item.value!: item,
+    };
+
+    // Museums has a nearby landmark -> enabled
+    expect(byValue[TentacleCategory.museums]?.enabled, isTrue);
+    // Libraries has a landmark in region, but none within 1.6 km of Seeker -> disabled
+    expect(byValue[TentacleCategory.libraries]?.enabled, isFalse);
+    // Movie Theaters has no landmarks loaded -> disabled
+    expect(byValue[TentacleCategory.movieTheaters]?.enabled, isFalse);
 
     controller.dispose();
   });

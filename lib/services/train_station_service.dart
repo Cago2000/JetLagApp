@@ -8,6 +8,13 @@ import '../geometry/map_geometry_engine.dart';
 import '../models/geo_models.dart';
 import '../models/station_models.dart';
 
+/// Filters which API transit station types are kept when parsing Overpass data.
+enum StationCategoryFilter {
+  railOnly,
+  subwayAndLightRailOnly,
+  all,
+}
+
 /// Result returned when fetching train stations from OpenStreetMap Overpass API.
 class StationFetchResult {
   const StationFetchResult.success(this.stations) : errorMessage = null;
@@ -41,10 +48,12 @@ class TrainStationService {
   Future<StationFetchResult> fetchStationsInRegion(
     List<GeoPoint> gameAreaPoints, {
     bool includeSubwayAndLightRail = false,
+    StationCategoryFilter? filter,
   }) {
     return fetchStationsInRegions(
       gameAreaPoints.length >= 3 ? [gameAreaPoints] : const [],
       includeSubwayAndLightRail: includeSubwayAndLightRail,
+      filter: filter,
     );
   }
 
@@ -55,7 +64,12 @@ class TrainStationService {
   Future<StationFetchResult> fetchStationsInRegions(
     List<List<GeoPoint>> regionPolygons, {
     bool includeSubwayAndLightRail = false,
+    StationCategoryFilter? filter,
   }) async {
+    final effectiveFilter = filter ??
+        (includeSubwayAndLightRail
+            ? StationCategoryFilter.all
+            : StationCategoryFilter.railOnly);
     final validPolygons =
         regionPolygons.where((poly) => poly.length >= 3).toList();
     if (validPolygons.isEmpty) {
@@ -116,7 +130,9 @@ class TrainStationService {
               bodyText,
               gameAreaPoints: validPolygons.first,
               regionPolygons: validPolygons,
-              includeSubwayAndLightRail: includeSubwayAndLightRail,
+              includeSubwayAndLightRail:
+                  effectiveFilter != StationCategoryFilter.railOnly,
+              filter: effectiveFilter,
             );
             return StationFetchResult.success(parsedXml);
           }
@@ -147,7 +163,9 @@ class TrainStationService {
           decoded,
           gameAreaPoints: validPolygons.first,
           regionPolygons: validPolygons,
-          includeSubwayAndLightRail: includeSubwayAndLightRail,
+          includeSubwayAndLightRail:
+              effectiveFilter != StationCategoryFilter.railOnly,
+          filter: effectiveFilter,
         );
         return StationFetchResult.success(parsed);
       } catch (e) {
@@ -249,7 +267,12 @@ class TrainStationService {
     required List<GeoPoint> gameAreaPoints,
     List<List<GeoPoint>> regionPolygons = const [],
     bool includeSubwayAndLightRail = false,
+    StationCategoryFilter? filter,
   }) {
+    final effectiveFilter = filter ??
+        (includeSubwayAndLightRail
+            ? StationCategoryFilter.all
+            : StationCategoryFilter.railOnly);
     final filterPolygons = regionPolygons.isNotEmpty
         ? regionPolygons
         : (gameAreaPoints.length >= 3 ? [gameAreaPoints] : const <List<GeoPoint>>[]);
@@ -282,7 +305,9 @@ class TrainStationService {
         lng: lng,
         tags: tags.map((k, v) => MapEntry(k, v.toString())),
         regionPolygons: filterPolygons,
-        includeSubwayAndLightRail: includeSubwayAndLightRail,
+        includeSubwayAndLightRail:
+            effectiveFilter != StationCategoryFilter.railOnly,
+        filter: effectiveFilter,
       );
       if (candidate != null) {
         candidates.add(candidate);
@@ -298,7 +323,12 @@ class TrainStationService {
     required List<GeoPoint> gameAreaPoints,
     List<List<GeoPoint>> regionPolygons = const [],
     bool includeSubwayAndLightRail = false,
+    StationCategoryFilter? filter,
   }) {
+    final effectiveFilter = filter ??
+        (includeSubwayAndLightRail
+            ? StationCategoryFilter.all
+            : StationCategoryFilter.railOnly);
     final filterPolygons = regionPolygons.isNotEmpty
         ? regionPolygons
         : (gameAreaPoints.length >= 3 ? [gameAreaPoints] : const <List<GeoPoint>>[]);
@@ -346,7 +376,9 @@ class TrainStationService {
         lng: lng,
         tags: tags,
         regionPolygons: filterPolygons,
-        includeSubwayAndLightRail: includeSubwayAndLightRail,
+        includeSubwayAndLightRail:
+            effectiveFilter != StationCategoryFilter.railOnly,
+        filter: effectiveFilter,
       );
       if (candidate != null) {
         candidates.add(candidate);
@@ -364,6 +396,7 @@ class TrainStationService {
     required Map<String, String> tags,
     required List<List<GeoPoint>> regionPolygons,
     required bool includeSubwayAndLightRail,
+    StationCategoryFilter? filter,
   }) {
     final stationType = (tags['station'] ?? '').trim().toLowerCase();
     if (stationType == 'miniature') return null;
@@ -376,15 +409,21 @@ class TrainStationService {
         isYes('abandoned')) {
       return null;
     }
-    if (!includeSubwayAndLightRail) {
-      if (stationType == 'subway' ||
-          stationType == 'light_rail' ||
-          stationType == 'monorail') {
-        return null;
-      }
-      if (tags['subway'] == 'yes' && tags['train'] != 'yes') {
-        return null;
-      }
+    final isSubwayOrLightRail = stationType == 'subway' ||
+        stationType == 'light_rail' ||
+        stationType == 'monorail' ||
+        (tags['subway'] == 'yes' && tags['train'] != 'yes');
+    final effectiveFilter = filter ??
+        (includeSubwayAndLightRail
+            ? StationCategoryFilter.all
+            : StationCategoryFilter.railOnly);
+    switch (effectiveFilter) {
+      case StationCategoryFilter.railOnly:
+        if (isSubwayOrLightRail) return null;
+      case StationCategoryFilter.subwayAndLightRailOnly:
+        if (!isSubwayOrLightRail) return null;
+      case StationCategoryFilter.all:
+        break;
     }
 
     final point = GeoPoint(lat, lng);
@@ -408,6 +447,7 @@ class TrainStationService {
         location: point,
         source: StationSource.api,
         operatorName: operatorName.isNotEmpty ? operatorName : null,
+        isSubwayOrLightRail: isSubwayOrLightRail,
       ),
       hasExplicitName: rawName.isNotEmpty,
       isPrimaryStation: railwayTag == 'station',

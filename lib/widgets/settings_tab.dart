@@ -34,9 +34,6 @@ class SettingsTab extends StatelessWidget {
             fontWeight: FontWeight.w700,
             color: isJetLag ? Colors.white : null,
           );
-          final bodySmallStyle = panelTheme.textTheme.bodySmall?.copyWith(
-            color: isJetLag ? const Color(0xFFD1D5DB) : null,
-          );
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
             children: [
@@ -66,41 +63,6 @@ class SettingsTab extends StatelessWidget {
                       ),
                       const SizedBox(height: 6),
                       MapVisualSettingsSection(controller: controller),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Card(
-                color: isJetLag ? jetLagNavyColor : null,
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text('Session & Mode', style: titleStyle),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Your game and lobby settings remain saved.',
-                        style: bodySmallStyle,
-                      ),
-                      const SizedBox(height: 10),
-                      OutlinedButton.icon(
-                        onPressed: () async {
-                          final confirmed = await showConfirmDialog(
-                            context: panelCtx,
-                            title: 'Return to Home Screen?',
-                            message:
-                                'Your current game and lobby settings will remain saved.',
-                            confirmLabel: 'Return',
-                          );
-                          if (confirmed) {
-                            onReturnToHome?.call();
-                          }
-                        },
-                        icon: const Icon(Icons.home_outlined),
-                        label: const Text('Return to Home Screen'),
-                      ),
                     ],
                   ),
                 ),

@@ -117,6 +117,7 @@ class GameLobbyState {
     this.debugModeEnabled = false,
     this.gpsSharingEnabled = false,
     this.gpsSharingOptedOut = false,
+    this.joinedMidRound = false,
     this.seekerGroupGps,
     this.hiderGroupGps,
     this.players = const [],
@@ -138,6 +139,7 @@ class GameLobbyState {
   final bool debugModeEnabled;
   final bool gpsSharingEnabled;
   final bool gpsSharingOptedOut;
+  final bool joinedMidRound;
   final GroupGpsReading? seekerGroupGps;
   final GroupGpsReading? hiderGroupGps;
   final List<LobbyPlayer> players;
@@ -213,6 +215,7 @@ class GameLobbyState {
     bool? debugModeEnabled,
     bool? gpsSharingEnabled,
     bool? gpsSharingOptedOut,
+    bool? joinedMidRound,
     GroupGpsReading? seekerGroupGps,
     bool clearSeekerGps = false,
     GroupGpsReading? hiderGroupGps,
@@ -233,6 +236,7 @@ class GameLobbyState {
         debugModeEnabled: debugModeEnabled ?? this.debugModeEnabled,
         gpsSharingEnabled: gpsSharingEnabled ?? this.gpsSharingEnabled,
         gpsSharingOptedOut: gpsSharingOptedOut ?? this.gpsSharingOptedOut,
+        joinedMidRound: joinedMidRound ?? this.joinedMidRound,
         seekerGroupGps:
             clearSeekerGps ? null : (seekerGroupGps ?? this.seekerGroupGps),
         hiderGroupGps:
@@ -253,6 +257,7 @@ class GameLobbyState {
         'debugModeEnabled': debugModeEnabled,
         if (gpsSharingEnabled) 'gpsSharingEnabled': true,
         if (gpsSharingOptedOut) 'gpsSharingOptedOut': true,
+        if (joinedMidRound) 'joinedMidRound': true,
         'seekerGroupGps': seekerGroupGps?.toJson(),
         'hiderGroupGps': hiderGroupGps?.toJson(),
         'players': players.map((p) => p.toJson()).toList(),
@@ -278,6 +283,7 @@ class GameLobbyState {
         debugModeEnabled: json['debugModeEnabled'] as bool? ?? false,
         gpsSharingEnabled: json['gpsSharingEnabled'] as bool? ?? false,
         gpsSharingOptedOut: json['gpsSharingOptedOut'] as bool? ?? false,
+        joinedMidRound: json['joinedMidRound'] as bool? ?? false,
         seekerGroupGps: json['seekerGroupGps'] != null
             ? GroupGpsReading.fromJson(
                 json['seekerGroupGps'] as Map<String, dynamic>,

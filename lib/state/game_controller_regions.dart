@@ -487,6 +487,7 @@ mixin _GameControllerRegions on _GameControllerBase {
 
   Future<StationFetchResult> fetchStationsInRegion({
     bool? includeSubwayAndLightRail,
+    StationCategoryFilter? filter,
   }) async {
     if (isSetupLocked) {
       return const StationFetchResult.failure(
@@ -496,21 +497,62 @@ mixin _GameControllerRegions on _GameControllerBase {
     if (includeSubwayAndLightRail != null) {
       _includeSubwayAndLightRail = includeSubwayAndLightRail;
     }
+    final effectiveFilter = filter ??
+        (_includeSubwayAndLightRail
+            ? StationCategoryFilter.all
+            : StationCategoryFilter.railOnly);
     _isFetchingStations = true;
     _stationFetchError = null;
     notifyListeners();
 
     final result = await _stationService.fetchStationsInRegions(
       _activeGame.effectiveRegionPolygons,
-      includeSubwayAndLightRail: _includeSubwayAndLightRail,
+      includeSubwayAndLightRail:
+          effectiveFilter != StationCategoryFilter.railOnly,
+      filter: effectiveFilter,
     );
 
     _isFetchingStations = false;
     if (result.isSuccess) {
       _stationsNeedsReload = false;
+      final List<TrainStation> mergedStations;
+      switch (effectiveFilter) {
+        case StationCategoryFilter.railOnly:
+          mergedStations = [
+            ...result.stations,
+            ..._activeGame.apiStations.where((s) => s.isSubwayOrLightRail),
+          ];
+          if (result.stations.isEmpty) {
+            _loadedEmptyRegionAspects.add('Train Stations');
+          } else {
+            _loadedEmptyRegionAspects.remove('Train Stations');
+          }
+        case StationCategoryFilter.subwayAndLightRailOnly:
+          final existingRail = _activeGame.apiStations
+              .where((s) => !s.isSubwayOrLightRail)
+              .toList();
+          final existingIds = existingRail.map((s) => s.id).toSet();
+          mergedStations = [
+            ...existingRail,
+            ...result.stations.where((s) => !existingIds.contains(s.id)),
+          ];
+          if (result.stations.isEmpty) {
+            _loadedEmptyRegionAspects.add('Subway & Light Rail');
+          } else {
+            _loadedEmptyRegionAspects.remove('Subway & Light Rail');
+          }
+        case StationCategoryFilter.all:
+          mergedStations = result.stations;
+          if (result.stations.any((s) => !s.isSubwayOrLightRail)) {
+            _loadedEmptyRegionAspects.remove('Train Stations');
+          }
+          if (result.stations.any((s) => s.isSubwayOrLightRail)) {
+            _loadedEmptyRegionAspects.remove('Subway & Light Rail');
+          }
+      }
       await _updateActiveGame(
         _activeGame.copyWith(
-          apiStations: result.stations,
+          apiStations: mergedStations,
           stationsFetchedAt: DateTime.now(),
           showStationsOnMap: true,
         ),
@@ -522,6 +564,11 @@ mixin _GameControllerRegions on _GameControllerBase {
     notifyListeners();
     return result;
   }
+
+  Future<StationFetchResult> fetchSubwayAndLightRailInRegion() =>
+      fetchStationsInRegion(
+        filter: StationCategoryFilter.subwayAndLightRailOnly,
+      );
 
   Future<void> setStationSourceMode(StationSourceMode mode) async {
     if (isSetupLocked) return;
@@ -1121,12 +1168,15 @@ mixin _GameControllerRegions on _GameControllerBase {
   @override
   Future<RegionDataLoadResult> loadSelectedRegionData({
     bool includeStations = false,
+    bool includeSubwayAndLightRail = false,
     bool includeDistricts = false,
     List<MeasuringCategory> landmarkCategories = const [],
     bool onlyMissing = true,
   }) async {
     final needStations =
         includeStations && (!onlyMissing || !isTrainStationsLoadedForRegion);
+    final needSubwayLightRail = includeSubwayAndLightRail &&
+        (!onlyMissing || !isSubwayLightRailLoadedForRegion);
     final needDistricts =
         includeDistricts && (!onlyMissing || !isDistrictsLoadedForRegion);
     final neededLandmarks = onlyMissing
@@ -1136,6 +1186,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         : List<MeasuringCategory>.from(landmarkCategories);
 
     final total = (needStations ? 1 : 0) +
+        (needSubwayLightRail ? 1 : 0) +
         (needDistricts ? 1 : 0) +
         neededLandmarks.length;
     if (isSetupLocked || !_activeGame.hasGameArea || total == 0) {
@@ -1148,6 +1199,7 @@ mixin _GameControllerRegions on _GameControllerBase {
     notifyListeners();
 
     int? stationsFetched;
+    int? subwayLightRailFetched;
     int? districtsFetched;
     final landmarkResults = <MeasuringCategory, LandmarkFetchResult>{};
     final errors = <String>[];
@@ -1161,11 +1213,33 @@ mixin _GameControllerRegions on _GameControllerBase {
         _regionDataLoadStatus = 'Loading Train Stations ($stepIndex/$total)...';
         notifyListeners();
 
-        final res = await fetchStationsInRegion();
+        final res = await fetchStationsInRegion(
+          filter: StationCategoryFilter.railOnly,
+        );
         if (res.isSuccess) {
           stationsFetched = res.stations.length;
         } else if (res.errorMessage != null) {
           errors.add('Train Stations: ${res.errorMessage}');
+        }
+        lastWasOsmCall = true;
+        notifyListeners();
+      }
+
+      if (needSubwayLightRail) {
+        if (lastWasOsmCall) {
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+        }
+        stepIndex++;
+        _regionDataCurrentAspect = 'Subway & Light Rail';
+        _regionDataLoadStatus =
+            'Loading Subway & Light Rail ($stepIndex/$total)...';
+        notifyListeners();
+
+        final res = await fetchSubwayAndLightRailInRegion();
+        if (res.isSuccess) {
+          subwayLightRailFetched = res.stations.length;
+        } else if (res.errorMessage != null) {
+          errors.add('Subway & Light Rail: ${res.errorMessage}');
         }
         lastWasOsmCall = true;
         notifyListeners();
@@ -1300,6 +1374,7 @@ mixin _GameControllerRegions on _GameControllerBase {
 
     return RegionDataLoadResult(
       stationsFetched: stationsFetched,
+      subwayLightRailFetched: subwayLightRailFetched,
       districtsFetched: districtsFetched,
       landmarkResults: landmarkResults,
       errors: errors,

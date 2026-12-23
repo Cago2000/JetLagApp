@@ -640,5 +640,91 @@ BadLat, 95.0, 8.5
 
       controller.dispose();
     });
+
+    test(
+        'loadSelectedRegionData loads rail and subway/light rail separately and counts them together',
+        () async {
+      final mockClient = MockClient((request) async {
+        final elements = [
+          {
+            'type': 'node',
+            'id': 101,
+            'lat': 47.3779,
+            'lon': 8.5402,
+            'tags': {'name': 'Zurich HB', 'railway': 'station'},
+          },
+          {
+            'type': 'node',
+            'id': 201,
+            'lat': 47.3780,
+            'lon': 8.5420,
+            'tags': {
+              'name': 'Central U-Bahn',
+              'railway': 'station',
+              'station': 'subway',
+            },
+          },
+          {
+            'type': 'node',
+            'id': 202,
+            'lat': 47.3750,
+            'lon': 8.5380,
+            'tags': {
+              'name': 'West Light Rail',
+              'railway': 'station',
+              'station': 'light_rail',
+            },
+          },
+        ];
+        return http.Response(
+          jsonEncode({'elements': elements}),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final controller = GameController(
+        locationService: _FakeLocationService(),
+        stationService: TrainStationService(client: mockClient),
+      );
+      await controller.initialize();
+      await controller.setPresetCircleGameArea(center, 10000);
+
+      final railRes = await controller.loadSelectedRegionData(
+        includeStations: true,
+        includeSubwayAndLightRail: false,
+        includeDistricts: false,
+        landmarkCategories: const [],
+      );
+      expect(railRes.stationsFetched, 1);
+      expect(railRes.subwayLightRailFetched, isNull);
+      expect(controller.isTrainStationsLoadedForRegion, isTrue);
+      expect(controller.isSubwayLightRailLoadedForRegion, isFalse);
+      expect(controller.railStationCount, 1);
+      expect(controller.subwayLightRailStationCount, 0);
+      expect(controller.activeStations.length, 1);
+
+      final subwayRes = await controller.loadSelectedRegionData(
+        includeStations: false,
+        includeSubwayAndLightRail: true,
+        includeDistricts: false,
+        landmarkCategories: const [],
+      );
+      expect(subwayRes.stationsFetched, isNull);
+      expect(subwayRes.subwayLightRailFetched, 2);
+      expect(controller.isTrainStationsLoadedForRegion, isTrue);
+      expect(controller.isSubwayLightRailLoadedForRegion, isTrue);
+      expect(controller.railStationCount, 1);
+      expect(controller.subwayLightRailStationCount, 2);
+      expect(controller.activeStations.length, 3);
+      expect(
+        controller.activeGame.apiStations
+            .where((s) => s.isSubwayOrLightRail)
+            .length,
+        2,
+      );
+
+      controller.dispose();
+    });
   });
 }

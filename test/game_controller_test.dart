@@ -818,4 +818,27 @@ void main() {
     expect(loaded.games.last.id, 'g1');
     expect(loaded.games.last.gameAreaPoints.length, 3);
   });
+
+  test('Thermometer questions cannot be randomized', () async {
+    final controller = GameController(locationService: _FakeLocationService());
+    await controller.initialize();
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      10000,
+    );
+    controller.setDebugDisableQuestionWait(true);
+    await controller.setRole(PlayerRole.hider);
+    await controller.addThermometerQuestion(
+      start: const GeoPoint(47.3769, 8.5417),
+      end: const GeoPoint(47.3869, 8.5417),
+      isHotter: true,
+      targetDistanceMeters: 800,
+      isAwaitingHiderGps: true,
+    );
+    final thermo = controller.activeGame.questions.single;
+    expect(controller.canRandomizeQuestion(thermo), isFalse);
+    final replacement = await controller.randomizeQuestion(thermo.id);
+    expect(replacement, isNull);
+    controller.dispose();
+  });
 }

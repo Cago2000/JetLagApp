@@ -71,12 +71,14 @@ enum MatchingPreviewMode {
 class RegionDataLoadResult {
   const RegionDataLoadResult({
     this.stationsFetched,
+    this.subwayLightRailFetched,
     this.districtsFetched,
     this.landmarkResults = const {},
     this.errors = const [],
   });
 
   final int? stationsFetched;
+  final int? subwayLightRailFetched;
   final int? districtsFetched;
   final Map<MeasuringCategory, LandmarkFetchResult> landmarkResults;
   final List<String> errors;
@@ -910,7 +912,19 @@ abstract class _GameControllerBase extends ChangeNotifier {
       List.unmodifiable(_cachedRegions);
 
   bool get isTrainStationsLoadedForRegion =>
-      _activeGame.apiStations.isNotEmpty && !_stationsNeedsReload;
+      (_activeGame.apiStations.any((s) => !s.isSubwayOrLightRail) ||
+          _loadedEmptyRegionAspects.contains('Train Stations')) &&
+      !_stationsNeedsReload;
+
+  bool get isSubwayLightRailLoadedForRegion =>
+      _activeGame.apiStations.any((s) => s.isSubwayOrLightRail) ||
+      _loadedEmptyRegionAspects.contains('Subway & Light Rail');
+
+  int get railStationCount =>
+      _activeGame.apiStations.where((s) => !s.isSubwayOrLightRail).length;
+
+  int get subwayLightRailStationCount =>
+      _activeGame.apiStations.where((s) => s.isSubwayOrLightRail).length;
 
   bool get isDistrictsLoadedForRegion =>
       _activeGame.districts.isNotEmpty ||
@@ -951,7 +965,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
       _activeGame.phase == GamePhase.playing ||
       _activeGame.phase == GamePhase.endingRound;
   bool get isPlayerNameLocked =>
-      _activeGame.lobby.enabled && hasFirstRoundStarted;
+      _activeGame.lobby.enabled &&
+      hasFirstRoundStarted &&
+      !_activeGame.lobby.joinedMidRound;
   bool get isRoomCodeLocked =>
       _activeGame.lobby.enabled && hasFirstRoundStarted;
   bool get canHostStartGame =>
@@ -1472,6 +1488,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   DistrictBoundary? findCityForPoint(GeoPoint point);
   Future<RegionDataLoadResult> loadSelectedRegionData({
     bool includeStations = false,
+    bool includeSubwayAndLightRail = false,
     bool includeDistricts = false,
     List<MeasuringCategory> landmarkCategories = const [],
     bool onlyMissing = true,

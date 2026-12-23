@@ -122,6 +122,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
   String _trackedGameId = '';
   bool _previewMapReady = false;
   late bool _loadTrainStations;
+  bool _loadSubwayLightRail = false;
   bool _loadDistricts = true;
   final Set<MeasuringCategory> _selectedLandmarkCategories = {
     MeasuringCategory.hospital,
@@ -779,11 +780,13 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                         Builder(
                           builder: (context) {
                             final allSelected = _loadTrainStations &&
+                                _loadSubwayLightRail &&
                                 _loadDistricts &&
                                 _selectedLandmarkCategories.length ==
                                     LandmarkSearchService
                                         .preloadableCategories.length;
                             final noneSelected = !_loadTrainStations &&
+                                !_loadSubwayLightRail &&
                                 !_loadDistricts &&
                                 _selectedLandmarkCategories.isEmpty;
                             final selectedSet = allSelected
@@ -830,6 +833,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                           setState(() {
                                             if (pickAll) {
                                               _loadTrainStations = true;
+                                              _loadSubwayLightRail = true;
                                               _loadDistricts = true;
                                               _selectedLandmarkCategories
                                                 ..clear()
@@ -839,6 +843,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                                 );
                                             } else {
                                               _loadTrainStations = false;
+                                              _loadSubwayLightRail = false;
                                               _loadDistricts = false;
                                               _selectedLandmarkCategories
                                                   .clear();
@@ -857,9 +862,10 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                         _buildDataFilterChip(
                           cs: cs,
                           isDark: isDark,
-                          label: game.apiStations.isEmpty
-                              ? 'Train Stations'
-                              : 'Train Stations (${game.apiStations.length})',
+                          label: widget
+                                  .controller.isTrainStationsLoadedForRegion
+                              ? 'Train Stations (${widget.controller.railStationCount})'
+                              : 'Train Stations',
                           selected: _loadTrainStations,
                           isActiveNow:
                               widget.controller.regionDataCurrentAspect ==
@@ -868,6 +874,23 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                               ? null
                               : (val) =>
                                   setState(() => _loadTrainStations = val),
+                        ),
+                        const SizedBox(height: 6),
+                        _buildDataFilterChip(
+                          cs: cs,
+                          isDark: isDark,
+                          label: widget
+                                  .controller.isSubwayLightRailLoadedForRegion
+                              ? 'Subway & Light Rail (${widget.controller.subwayLightRailStationCount})'
+                              : 'Subway & Light Rail',
+                          selected: _loadSubwayLightRail,
+                          isActiveNow:
+                              widget.controller.regionDataCurrentAspect ==
+                                  'Subway & Light Rail',
+                          onSelected: widget.controller.isLoadingRegionData
+                              ? null
+                              : (val) =>
+                                  setState(() => _loadSubwayLightRail = val),
                         ),
                         const SizedBox(height: 6),
                         _buildDataFilterChip(
@@ -886,25 +909,6 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                         ),
                       ],
                     ),
-                    if (_loadTrainStations) ...[
-                      const SizedBox(height: 4),
-                      CheckboxListTile(
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        controlAffinity: ListTileControlAffinity.leading,
-                        title: Text(
-                          'Include subway & light rail stations',
-                          style: isDark
-                              ? const TextStyle(color: Colors.white)
-                              : null,
-                        ),
-                        value: widget.controller.includeSubwayAndLightRail,
-                        onChanged: widget.controller.isLoadingRegionData
-                            ? null
-                            : (val) => widget.controller
-                                .setIncludeSubwayAndLightRail(val ?? false),
-                      ),
-                    ],
                     const SizedBox(height: 10),
                     Text(
                       'Landmarks & Terrain',
@@ -976,12 +980,19 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                     Builder(
                       builder: (context) {
                         final includeStations = _loadTrainStations;
+                        final includeSubway = _loadSubwayLightRail;
                         final selectedCount = (includeStations ? 1 : 0) +
+                            (includeSubway ? 1 : 0) +
                             (_loadDistricts ? 1 : 0) +
                             _selectedLandmarkCategories.length;
                         final missingCount = (includeStations &&
                                     !widget.controller
                                         .isTrainStationsLoadedForRegion
+                                ? 1
+                                : 0) +
+                            (includeSubway &&
+                                    !widget.controller
+                                        .isSubwayLightRailLoadedForRegion
                                 ? 1
                                 : 0) +
                             (_loadDistricts &&
@@ -1000,6 +1011,9 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                             game.cachedLandmarks.isNotEmpty ||
                             game.waterFeatures.isNotEmpty ||
                             game.hasElevationGrid ||
+                            widget.controller.isTrainStationsLoadedForRegion ||
+                            widget.controller
+                                .isSubwayLightRailLoadedForRegion ||
                             widget.controller.isDistrictsLoadedForRegion ||
                             widget.controller
                                 .isLandmarkCategoryLoadedForRegion(
@@ -1027,6 +1041,8 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                         final res = await widget.controller
                                             .loadSelectedRegionData(
                                           includeStations: includeStations,
+                                          includeSubwayAndLightRail:
+                                              includeSubway,
                                           includeDistricts: _loadDistricts,
                                           landmarkCategories:
                                               _selectedLandmarkCategories
@@ -1038,6 +1054,12 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                         if (res.stationsFetched != null) {
                                           parts.add(
                                             '${res.stationsFetched} stations',
+                                          );
+                                        }
+                                        if (res.subwayLightRailFetched !=
+                                            null) {
+                                          parts.add(
+                                            '${res.subwayLightRailFetched} subway & light rail',
                                           );
                                         }
                                         if (res.districtsFetched != null) {

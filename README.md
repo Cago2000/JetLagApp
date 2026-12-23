@@ -2,24 +2,50 @@
 
 A Flutter mobile companion app (Android & iOS) for playing **Jet Lag: The Game — Hide & Seek** using metric units (`m` / `km`), inspired by the home-game ruleset on [lifack.ch](https://www.lifack.ch/).
 
-Powered by **OpenStreetMap** (`flutter_map`), so **no API key, billing account, or subscription is required**.
+Powered by **OpenStreetMap** (`flutter_map`), **AWS Open Elevation Tiles (Terrarium)**, and **Firebase Realtime Database** live sync.
 
 ## Features
 
-- **Interactive Map Region Elimination**:
-  - Draw a custom **Game Area** polygon on the map or pick a quick metric circle (`5 km`, `15 km`, `50 km`).
-  - Automatically computes and shades the **eliminated regions** (red) vs. **remaining valid hiding zone** (teal outline, supporting holes and split polygons).
-- **Trackable Question Types**:
-  - **Radar**: Mark center via GPS or map tap, choose metric presets (`400 m` – `160 km`) or custom radius, and apply **YES (Inside)** or **NO (Outside)**.
-  - **Thermometer**: Mark Start (`A`) and End (`B`) via GPS or map tap, check traveled metric distance against preset thresholds, draw the dashed perpendicular bisector, and apply **HOTTER** or **COLDER**.
-  - **Measuring**: Mark Seeker position and one or more Landmark pins (rail station, commercial airport, border, coastline, etc.) and apply **CLOSER** or **FURTHER**.
-- **Hiding Zone Marker**: Place the Hider's transit station to visualize the `500 m` (Small/Medium) or `1 km` (Large) hiding zone radius.
-- **Question Log & Local Persistence**: Toggle questions on/off for what-if analysis, undo, delete, and save/switch multiple games locally.
-- **Timers & Card Hand Tracker**: Run stopwatch, Hiding Period timer (`30 / 60 / 180 min` by game scale), Question Response timer (`5 / 10 / 15 / 20 min`), and Hider card/curse tracker.
+- **Multiplayer Lobby & Live Sync (Firebase RTDB)**:
+  - Host or join rooms using a 4-digit room code or invite QR/link with real-time Server-Sent Events (SSE) streaming and automatic fallback.
+  - Team rosters with **Hider** / **Seeker** roles, lead Hider zone selection, late-joiner support (name editable until a player finishes their first round), and round-over team rotation.
+  - Background/foreground GPS tracking and automatic answer evaluation (respecting Seeker privacy until answers are revealed).
+  - Persistent ongoing push notifications with interactive quick actions (**Send Answer**, **Wait**, **Veto**, **Randomize**), plus in-app popups for incoming questions, answers, vetoed/randomized replacements, and curses.
 
-## Running
+- **Unified Game Setup & Region Data Caching**:
+  - Search and combine **City / Region boundaries**, draw a custom polygon, or pick a metric radius circle.
+  - Single-button **Load Region Data** loader with per-aspect toggles, live progress indicator, and missing-only retry:
+    - **Train Stations** (heavy rail) and **Subway & Light Rail** as separate toggleable items that count together as the active station list.
+    - **Districts** (for District Matching).
+    - **Landmarks & Terrain**: Airports, Parks, Mountains/Peaks, Hospitals, Museums, Libraries, Movie Theaters, Zoos, Aquariums, Amusement Parks, **Coastline / Major Body of Water**, and **Sea Level** (Terrarium ~10 m elevation tiles with smoothed Marching Squares contours).
+  - Game sizes (**Small**, **Medium**, **Large**, **Custom**) with customizable hiding timer, hiding zone radius, and per-question toggles.
+
+- **Interactive Map Region Elimination**:
+  - Automatically computes and shades **eliminated regions** vs. **remaining valid hiding zone** (supporting holes, split polygons, and open water polylines).
+  - Marks valid vs. eliminated transit stations using **hiding-zone circle overlap** (stations outside the remaining boundary stay possible if their hiding zone still overlaps).
+  - Includes north-pointing compass, live GPS centering, layer toggles, and Endgame station zone mode for Seekers.
+
+- **Question Types**:
+  - **Radar**: Preset radii (`400 m` – `160 km`) or custom radius (`YES` / `NO`).
+  - **Thermometer**: Start (`A`) and End (`B`) via GPS or map tap, perpendicular bisector clipping (`HOTTER` / `COLDER`). *(Cannot be randomized.)*
+  - **Measuring**: Distance comparisons against loaded landmarks, **City Border**, **Coastline / Major Body of Water** (lakes, major rivers, coastlines), and **Sea Level** (`LOWER` / `HIGHER`).
+  - **Matching**: Nearest landmark, **City / District**, **Commercial Airport**, and **Station Name Length** (`SAME` / `DIFFERENT`).
+  - **Tentacles**: Nearest in-range landmark within category radius (greys out unloaded or out-of-range categories).
+  - **Photo**: Guided photo question prompts with response timer limits.
+
+- **Timers, Powerups & Curses**:
+  - Hiding Period timer, Question Response timer, and Round stopwatch.
+  - **Veto** and **Randomize** powerup token tracking and two-step confirmations.
+  - **Curse** cards synced live to Seekers with push notifications and in-app popups.
+
+- **Themes & UI**:
+  - Supports Light, Dark, and **Jet Lag** dark-blue HUD themes.
+
+## Development
 
 ```bash
 flutter pub get
+flutter analyze
+flutter test
 flutter run
 ```

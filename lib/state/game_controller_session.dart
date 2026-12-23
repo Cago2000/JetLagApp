@@ -598,7 +598,10 @@ mixin _GameControllerSession on _GameControllerBase {
     final rotatedPlayers = GameLobbyState.rotateTeamsRoundRobin(
       currentLobby.players,
     ).map((p) => p.copyWith(updatedAtEpochMs: nowMs)).toList();
-    final nextLobby = currentLobby.copyWith(players: rotatedPlayers);
+    final nextLobby = currentLobby.copyWith(
+      players: rotatedPlayers,
+      joinedMidRound: false,
+    );
     final selfEntry = rotatedPlayers
         .where((p) => p.id == localPlayerId)
         .firstOrNull;

@@ -4963,6 +4963,77 @@ void main() {
       headlessHider.dispose();
       seeker.dispose();
     });
+
+    test(
+        'late-joiner entering mid-round can edit player name until the round finishes',
+        () async {
+      final roomMessages = <String>[];
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          roomMessages.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = roomMessages
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 95000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final host = GameController(
+        storage: _MemoryStorageService(),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await host.initialize();
+      await host.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.setRole(PlayerRole.hider);
+      await host.updateLobbyConfig(playerName: 'HostA');
+      await host.finishHostSetupAndOpenLobby(roomCode: 'JET-LATE');
+      await host.startGameFromLobby();
+      await host.completeHidingTimerNow();
+      await host.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      expect(host.phase, GamePhase.playing);
+      expect(host.isPlayerNameLocked, isTrue);
+
+      final lateJoiner = GameController(
+        storage: _MemoryStorageService(),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await lateJoiner.initialize();
+      final pulled = await lateJoiner.joinLobbyAndPullSetup(
+        'JET-LATE',
+        playerName: 'TempName',
+      );
+      expect(pulled.isSuccess, isTrue);
+      expect(lateJoiner.phase, GamePhase.playing);
+      expect(lateJoiner.lobby.joinedMidRound, isTrue);
+      expect(lateJoiner.isPlayerNameLocked, isFalse);
+
+      await lateJoiner.updateLobbyConfig(playerName: 'ChosenName');
+      expect(lateJoiner.lobby.playerName, 'ChosenName');
+
+      // Once the Hider ends the round and late-joiner syncs round_over, the name locks for future rounds.
+      await host.endRoundAndPrepareNextRound();
+      await lateJoiner.syncLobbyNow();
+      expect(lateJoiner.lobby.joinedMidRound, isFalse);
+      expect(lateJoiner.isPlayerNameLocked, isTrue);
+
+      host.dispose();
+      lateJoiner.dispose();
+    });
   });
 }
 

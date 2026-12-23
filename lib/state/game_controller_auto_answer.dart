@@ -1344,34 +1344,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
             );
           });
         }
-      case ThermometerQuestion t:
-        for (final dist in game.enabledThermometerPresetsMeters) {
-          if (t.targetDistanceMeters != null &&
-              (dist - t.targetDistanceMeters!).abs() <= 1.0) {
-            continue;
-          }
-          builders.add((waitMs, hiderPos) {
-            final isHotter = hiderPos != null &&
-                AutoAnswerEngine.evaluateThermometer(
-                  start: t.start,
-                  end: t.end,
-                  hiderPosition: hiderPos,
-                ).isHotter;
-            return ThermometerQuestion(
-              id: _uuid.v4(),
-              createdAt: createdAt,
-              isActive: true,
-              start: t.start,
-              end: t.end,
-              isHotter: isHotter,
-              targetDistanceMeters: dist,
-              answerAvailableAtEpochMs: waitMs,
-              isAwaitingHiderGps: hiderPos == null,
-              questionKey: TrackedQuestion.thermometerCostKey(dist),
-              isRandomizedReplacement: true,
-            );
-          });
-        }
+      case ThermometerQuestion _:
+        // Thermometer questions cannot be randomized (endpoints depend on movement).
+        break;
       case MeasuringQuestion m:
         final seeker = effectiveSeekerGroupLocation ?? m.seekerPosition;
         for (final cat in game.availableMeasuringCategories) {
