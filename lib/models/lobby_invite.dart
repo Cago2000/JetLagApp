@@ -12,8 +12,14 @@ class LobbyInvite {
 
   static const String scheme = 'jetlag';
   static const String host = 'join';
-  static const String webShareHost = 'your-project.web.app';
-  static const String webShareAltHost = 'your-project.firebaseapp.com';
+  static const String webShareHost = String.fromEnvironment(
+    'FIREBASE_INVITE_HOST',
+    defaultValue: 'your-project.web.app',
+  );
+  static const String webShareAltHost = String.fromEnvironment(
+    'FIREBASE_INVITE_ALT_HOST',
+    defaultValue: 'your-project.firebaseapp.com',
+  );
   static const String webSharePath = '/join';
   static const String webShareHtmlPath = '/join.html';
 

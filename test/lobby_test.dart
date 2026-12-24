@@ -11,7 +11,9 @@ import 'package:jetlag_app/models/lobby_invite.dart';
 import 'package:jetlag_app/models/lobby_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
 import 'package:jetlag_app/models/station_models.dart';
+import 'package:jetlag_app/services/background_lobby_service.dart';
 import 'package:jetlag_app/services/elevation_service.dart';
+import 'package:jetlag_app/services/firebase_security_service.dart';
 import 'package:jetlag_app/services/game_storage_service.dart';
 import 'package:jetlag_app/services/game_transfer_service.dart';
 import 'package:jetlag_app/services/landmark_search_service.dart';
@@ -4743,9 +4745,11 @@ void main() {
     test(
         'beginRoundOverTimeBonus skips time bonus wait page cleanly when no Hider is present',
         () async {
+      final mockClient = MockClient((_) async => http.Response('{}', 200));
       final controller = GameController(
         storage: _MemoryStorageService(),
         locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: mockClient),
         notificationService: _FakeNotificationService(),
       );
       await controller.initialize();
@@ -4965,6 +4969,119 @@ void main() {
     });
 
     test(
+        'BackgroundLocationReadiness parses native state and native location updates stream cleanly into controller',
+        () async {
+      final ready = BackgroundLocationReadiness.fromMap({
+        'hasLocationPermission': true,
+        'hasBackgroundLocationPermission': true,
+        'ignoringBatteryOptimizations': true,
+        'locationServiceEnabled': true,
+        'foregroundLocationServiceActive': true,
+      });
+      expect(ready, isNotNull);
+      expect(ready!.isFullyReadyForClosedAppGps, isTrue);
+
+      final missingBg = BackgroundLocationReadiness.fromMap({
+        'hasLocationPermission': true,
+        'hasBackgroundLocationPermission': false,
+        'ignoringBatteryOptimizations': false,
+        'locationServiceEnabled': true,
+        'foregroundLocationServiceActive': false,
+      });
+      expect(missingBg, isNotNull);
+      expect(missingBg!.isFullyReadyForClosedAppGps, isFalse);
+      expect(missingBg.needsBackgroundPermission, isTrue);
+      expect(missingBg.needsBatteryExemption, isTrue);
+
+      final client = MockClient((req) async {
+        if (req.method == 'PUT' && req.url.path.endsWith('/group_gps.json')) {
+          return http.Response('{}', 200);
+        }
+        return http.Response('{}', 200);
+      });
+
+      final bgGpsService = _HeadlessBgTestLocationService();
+      final controller = GameController(
+        lobbySyncService: LobbySyncService(client: client),
+        locationService: bgGpsService,
+        storage: _MemoryStorageService(),
+        notificationService: _FakeNotificationService(),
+        isHeadlessBackground: true,
+      );
+      await controller.initialize();
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        5000,
+      );
+      await controller.hostLobby(roomCode: 'NATV1');
+      await controller.completeSetup();
+      await controller.setRole(PlayerRole.hider, forceDebug: true);
+      await controller.setGpsSharingEnabled(true);
+      await pumpEventQueue(times: 20);
+      expect(controller.isBackgroundTrackingActive, isTrue);
+
+      // Stream error pauses stream and retries automatically instead of dying silently
+      bgGpsService.streamController.addError(StateError('transient gps error'));
+      await pumpEventQueue(times: 10);
+      expect(controller.locationError, contains('transient gps error'));
+
+      // Leaving lobby stops accepting any further background fixes
+      await controller.leaveLobby();
+      expect(controller.isBackgroundTrackingActive, isFalse);
+      controller.dispose();
+    });
+
+    test(
+        'background GPS continues broadcasting to an open Firebase lobby even when active slot is on Main Menu/setup',
+        () async {
+      final publishedUrls = <Uri>[];
+      final client = MockClient((req) async {
+        if (req.method == 'PUT' && req.url.path.contains('/gps/')) {
+          publishedUrls.add(req.url);
+        }
+        return http.Response('{}', 200);
+      });
+
+      final bgGpsService = _HeadlessBgTestLocationService();
+      final controller = GameController(
+        lobbySyncService: LobbySyncService(client: client),
+        locationService: bgGpsService,
+        storage: _MemoryStorageService(),
+        notificationService: _FakeNotificationService(),
+      );
+      await controller.initialize();
+      await controller.updateLobbyConfig(
+        relayBaseUrl: 'https://test-proj.firebasedatabase.app',
+      );
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        5000,
+      );
+      await controller.hostLobby(roomCode: 'MULTI1');
+      await controller.completeSetup();
+      await controller.setRole(PlayerRole.hider, forceDebug: true);
+
+      // Simulate starting another setup slot while MULTI1 stays open
+      await controller.beginHostSetupDraft();
+      expect(controller.phase, GamePhase.setup);
+      expect(controller.isBackgroundTrackingActive, isTrue);
+
+      publishedUrls.clear();
+      bgGpsService.streamController.add(const GeoPoint(47.3900, 8.5550));
+      await pumpEventQueue(times: 25);
+      expect(
+        publishedUrls.any(
+          (u) => u.path.endsWith('/rooms/jetlag-hs-multi1/gps/hider.json'),
+        ),
+        isTrue,
+      );
+
+      await controller.leaveLobbyByGameId(controller.activeLobbyGames.single.id);
+      expect(controller.isBackgroundTrackingActive, isFalse);
+      controller.dispose();
+    });
+
+    test(
         'late-joiner entering mid-round can edit player name until the round finishes',
         () async {
       final roomMessages = <String>[];
@@ -5033,6 +5150,207 @@ void main() {
 
       host.dispose();
       lateJoiner.dispose();
+    });
+
+    test(
+        'automatic syncLobbyNow keeps isManualSyncingLobby false while manual sync sets it true',
+        () async {
+      Completer<http.Response>? pendingPoll;
+      final client = MockClient((req) async {
+        final active = pendingPoll;
+        if (active != null && !active.isCompleted) {
+          return active.future;
+        }
+        return http.Response('{}', 200);
+      });
+      final controller = GameController(
+        storage: _MemoryStorageService(),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await controller.initialize();
+      await controller.updateLobbyConfig(
+        relayBaseUrl: 'https://test-proj.firebasedatabase.app',
+      );
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        5000,
+      );
+      await controller.hostLobby(roomCode: 'SYNC1');
+      await controller.completeSetup();
+
+      pendingPoll = Completer<http.Response>();
+      final autoFuture = controller.syncLobbyNow(fetchLocationFirst: false);
+      await pumpEventQueue(times: 5);
+      expect(controller.isSyncingLobby, isTrue);
+      expect(controller.isManualSyncingLobby, isFalse);
+
+      pendingPoll.complete(http.Response('{}', 200));
+      await autoFuture;
+      expect(controller.isSyncingLobby, isFalse);
+      expect(controller.isManualSyncingLobby, isFalse);
+
+      pendingPoll = Completer<http.Response>();
+      final manualFuture = controller.syncLobbyNow(
+        fetchLocationFirst: false,
+        forcePoll: true,
+        manual: true,
+      );
+      await pumpEventQueue(times: 5);
+      expect(controller.isSyncingLobby, isTrue);
+      expect(controller.isManualSyncingLobby, isTrue);
+
+      pendingPoll.complete(http.Response('{}', 200));
+      await manualFuture;
+      expect(controller.isSyncingLobby, isFalse);
+      expect(controller.isManualSyncingLobby, isFalse);
+
+      controller.dispose();
+    });
+
+    test(
+        'FirebaseSecurityService attaches auth & App Check tokens, hostUid, members/<uid>, and cleans membership on leave',
+        () async {
+      // Unconfigured SDK fails open cleanly in tests / before google-services.json.
+      final defaultSecurity = FirebaseSecurityService();
+      await defaultSecurity.initialize();
+      expect(defaultSecurity.isSdkConfigured, isFalse);
+      expect(await defaultSecurity.getAuthIdToken(), isNull);
+      expect(await defaultSecurity.getAppCheckToken(), isNull);
+
+      final recordedReqs = <({
+        String method,
+        Uri url,
+        Map<String, String> headers,
+        String body,
+      })>[];
+      const fbUrl = 'https://secure-test-default-rtdb.europe-west1.firebasedatabase.app';
+      final client = MockClient((req) async {
+        recordedReqs.add((
+          method: req.method,
+          url: req.url,
+          headers: Map<String, String>.from(req.headers),
+          body: req.body,
+        ));
+        return http.Response('{}', 200);
+      });
+
+      final hostSecurity = FirebaseSecurityService.fake(
+        uid: 'uid-host-1',
+        authTokenProvider: ({bool forceRefresh = false}) async => 'jwt-host-1',
+        appCheckTokenProvider: ({bool forceRefresh = false}) async =>
+            'appcheck-host-1',
+      );
+      final hostSync = LobbySyncService(
+        client: client,
+        firebaseSecurityService: hostSecurity,
+      );
+      final hostController = GameController(
+        storage: _MemoryStorageService(),
+        locationService: _FakeLocationService(),
+        firebaseSecurityService: hostSecurity,
+        lobbySyncService: hostSync,
+        notificationService: _FakeNotificationService(),
+      );
+      await hostController.initialize();
+      await hostController.updateLobbyConfig(relayBaseUrl: fbUrl);
+      await hostController.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        5000,
+      );
+      await hostController.hostLobby(roomCode: 'SECROOM123');
+      await hostController.completeSetup();
+
+      expect(
+        recordedReqs.any(
+          (r) =>
+              r.method == 'PUT' &&
+              r.url.path == '/rooms/jetlag-hs-secroom123/hostUid.json' &&
+              r.url.queryParameters['auth'] == 'jwt-host-1' &&
+              r.headers['X-Firebase-AppCheck'] == 'appcheck-host-1' &&
+              jsonDecode(r.body) == 'uid-host-1',
+        ),
+        isTrue,
+      );
+      expect(
+        recordedReqs.any(
+          (r) =>
+              r.method == 'PUT' &&
+              r.url.path ==
+                  '/rooms/jetlag-hs-secroom123/members/uid-host-1.json' &&
+              r.url.queryParameters['auth'] == 'jwt-host-1' &&
+              r.headers['X-Firebase-AppCheck'] == 'appcheck-host-1' &&
+              r.body == 'true',
+        ),
+        isTrue,
+      );
+      expect(
+        recordedReqs.any(
+          (r) =>
+              r.method == 'PUT' &&
+              r.url.path == '/rooms/jetlag-hs-secroom123/setup.json' &&
+              r.url.queryParameters['auth'] == 'jwt-host-1' &&
+              r.headers['X-Firebase-AppCheck'] == 'appcheck-host-1',
+        ),
+        isTrue,
+      );
+
+      // Guest poll registers /members/<guestUid> before polling /rooms/<room>.json.
+      recordedReqs.clear();
+      final guestSecurity = FirebaseSecurityService.fake(
+        uid: 'uid-guest-2',
+        authTokenProvider: ({bool forceRefresh = false}) async => 'jwt-guest-2',
+        appCheckTokenProvider: ({bool forceRefresh = false}) async =>
+            'appcheck-guest-2',
+      );
+      final guestSync = LobbySyncService(
+        client: client,
+        firebaseSecurityService: guestSecurity,
+      );
+      final pollRes = await guestSync.pollRoom(
+        roomCode: 'SECROOM123',
+        relayBaseUrl: fbUrl,
+      );
+      expect(pollRes.isSuccess, isTrue);
+      final memberIdx = recordedReqs.indexWhere(
+        (r) =>
+            r.method == 'PUT' &&
+            r.url.path == '/rooms/jetlag-hs-secroom123/members/uid-guest-2.json',
+      );
+      final getIdx = recordedReqs.indexWhere(
+        (r) =>
+            r.method == 'GET' &&
+            r.url.path == '/rooms/jetlag-hs-secroom123.json',
+      );
+      expect(memberIdx, greaterThanOrEqualTo(0));
+      expect(getIdx, greaterThan(memberIdx));
+      expect(recordedReqs[memberIdx].url.queryParameters['auth'], 'jwt-guest-2');
+      expect(
+        recordedReqs[memberIdx].headers['X-Firebase-AppCheck'],
+        'appcheck-guest-2',
+      );
+      expect(recordedReqs[getIdx].url.queryParameters['auth'], 'jwt-guest-2');
+      expect(
+        recordedReqs[getIdx].headers['X-Firebase-AppCheck'],
+        'appcheck-guest-2',
+      );
+
+      // Leaving removes host membership node with auth & App Check headers.
+      recordedReqs.clear();
+      await hostController.leaveLobby();
+      expect(
+        recordedReqs.any(
+          (r) =>
+              r.method == 'DELETE' &&
+              r.url.path ==
+                  '/rooms/jetlag-hs-secroom123/members/uid-host-1.json' &&
+              r.url.queryParameters['auth'] == 'jwt-host-1' &&
+              r.headers['X-Firebase-AppCheck'] == 'appcheck-host-1',
+        ),
+        isTrue,
+      );
+
+      hostController.dispose();
     });
   });
 }

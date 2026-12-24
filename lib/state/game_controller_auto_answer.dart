@@ -1261,7 +1261,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
 
     GeoPoint? hiderPos = effectiveHiderGroupLocation;
     if (target.isAwaitingHiderGps && outcome == null && hiderPos == null) {
-      hiderPos = await fetchCurrentLocation();
+      hiderPos = await fetchCurrentLocation(silent: true);
       if (hiderPos == null) return false;
     }
 

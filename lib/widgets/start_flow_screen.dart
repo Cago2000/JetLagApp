@@ -615,10 +615,10 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                                   padding:
                                       const EdgeInsets.symmetric(vertical: 12),
                                 ),
-                                onPressed: controller.isSyncingLobby
+                                onPressed: controller.isManualSyncingLobby
                                     ? null
                                     : _joinAndEnterLobby,
-                                icon: controller.isSyncingLobby
+                                icon: controller.isManualSyncingLobby
                                     ? const SizedBox(
                                         width: 16,
                                         height: 16,

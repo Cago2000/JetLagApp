@@ -67,6 +67,10 @@ class SettingsTab extends StatelessWidget {
                   ),
                 ),
               ),
+              const Padding(
+                padding: EdgeInsets.only(top: 12),
+                child: BackgroundReadinessBanner(),
+              ),
               ],
               if (showDebugModeSetting &&
                   controller.lobby.enabled &&

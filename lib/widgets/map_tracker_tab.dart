@@ -456,9 +456,11 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                       widget.controller.setActiveTool(MapPlacementTool.mockGps);
                     },
                     showSyncButton: widget.controller.lobby.enabled,
-                    isSyncingLobby: widget.controller.isSyncingLobby,
-                    onSyncLobby: () =>
-                        widget.controller.syncLobbyNow(forcePoll: true),
+                    isSyncingLobby: widget.controller.isManualSyncingLobby,
+                    onSyncLobby: () => widget.controller.syncLobbyNow(
+                      forcePoll: true,
+                      manual: true,
+                    ),
                     roundElapsedSecondsProvider: () =>
                         widget.controller.effectiveRunElapsedSeconds,
                     clockTickListenable: widget.controller.clockTickListenable,

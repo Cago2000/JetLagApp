@@ -89,19 +89,17 @@ class LocationService {
   }
 
   /// Reads GPS without prompting for permissions (safe for closed-app /
-  /// headless background sync), falling back to Android's native foreground
-  /// service LocationManager if Geolocator fails without an attached Activity.
+  /// headless background sync), checking Android's continuous native foreground
+  /// service LocationManager first before falling back to Geolocator.
   Future<LocationResult> getBackgroundLocation() async {
     if (!await hasLocationPermission()) {
       return const LocationResult.failure('Location permission denied.');
     }
-    final res = await getCurrentLocation();
-    if (res.isSuccess) return res;
     final nativePoint = await BackgroundLobbyService.getBackgroundLocation();
     if (nativePoint != null) {
       return LocationResult.success(nativePoint);
     }
-    return res;
+    return getCurrentLocation();
   }
 
   /// Starts a continuous GPS stream during an active live game.

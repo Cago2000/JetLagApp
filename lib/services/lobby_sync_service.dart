@@ -8,6 +8,7 @@ import '../models/game_models.dart';
 import '../models/geo_models.dart';
 import '../models/lobby_models.dart';
 import '../models/question_models.dart';
+import 'firebase_security_service.dart';
 import 'game_transfer_service.dart';
 
 class LobbyPublishResult {
@@ -219,6 +220,7 @@ class LobbySyncService {
     http.Client? client,
     this.streamClientFactory,
     GameTransferService? transferService,
+    this.firebaseSecurityService,
   })  : _client = client ?? http.Client(),
         _hasCustomClient = client != null,
         _transferService = transferService ?? GameTransferService();
@@ -227,7 +229,10 @@ class LobbySyncService {
   final bool _hasCustomClient;
   final http.Client Function()? streamClientFactory;
   final GameTransferService _transferService;
+  final FirebaseSecurityService? firebaseSecurityService;
   final Map<String, Map<String, dynamic>> _attachmentCache = {};
+  final Set<String> _claimedHostRoomKeys = <String>{};
+  final Set<String> _joinedMemberRoomKeys = <String>{};
 
   /// Whether opening a dedicated live SSE socket is supported (disabled when
   /// tests inject a custom mock `http.Client` without a `streamClientFactory`).
@@ -302,6 +307,228 @@ class LobbySyncService {
     );
   }
 
+  String _roomCacheKey(String relayBaseUrl, String roomCode, String uid) {
+    final base = relayBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    return '$base|${topicForRoom(roomCode)}|$uid';
+  }
+
+  void _invalidateRoomMembershipCache(String relayBaseUrl, String roomCode) {
+    final prefix =
+        '${relayBaseUrl.trim().replaceAll(RegExp(r'/+$'), '')}|${topicForRoom(roomCode)}|';
+    _claimedHostRoomKeys.removeWhere((k) => k.startsWith(prefix));
+    _joinedMemberRoomKeys.removeWhere((k) => k.startsWith(prefix));
+  }
+
+  Future<Uri> _authenticatedFirebaseUri(
+    String relayBaseUrl,
+    String roomCode, {
+    String subpath = '',
+  }) async {
+    final baseUri = _firebaseRoomUri(relayBaseUrl, roomCode, subpath: subpath);
+    final token = await firebaseSecurityService?.getAuthIdToken();
+    if (token == null || token.isEmpty) return baseUri;
+    return baseUri.replace(
+      queryParameters: {
+        ...baseUri.queryParameters,
+        'auth': token,
+      },
+    );
+  }
+
+  Future<Map<String, String>> _firebaseHeaders([
+    Map<String, String> base = const <String, String>{},
+  ]) async {
+    final headers = Map<String, String>.from(base);
+    final appCheckToken = await firebaseSecurityService?.getAppCheckToken();
+    if (appCheckToken != null && appCheckToken.isNotEmpty) {
+      headers['X-Firebase-AppCheck'] = appCheckToken;
+    }
+    return headers;
+  }
+
+  Future<String?> _resolvedFirebaseUid() async {
+    final security = firebaseSecurityService;
+    if (security == null) return null;
+    await security.initialize();
+    final uid = security.currentUid;
+    if (uid != null && uid.isNotEmpty) return uid;
+    await security.getAuthIdToken();
+    return security.currentUid;
+  }
+
+  /// Claims [hostUid] and [members/<uid>] for the current authenticated user
+  /// when hosting or taking over host role on Firebase RTDB.
+  Future<LobbyPublishResult> claimFirebaseRoomAsHost({
+    required String roomCode,
+    String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,
+  }) async {
+    if (roomCode.trim().isEmpty || !isFirebaseUrl(relayBaseUrl)) {
+      return const LobbyPublishResult.success();
+    }
+    final uid = await _resolvedFirebaseUid();
+    if (uid == null || uid.isEmpty) {
+      return const LobbyPublishResult.success();
+    }
+    final cacheKey = _roomCacheKey(relayBaseUrl, roomCode, uid);
+    if (_claimedHostRoomKeys.contains(cacheKey) &&
+        _joinedMemberRoomKeys.contains(cacheKey)) {
+      return const LobbyPublishResult.success();
+    }
+    try {
+      final hostHeaders = await _firebaseHeaders(const {
+        'Content-Type': 'application/json; charset=UTF-8',
+      });
+      final hostUri = await _authenticatedFirebaseUri(
+        relayBaseUrl,
+        roomCode,
+        subpath: 'hostUid',
+      );
+      final hostRes = await _client
+          .put(hostUri, headers: hostHeaders, body: jsonEncode(uid))
+          .timeout(const Duration(seconds: 8));
+      if (hostRes.statusCode == 429) {
+        final retry = _parseRetryAfterSeconds(hostRes);
+        return LobbyPublishResult.failure(
+          'Firebase rate-limited (HTTP 429). Retrying in ${retry}s.',
+          isRateLimited: true,
+          retryAfterSeconds: retry,
+        );
+      }
+      if (hostRes.statusCode == 401 || hostRes.statusCode == 403) {
+        _invalidateRoomMembershipCache(relayBaseUrl, roomCode);
+        return const LobbyPublishResult.failure(
+          'Firebase Database denied access (HTTP 401/403). Check your Realtime Database rules.',
+        );
+      }
+      if (hostRes.statusCode < 200 || hostRes.statusCode >= 300) {
+        return LobbyPublishResult.failure(
+          'Firebase host claim returned HTTP ${hostRes.statusCode}.',
+        );
+      }
+      _claimedHostRoomKeys.add(cacheKey);
+      if (!_joinedMemberRoomKeys.contains(cacheKey)) {
+        final memberRes = await _putMemberEntry(
+          relayBaseUrl: relayBaseUrl,
+          roomCode: roomCode,
+          uid: uid,
+          headers: hostHeaders,
+        );
+        if (!memberRes.isSuccess) return memberRes;
+        _joinedMemberRoomKeys.add(cacheKey);
+      }
+      return const LobbyPublishResult.success();
+    } catch (e) {
+      return LobbyPublishResult.failure('Firebase host claim failed: $e');
+    }
+  }
+
+  /// Registers the current authenticated user in `/rooms/<topic>/members/<uid>`
+  /// before polling or opening the SSE stream.
+  Future<LobbyPublishResult> ensureFirebaseRoomMembership({
+    required String roomCode,
+    String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,
+  }) async {
+    if (roomCode.trim().isEmpty || !isFirebaseUrl(relayBaseUrl)) {
+      return const LobbyPublishResult.success();
+    }
+    final uid = await _resolvedFirebaseUid();
+    if (uid == null || uid.isEmpty) {
+      return const LobbyPublishResult.success();
+    }
+    final cacheKey = _roomCacheKey(relayBaseUrl, roomCode, uid);
+    if (_joinedMemberRoomKeys.contains(cacheKey) ||
+        _claimedHostRoomKeys.contains(cacheKey)) {
+      return const LobbyPublishResult.success();
+    }
+    try {
+      final headers = await _firebaseHeaders(const {
+        'Content-Type': 'application/json; charset=UTF-8',
+      });
+      final res = await _putMemberEntry(
+        relayBaseUrl: relayBaseUrl,
+        roomCode: roomCode,
+        uid: uid,
+        headers: headers,
+      );
+      if (res.isSuccess) {
+        _joinedMemberRoomKeys.add(cacheKey);
+      }
+      return res;
+    } catch (e) {
+      return LobbyPublishResult.failure('Firebase room join failed: $e');
+    }
+  }
+
+  Future<LobbyPublishResult> _putMemberEntry({
+    required String relayBaseUrl,
+    required String roomCode,
+    required String uid,
+    required Map<String, String> headers,
+  }) async {
+    final memberUri = await _authenticatedFirebaseUri(
+      relayBaseUrl,
+      roomCode,
+      subpath: 'members/${_safeFirebaseKey(uid)}',
+    );
+    final res = await _client
+        .put(memberUri, headers: headers, body: 'true')
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode == 429) {
+      final retry = _parseRetryAfterSeconds(res);
+      return LobbyPublishResult.failure(
+        'Firebase rate-limited (HTTP 429). Retrying in ${retry}s.',
+        isRateLimited: true,
+        retryAfterSeconds: retry,
+      );
+    }
+    if (res.statusCode == 401 || res.statusCode == 403) {
+      _invalidateRoomMembershipCache(relayBaseUrl, roomCode);
+      return const LobbyPublishResult.failure(
+        'Firebase Database denied access (HTTP 401/403). Check your Realtime Database rules.',
+      );
+    }
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      return LobbyPublishResult.failure(
+        'Firebase membership check returned HTTP ${res.statusCode}.',
+      );
+    }
+    return const LobbyPublishResult.success();
+  }
+
+  /// Deletes the current authenticated user's `/members/<uid>` entry on leave.
+  Future<LobbyPublishResult> removeRoomMembership({
+    required String roomCode,
+    String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,
+  }) async {
+    if (roomCode.trim().isEmpty || !isFirebaseUrl(relayBaseUrl)) {
+      return const LobbyPublishResult.success();
+    }
+    _invalidateRoomMembershipCache(relayBaseUrl, roomCode);
+    final uid = await _resolvedFirebaseUid();
+    if (uid == null || uid.isEmpty) {
+      return const LobbyPublishResult.success();
+    }
+    try {
+      final headers = await _firebaseHeaders();
+      final uri = await _authenticatedFirebaseUri(
+        relayBaseUrl,
+        roomCode,
+        subpath: 'members/${_safeFirebaseKey(uid)}',
+      );
+      final res = await _client
+          .delete(uri, headers: headers)
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        return const LobbyPublishResult.success();
+      }
+      return LobbyPublishResult.failure(
+        'Member delete returned HTTP ${res.statusCode}.',
+      );
+    } catch (e) {
+      return LobbyPublishResult.failure('Member delete failed: $e');
+    }
+  }
+
   /// Opens a Firebase Realtime Database Server-Sent Events (SSE) stream on
   /// `/rooms/<topic>.json`, emitting a notification whenever any player writes
   /// GPS, presence, setup, questions, or control updates.
@@ -334,11 +561,21 @@ class LobbySyncService {
 
     Future<void>(() async {
       try {
+        final memberRes = await ensureFirebaseRoomMembership(
+          roomCode: roomCode,
+          relayBaseUrl: relayBaseUrl,
+        );
+        if (closed || !memberRes.isSuccess) {
+          closeAll();
+          return;
+        }
         streamClient = streamClientFactory?.call() ?? http.Client();
-        final uri = _firebaseRoomUri(relayBaseUrl, roomCode);
-        final req = http.Request('GET', uri)
-          ..headers['Accept'] = 'text/event-stream'
-          ..headers['Cache-Control'] = 'no-cache';
+        final uri = await _authenticatedFirebaseUri(relayBaseUrl, roomCode);
+        final headers = await _firebaseHeaders(const {
+          'Accept': 'text/event-stream',
+          'Cache-Control': 'no-cache',
+        });
+        final req = http.Request('GET', uri)..headers.addAll(headers);
         final response =
             await streamClient!.send(req).timeout(const Duration(seconds: 15));
         if (closed) return;
@@ -417,17 +654,18 @@ class LobbySyncService {
       };
       final payload = jsonEncode(bodyMap);
 
-      final res = isFirebaseUrl(relayBaseUrl)
+      final isFirebase = isFirebaseUrl(relayBaseUrl);
+      final res = isFirebase
           ? await _client
               .put(
-                _firebaseRoomUri(
+                await _authenticatedFirebaseUri(
                   relayBaseUrl,
                   roomCode,
                   subpath: 'gps/${team.name}',
                 ),
-                headers: const {
+                headers: await _firebaseHeaders(const {
                   'Content-Type': 'application/json; charset=UTF-8',
-                },
+                }),
                 body: payload,
               )
               .timeout(const Duration(seconds: 10))
@@ -477,13 +715,26 @@ class LobbySyncService {
         'data': setupJson,
       });
 
-      final res = isFirebaseUrl(relayBaseUrl)
+      final isFirebase = isFirebaseUrl(relayBaseUrl);
+      if (isFirebase) {
+        final claimRes = await claimFirebaseRoomAsHost(
+          roomCode: roomCode,
+          relayBaseUrl: relayBaseUrl,
+        );
+        if (!claimRes.isSuccess) return claimRes;
+      }
+
+      final res = isFirebase
           ? await _client
               .put(
-                _firebaseRoomUri(relayBaseUrl, roomCode, subpath: 'setup'),
-                headers: const {
+                await _authenticatedFirebaseUri(
+                  relayBaseUrl,
+                  roomCode,
+                  subpath: 'setup',
+                ),
+                headers: await _firebaseHeaders(const {
                   'Content-Type': 'application/json; charset=UTF-8',
-                },
+                }),
                 body: payload,
               )
               .timeout(const Duration(seconds: 15))
@@ -540,10 +791,14 @@ class LobbySyncService {
       final res = isFirebaseUrl(relayBaseUrl)
           ? await _client
               .put(
-                _firebaseRoomUri(relayBaseUrl, roomCode, subpath: 'questions'),
-                headers: const {
+                await _authenticatedFirebaseUri(
+                  relayBaseUrl,
+                  roomCode,
+                  subpath: 'questions',
+                ),
+                headers: await _firebaseHeaders(const {
                   'Content-Type': 'application/json; charset=UTF-8',
-                },
+                }),
                 body: payload,
               )
               .timeout(const Duration(seconds: 12))
@@ -598,10 +853,14 @@ class LobbySyncService {
       final res = isFirebaseUrl(relayBaseUrl)
           ? await _client
               .put(
-                _firebaseRoomUri(relayBaseUrl, roomCode, subpath: 'cards'),
-                headers: const {
+                await _authenticatedFirebaseUri(
+                  relayBaseUrl,
+                  roomCode,
+                  subpath: 'cards',
+                ),
+                headers: await _firebaseHeaders(const {
                   'Content-Type': 'application/json; charset=UTF-8',
-                },
+                }),
                 body: payload,
               )
               .timeout(const Duration(seconds: 12))
@@ -655,14 +914,14 @@ class LobbySyncService {
       final res = isFirebaseUrl(relayBaseUrl)
           ? await _client
               .put(
-                _firebaseRoomUri(
+                await _authenticatedFirebaseUri(
                   relayBaseUrl,
                   roomCode,
                   subpath: 'players/${_safeFirebaseKey(player.id)}',
                 ),
-                headers: const {
+                headers: await _firebaseHeaders(const {
                   'Content-Type': 'application/json; charset=UTF-8',
-                },
+                }),
                 body: jsonEncode(updatedPlayer.toJson()),
               )
               .timeout(const Duration(seconds: 10))
@@ -704,13 +963,20 @@ class LobbySyncService {
     try {
       final payload = jsonEncode(event.toJson());
       final isFirebase = isFirebaseUrl(relayBaseUrl);
+      final fbHeaders = isFirebase
+          ? await _firebaseHeaders(const {
+              'Content-Type': 'application/json; charset=UTF-8',
+            })
+          : const <String, String>{};
       final res = isFirebase
           ? await _client
               .post(
-                _firebaseRoomUri(relayBaseUrl, roomCode, subpath: 'controls'),
-                headers: const {
-                  'Content-Type': 'application/json; charset=UTF-8',
-                },
+                await _authenticatedFirebaseUri(
+                  relayBaseUrl,
+                  roomCode,
+                  subpath: 'controls',
+                ),
+                headers: fbHeaders,
                 body: payload,
               )
               .timeout(const Duration(seconds: 12))
@@ -728,28 +994,36 @@ class LobbySyncService {
           res.statusCode < 300) {
         // Clear previous round's questions & roster cleanly on Firebase RTDB.
         try {
+          final deleteHeaders = await _firebaseHeaders();
           await Future.wait([
             _client
                 .delete(
-                  _firebaseRoomUri(
+                  await _authenticatedFirebaseUri(
                     relayBaseUrl,
                     roomCode,
                     subpath: 'questions',
                   ),
+                  headers: deleteHeaders,
                 )
                 .timeout(const Duration(seconds: 6)),
             _client
                 .delete(
-                  _firebaseRoomUri(
+                  await _authenticatedFirebaseUri(
                     relayBaseUrl,
                     roomCode,
                     subpath: 'cards',
                   ),
+                  headers: deleteHeaders,
                 )
                 .timeout(const Duration(seconds: 6)),
             _client
                 .delete(
-                  _firebaseRoomUri(relayBaseUrl, roomCode, subpath: 'players'),
+                  await _authenticatedFirebaseUri(
+                    relayBaseUrl,
+                    roomCode,
+                    subpath: 'players',
+                  ),
+                  headers: deleteHeaders,
                 )
                 .timeout(const Duration(seconds: 6)),
           ]);
@@ -791,11 +1065,12 @@ class LobbySyncService {
     try {
       final res = await _client
           .delete(
-            _firebaseRoomUri(
+            await _authenticatedFirebaseUri(
               relayBaseUrl,
               roomCode,
               subpath: 'players/${_safeFirebaseKey(playerId)}',
             ),
+            headers: await _firebaseHeaders(),
           )
           .timeout(const Duration(seconds: 6));
       if (res.statusCode >= 200 && res.statusCode < 300) {
@@ -820,8 +1095,12 @@ class LobbySyncService {
     }
     try {
       final res = await _client
-          .delete(_firebaseRoomUri(relayBaseUrl, roomCode))
+          .delete(
+            await _authenticatedFirebaseUri(relayBaseUrl, roomCode),
+            headers: await _firebaseHeaders(),
+          )
           .timeout(const Duration(seconds: 10));
+      _invalidateRoomMembershipCache(relayBaseUrl, roomCode);
       if (res.statusCode == 429) {
         final retry = _parseRetryAfterSeconds(res);
         return LobbyPublishResult.failure(
@@ -1078,9 +1357,24 @@ class LobbySyncService {
     required String relayBaseUrl,
   }) async {
     try {
-      final uri = _firebaseRoomUri(relayBaseUrl, roomCode);
-      final res = await _client.get(uri).timeout(const Duration(seconds: 10));
+      final memberRes = await ensureFirebaseRoomMembership(
+        roomCode: roomCode,
+        relayBaseUrl: relayBaseUrl,
+      );
+      if (!memberRes.isSuccess) {
+        return LobbyPollResult.failure(
+          memberRes.errorMessage ?? 'Firebase room membership denied.',
+          isRateLimited: memberRes.isRateLimited,
+          retryAfterSeconds: memberRes.retryAfterSeconds,
+        );
+      }
+      final uri = await _authenticatedFirebaseUri(relayBaseUrl, roomCode);
+      final headers = await _firebaseHeaders();
+      final res = await _client
+          .get(uri, headers: headers)
+          .timeout(const Duration(seconds: 10));
       if (res.statusCode == 401 || res.statusCode == 403) {
+        _invalidateRoomMembershipCache(relayBaseUrl, roomCode);
         return const LobbyPollResult.failure(
           'Firebase Database denied access (HTTP 401/403). Check your Realtime Database rules.',
         );

@@ -1,4 +1,8 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
+
+import '../services/background_lobby_service.dart';
 
 /// Shared palette tokens for the JetLag HUD / Dark Blue design system.
 abstract final class JetLagPalette {
@@ -734,6 +738,164 @@ class ScaledSingleLineText extends StatelessWidget {
         softWrap: false,
         style: style,
       ),
+    );
+  }
+}
+
+/// Actionable banner displayed on Android when Location ("Allow all the time")
+/// or Battery ("Unrestricted") settings block closed-app background GPS.
+/// Hidden cleanly on non-Android platforms, widget tests, or once ready.
+class BackgroundReadinessBanner extends StatefulWidget {
+  const BackgroundReadinessBanner({
+    super.key,
+    this.inCard = true,
+  });
+
+  final bool inCard;
+
+  @override
+  State<BackgroundReadinessBanner> createState() =>
+      _BackgroundReadinessBannerState();
+}
+
+class _BackgroundReadinessBannerState extends State<BackgroundReadinessBanner>
+    with WidgetsBindingObserver {
+  BackgroundLocationReadiness? _readiness;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_refresh());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_refresh());
+    }
+  }
+
+  Future<void> _refresh() async {
+    final res = await BackgroundLobbyService.getBackgroundReadiness();
+    if (!mounted) return;
+    setState(() => _readiness = res);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = _readiness;
+    if (r == null || r.isFullyReadyForClosedAppGps) {
+      return const SizedBox.shrink();
+    }
+
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final isJetLag = isJetLagHudTheme(theme);
+    final accent = isDark ? Colors.amber.shade300 : Colors.amber.shade900;
+    final issues = <String>[
+      if (r.needsLocationService) 'System Location is turned off.',
+      if (r.needsBackgroundPermission)
+        'Set Location permission to "Allow all the time" for closed-app tracking.',
+      if (r.needsBatteryExemption)
+        'Set Battery to "Unrestricted" so Android does not pause updates when closed.',
+    ];
+
+    final content = Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isJetLag
+            ? JetLagPalette.navyElevated
+            : Colors.amber.withValues(alpha: isDark ? 0.14 : 0.11),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: accent.withValues(alpha: isDark ? 0.50 : 0.40),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.shield_outlined, size: 18, color: accent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Closed-App Background Setup',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    color: isJetLag ? Colors.white : null,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Recheck',
+                visualDensity: VisualDensity.compact,
+                constraints:
+                    const BoxConstraints.tightFor(width: 32, height: 32),
+                padding: EdgeInsets.zero,
+                onPressed: _refresh,
+                icon: Icon(
+                  Icons.refresh,
+                  size: 17,
+                  color: isJetLag ? Colors.white70 : accent,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          for (final issue in issues)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 3),
+              child: Text(
+                '• $issue',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: isJetLag ? JetLagPalette.textMuted : null,
+                ),
+              ),
+            ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              if (r.needsLocationService)
+                OutlinedButton.icon(
+                  onPressed: BackgroundLobbyService.openLocationSourceSettings,
+                  icon: const Icon(Icons.location_on_outlined, size: 16),
+                  label: const Text('Location Settings'),
+                ),
+              if (r.needsBackgroundPermission)
+                OutlinedButton.icon(
+                  onPressed: BackgroundLobbyService.openAppSettings,
+                  icon: const Icon(Icons.admin_panel_settings_outlined, size: 16),
+                  label: const Text('App Permissions'),
+                ),
+              if (r.needsBatteryExemption)
+                OutlinedButton.icon(
+                  onPressed: BackgroundLobbyService.openBatterySettings,
+                  icon: const Icon(Icons.battery_charging_full, size: 16),
+                  label: const Text('Battery Settings'),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    if (!widget.inCard) return content;
+    return Card(
+      margin: EdgeInsets.zero,
+      color: isJetLag ? JetLagPalette.navy : null,
+      child: content,
     );
   }
 }

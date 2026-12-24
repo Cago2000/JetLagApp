@@ -93,22 +93,30 @@ mixin _GameControllerGps on _GameControllerBase {
   }
 
   @override
-  bool get _shouldRunBackgroundLocationTracking {
+  bool _shouldTrackGameLocation(JetLagGame g) {
     if (_isDisposed || _useMockGps) return false;
-    if (_activeGame.phase == GamePhase.setup ||
-        _activeGame.phase == GamePhase.gameOver) {
+    if (g.phase == GamePhase.setup || g.phase == GamePhase.gameOver) {
       return false;
     }
-    final l = _activeGame.lobby;
+    final l = g.lobby;
     if (!l.enabled || !l.liveSyncEnabled || l.roomCode.trim().isEmpty) {
       return false;
     }
-    if (_gpsSharingEnabled) return true;
-    if (_gpsSharingOptedOut) return false;
-    return _activeGame.phase == GamePhase.hiding ||
-        _activeGame.phase == GamePhase.selectingZone ||
-        _activeGame.phase == GamePhase.playing;
+    final sharing =
+        g.id == _activeGame.id ? _gpsSharingEnabled : l.gpsSharingEnabled;
+    if (sharing) return true;
+    final optedOut =
+        g.id == _activeGame.id ? _gpsSharingOptedOut : l.gpsSharingOptedOut;
+    if (optedOut) return false;
+    return g.phase == GamePhase.hiding ||
+        g.phase == GamePhase.selectingZone ||
+        g.phase == GamePhase.playing;
   }
+
+  @override
+  bool get _shouldRunBackgroundLocationTracking =>
+      _shouldTrackGameLocation(_activeGame) ||
+      activeLobbyGames.any(_shouldTrackGameLocation);
 
   void _startLocationStreamIfNeeded({bool requestPermission = false}) {
     if (!_shouldRunBackgroundLocationTracking ||
@@ -131,6 +139,68 @@ mixin _GameControllerGps on _GameControllerBase {
     }
   }
 
+  @override
+  void _onNativeLocationUpdate(GeoPoint point) {
+    if (!_shouldRunBackgroundLocationTracking) return;
+    _handleIncomingLiveLocation(point);
+  }
+
+  @override
+  Future<void> _broadcastToSecondaryOpenLobbies(GeoPoint point) async {
+    if (_isDisposed || _useMockGps) return;
+    for (final g in activeLobbyGames) {
+      if (g.id == _activeGame.id || !_shouldTrackGameLocation(g)) continue;
+      final room = g.lobby.roomCode;
+      if (!_shouldPublishLocation(
+        room,
+        g.role,
+        point,
+        relayBaseUrl: g.lobby.relayBaseUrl,
+      )) {
+        continue;
+      }
+      final res = await _lobbySyncService.publishGroupLocation(
+        roomCode: room,
+        team: g.role,
+        location: point,
+        playerName: g.lobby.playerName,
+        relayBaseUrl: g.lobby.relayBaseUrl,
+      );
+      if (_isDisposed) return;
+      if (res.isSuccess) {
+        _recordPublishedLocation(room, g.role, point);
+      }
+    }
+  }
+
+  void _handleIncomingLiveLocation(GeoPoint point) {
+    if (_isDisposed || _useMockGps) return;
+    final now = DateTime.now();
+    _currentLocation = point;
+    _lastLocationFetchedAt = now;
+    _locationError = null;
+    _fgsLocationPermSynced = true;
+    if (_activeGame.lobby.enabled && _shouldTrackGameLocation(_activeGame)) {
+      final persistNow = _lastGpsPersistAt == null ||
+          now.difference(_lastGpsPersistAt!) >= const Duration(seconds: 15);
+      unawaited(
+        _recordOwnGroupLocation(
+          point,
+          publishIfLive: true,
+          persist: persistNow,
+        ),
+      );
+      final lastSync = _lastLobbySyncAt;
+      final syncDue = lastSync == null ||
+          now.difference(lastSync) >= const Duration(seconds: 20);
+      if (syncDue && !_isSyncingLobby && !_isLobbyBackedOff) {
+        unawaited(syncLobbyNow(fetchLocationFirst: false));
+      }
+    }
+    unawaited(_broadcastToSecondaryOpenLobbies(point));
+    notifyListeners();
+  }
+
   Future<void> _startBackgroundLocationTracking({
     required bool requestPermission,
   }) async {
@@ -142,38 +212,26 @@ mixin _GameControllerGps on _GameControllerBase {
       if (_isDisposed || !_shouldRunBackgroundLocationTracking || stream == null) {
         return;
       }
+      _locationStreamRetryTimer?.cancel();
+      _locationStreamRetryTimer = null;
       _locationStreamSub = stream.listen(
-        (point) {
-          if (_isDisposed || _useMockGps) return;
-          final now = DateTime.now();
-          _currentLocation = point;
-          _lastLocationFetchedAt = now;
-          _locationError = null;
-          _fgsLocationPermSynced = true;
-          if (_activeGame.lobby.enabled) {
-            final persistNow = _lastGpsPersistAt == null ||
-                now.difference(_lastGpsPersistAt!) >=
-                    const Duration(seconds: 15);
-            unawaited(
-              _recordOwnGroupLocation(
-                point,
-                publishIfLive: true,
-                persist: persistNow,
-              ),
-            );
-            final lastSync = _lastLobbySyncAt;
-            final syncDue = lastSync == null ||
-                now.difference(lastSync) >= const Duration(seconds: 20);
-            if (syncDue && !_isSyncingLobby && !_isLobbyBackedOff) {
-              unawaited(syncLobbyNow(fetchLocationFirst: false));
-            }
-          }
-          notifyListeners();
-        },
+        _handleIncomingLiveLocation,
         onError: (Object err) {
           if (_isDisposed) return;
           _locationError = 'Background GPS interrupted: $err';
-          unawaited(_stopBackgroundLocationTracking());
+          unawaited(_stopBackgroundLocationTracking(cancelRetry: false));
+          if (_shouldRunBackgroundLocationTracking &&
+              _locationStreamRetryTimer == null) {
+            _locationStreamRetryTimer = Timer(
+              const Duration(seconds: 15),
+              () {
+                _locationStreamRetryTimer = null;
+                if (!_isDisposed && _shouldRunBackgroundLocationTracking) {
+                  _syncBackgroundLocationTracking();
+                }
+              },
+            );
+          }
           notifyListeners();
         },
         onDone: () {
@@ -196,7 +254,13 @@ mixin _GameControllerGps on _GameControllerBase {
   }
 
   @override
-  Future<void> _stopBackgroundLocationTracking() async {
+  Future<void> _stopBackgroundLocationTracking({
+    bool cancelRetry = true,
+  }) async {
+    if (cancelRetry) {
+      _locationStreamRetryTimer?.cancel();
+      _locationStreamRetryTimer = null;
+    }
     final sub = _locationStreamSub;
     _locationStreamSub = null;
     if (sub != null) {

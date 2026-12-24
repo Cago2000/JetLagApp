@@ -4,6 +4,10 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 android {
     namespace = "com.example.jetlag_app"
     compileSdk = 37
@@ -28,6 +32,27 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        val localFbFile = rootProject.file("../firebase.local.json")
+        var localFbHost: String? = null
+        var localFbAltHost: String? = null
+        if (localFbFile.exists()) {
+            val raw = localFbFile.readText()
+            localFbHost = Regex("\"FIREBASE_INVITE_HOST\"\\s*:\\s*\"([^\"]+)\"")
+                .find(raw)?.groupValues?.getOrNull(1)
+            localFbAltHost = Regex("\"FIREBASE_INVITE_ALT_HOST\"\\s*:\\s*\"([^\"]+)\"")
+                .find(raw)?.groupValues?.getOrNull(1)
+        }
+        manifestPlaceholders["firebaseInviteHost"] =
+            (project.findProperty("FIREBASE_INVITE_HOST") as String?)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: System.getenv("FIREBASE_INVITE_HOST")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: localFbHost
+                ?: "your-project.web.app"
+        manifestPlaceholders["firebaseInviteAltHost"] =
+            (project.findProperty("FIREBASE_INVITE_ALT_HOST") as String?)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: System.getenv("FIREBASE_INVITE_ALT_HOST")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: localFbAltHost
+                ?: "your-project.firebaseapp.com"
     }
 
     buildTypes {

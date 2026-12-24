@@ -123,8 +123,11 @@ class GameLobbyState {
     this.players = const [],
   });
 
-  static const String defaultRelayBaseUrl =
-      'https://your-project-default-rtdb.firebasedatabase.app';
+  static const String defaultRelayBaseUrl = String.fromEnvironment(
+    'FIREBASE_DB_URL',
+    defaultValue:
+        'https://your-project-default-rtdb.firebasedatabase.app',
+  );
   static const String legacyNtfyRelayBaseUrl = 'https://ntfy.sh';
 
   final bool enabled;

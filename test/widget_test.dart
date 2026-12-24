@@ -6628,4 +6628,117 @@ void main() {
 
     controller.dispose();
   });
+
+  testWidgets(
+      'Map HUD Sync Lobby icon stays still on automatic updates and spins only when pressed',
+      (tester) async {
+    Completer<http.Response>? pendingPoll;
+    final client = MockClient((req) async {
+      final active = pendingPoll;
+      if (active != null && !active.isCompleted) {
+        return active.future;
+      }
+      return http.Response('{}', 200);
+    });
+    final controller = GameController(
+      locationService: _MockBackgroundLocationService(),
+      lobbySyncService: LobbySyncService(client: client),
+      transferService: _NoFileScanTransferService(),
+    );
+    await controller.initialize();
+    await controller.updateLobbyConfig(
+      relayBaseUrl: 'https://test-proj.firebasedatabase.app',
+    );
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      5000,
+    );
+    await controller.hostLobby(roomCode: 'SYNCHUD');
+    await controller.completeSetup();
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) =>
+            Container(key: const Key('mock_osm_map')),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final syncBtnFinder = find.byTooltip('Sync Lobby');
+    expect(syncBtnFinder, findsOneWidget);
+    expect(
+      find.descendant(of: syncBtnFinder, matching: find.byIcon(Icons.sync)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: syncBtnFinder,
+        matching: find.byType(CircularProgressIndicator),
+      ),
+      findsNothing,
+    );
+
+    // Automatic background poll leaves the Sync Lobby icon stationary and enabled.
+    pendingPoll = Completer<http.Response>();
+    final autoFuture = controller.syncLobbyNow(fetchLocationFirst: false);
+    await tester.pump();
+    expect(
+      find.descendant(of: syncBtnFinder, matching: find.byIcon(Icons.sync)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: syncBtnFinder,
+        matching: find.byType(CircularProgressIndicator),
+      ),
+      findsNothing,
+    );
+    pendingPoll.complete(http.Response('{}', 200));
+    await autoFuture;
+    await tester.pump();
+
+    // Tapping the Sync Lobby button yourself shows the progress spinner until finished.
+    pendingPoll = Completer<http.Response>();
+    await tester.tap(syncBtnFinder);
+    await tester.pump();
+    expect(
+      find.descendant(
+        of: syncBtnFinder,
+        matching: find.byType(CircularProgressIndicator),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: syncBtnFinder, matching: find.byIcon(Icons.sync)),
+      findsNothing,
+    );
+
+    pendingPoll.complete(http.Response('{}', 200));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: syncBtnFinder, matching: find.byIcon(Icons.sync)),
+      findsOneWidget,
+    );
+
+    controller.dispose();
+  });
+}
+
+class _MockBackgroundLocationService extends _FakeLocationService {
+  @override
+  Future<bool> hasLocationPermission() async => true;
+
+  @override
+  Future<LocationResult> getBackgroundLocation() => getCurrentLocation();
 }

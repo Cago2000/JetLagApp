@@ -17,6 +17,7 @@ import '../models/station_models.dart';
 import '../services/api_cache.dart';
 import '../services/background_lobby_service.dart';
 import '../services/elevation_service.dart';
+import '../services/firebase_security_service.dart';
 import '../services/game_storage_service.dart';
 import '../services/game_transfer_service.dart';
 import '../services/landmark_search_service.dart';
@@ -102,6 +103,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     GameTransferService? transferService,
     LandmarkSearchService? landmarkService,
     ElevationService? elevationService,
+    FirebaseSecurityService? firebaseSecurityService,
     LobbySyncService? lobbySyncService,
     LocalNotificationService? notificationService,
     ApiCache? apiCache,
@@ -113,10 +115,14 @@ abstract class _GameControllerBase extends ChangeNotifier {
         _transferService = transferService ?? GameTransferService(),
         _landmarkService = landmarkService ?? LandmarkSearchService(),
         _elevationService = elevationService ?? ElevationService(),
-        _lobbySyncService = lobbySyncService ?? LobbySyncService(),
+        _firebaseSecurityService =
+            firebaseSecurityService ?? FirebaseSecurityService(),
         _notificationService =
             notificationService ?? LocalNotificationService(),
-        _apiCache = apiCache ?? ApiCache.shared;
+        _apiCache = apiCache ?? ApiCache.shared {
+    _lobbySyncService = lobbySyncService ??
+        LobbySyncService(firebaseSecurityService: _firebaseSecurityService);
+  }
 
   final GameStorageService _storage;
   final LocationService _locationService;
@@ -125,7 +131,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
   final GameTransferService _transferService;
   final LandmarkSearchService _landmarkService;
   final ElevationService _elevationService;
-  final LobbySyncService _lobbySyncService;
+  final FirebaseSecurityService _firebaseSecurityService;
+  late final LobbySyncService _lobbySyncService;
   final LocalNotificationService _notificationService;
   final ApiCache _apiCache;
   final bool isHeadlessBackground;
@@ -150,6 +157,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   bool _gpsSharingOptedOut = false;
   GeoPoint _mockGpsLocation = GeoMath.defaultCenter;
   StreamSubscription<GeoPoint>? _locationStreamSub;
+  Timer? _locationStreamRetryTimer;
   bool _isStartingLocationStream = false;
   DateTime? _lastGpsPersistAt;
   bool _fgsLocationPermSynced = false;
@@ -192,6 +200,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   int _lobbySessionEpoch = 0;
   String _defaultRelayBaseUrl = GameLobbyState.defaultRelayBaseUrl;
   bool _isSyncingLobby = false;
+  int _manualLobbySyncDepth = 0;
   StreamSubscription<void>? _firebaseStreamSub;
   String? _firebaseStreamKey;
   Timer? _firebaseDebounceTimer;
@@ -201,10 +210,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
   DateTime? _lobbyBackoffUntil;
   int _consecutiveLobby429s = 0;
   int? _lastPollUnixSeconds;
-  String? _lastPublishedRoomCode;
-  PlayerRole? _lastPublishedTeam;
-  GeoPoint? _lastPublishedLocation;
-  DateTime? _lastPublishedAt;
+  final Map<String, ({GeoPoint point, DateTime at})> _lastPublishedByRoomKey =
+      <String, ({GeoPoint point, DateTime at})>{};
   int _lastSyncedQuestionsUpdatedAtMs = 0;
   final Set<String> _appliedQuestionsBatchIds = <String>{};
   bool _hasPendingQuestionsPublish = false;
@@ -975,6 +982,10 @@ abstract class _GameControllerBase extends ChangeNotifier {
       _activeGame.phase == GamePhase.lobby &&
       _activeGame.lobby.hiderPlayers.isNotEmpty;
   bool get isSyncingLobby => _isSyncingLobby;
+  bool get isManualSyncingLobby => _manualLobbySyncDepth > 0;
+  bool get isFirebaseSecurityActive => _firebaseSecurityService.isAuthenticated;
+  FirebaseSecurityService get firebaseSecurityService =>
+      _firebaseSecurityService;
   String get defaultRelayBaseUrl => _defaultRelayBaseUrl;
   bool get isUsingFirebaseRelay =>
       LobbySyncService.isFirebaseUrl(_activeGame.lobby.relayBaseUrl);
@@ -1154,6 +1165,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   Future<void> initialize({bool restorePendingNotifications = true}) async {
     if (_isInitialized) return;
     unawaited(_notificationService.initialize());
+    await _firebaseSecurityService.initialize();
     try {
       _themeModeNotifier.value = await _storage.loadThemeMode();
       final savedRecentCities = await _storage.loadRecentRegionSearches();
@@ -1274,6 +1286,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     }
     _syncTicker();
     _syncLobbyTicker();
+    BackgroundLobbyService.addLocationUpdateListener(_onNativeLocationUpdate);
     if (restorePendingNotifications) {
       _reconcilePendingQuestionNotifications(restoreMissingForHider: true);
     }
@@ -1293,8 +1306,10 @@ abstract class _GameControllerBase extends ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
+    BackgroundLobbyService.removeLocationUpdateListener(_onNativeLocationUpdate);
     _ticker?.cancel();
     _lobbyTimer?.cancel();
+    _locationStreamRetryTimer?.cancel();
     _questionsRetryTimer?.cancel();
     _cardsRetryTimer?.cancel();
     _firebaseDeleteTimer?.cancel();
@@ -1310,6 +1325,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   /// immediately.
   void onAppResumed() {
     if (_isDisposed || !_isInitialized) return;
+    _lastForegroundSyncSignature = null;
     _syncTicker();
     _syncLobbyTicker();
     _reconcilePendingQuestionNotifications(restoreMissingForHider: true);
@@ -1372,9 +1388,23 @@ abstract class _GameControllerBase extends ChangeNotifier {
   Future<void> _resolveAwaitingGpsQuestionsIfPossible({
     bool publishToLobby = true,
   });
-  bool _shouldPublishLocation(String roomCode, PlayerRole team, GeoPoint point);
+  bool _shouldPublishLocation(
+    String roomCode,
+    PlayerRole team,
+    GeoPoint point, {
+    String? relayBaseUrl,
+  });
   bool get _shouldRunBackgroundLocationTracking;
   Future<void> _stopBackgroundLocationTracking();
+  void _onNativeLocationUpdate(GeoPoint point);
+  bool _shouldTrackGameLocation(JetLagGame game);
+  Future<void> _broadcastToSecondaryOpenLobbies(GeoPoint point);
+  void _recordPublishedLocation(
+    String roomCode,
+    PlayerRole team,
+    GeoPoint point,
+  );
+  List<JetLagGame> get activeLobbyGames;
   void _syncBackgroundLocationTracking();
   void _turnOffLiveGpsForMock();
   GameLobbyState _withLocalPlayerUpserted(
@@ -1493,7 +1523,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     List<MeasuringCategory> landmarkCategories = const [],
     bool onlyMissing = true,
   });
-  Future<LobbyPublishResult> publishGameSetupToLobby();
+  Future<LobbyPublishResult> publishGameSetupToLobby({bool manual = false});
   Future<LobbyPublishResult> publishLobbyPresence({bool force = false});
   Future<void> revealPendingQuestionAnswersNow({
     bool publishToLobby = true,
@@ -1512,6 +1542,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     bool fetchLocationFirst = true,
     bool forcePoll = false,
     String? since,
+    bool manual = false,
   });
   List<LandmarkPin> tentacleCandidatesInRange({
     required GeoPoint seekerPosition,
@@ -1677,20 +1708,40 @@ abstract class _GameControllerBase extends ChangeNotifier {
   }
 
   void _syncForegroundLobbyService(GameLobbyState l, bool needsLobbyPoll) {
-    if (!needsLobbyPoll) {
+    final allLiveGames = <JetLagGame>[
+      if (needsLobbyPoll) _activeGame,
+      for (final g in activeLobbyGames)
+        if (!needsLobbyPoll || g.id != _activeGame.id) g,
+    ];
+    if (allLiveGames.isEmpty) {
       if (_lastForegroundSyncSignature != null) {
         _lastForegroundSyncSignature = null;
         unawaited(BackgroundLobbyService.stop());
       }
       return;
     }
-    final room = LobbySyncService.normalizeRoomCode(l.roomCode);
-    final roleLabel = _activeGame.role.label;
-    final phaseLabel = _activeGame.phase.label;
-    final gpsTrackFlag = _locationStreamSub != null
-        ? 'gps'
+    final primaryGame = allLiveGames.first;
+    final room = LobbySyncService.normalizeRoomCode(primaryGame.lobby.roomCode);
+    final roleLabel = primaryGame.role.label;
+    final phaseLabel = primaryGame.phase.label;
+    final liveTargets = <LiveLobbyGpsTarget>[
+      for (final g in allLiveGames)
+        if (_shouldTrackGameLocation(g))
+          LiveLobbyGpsTarget(
+            roomCode: LobbySyncService.normalizeRoomCode(g.lobby.roomCode),
+            relayBaseUrl: g.lobby.relayBaseUrl,
+            team: g.role.name,
+            playerName: g.lobby.playerName,
+          ),
+    ];
+    final trackGps = liveTargets.isNotEmpty;
+    final gpsTrackFlag = trackGps
+        ? (_locationStreamSub != null ? 'gps' : 'track')
         : (_fgsLocationPermSynced ? 'perm' : 'nogps');
-    final sig = '$room|$roleLabel|$phaseLabel|$gpsTrackFlag';
+    final targetsSig = liveTargets
+        .map((t) => '${t.roomCode}:${t.team}:${t.relayBaseUrl}')
+        .join(',');
+    final sig = '$room|$roleLabel|$phaseLabel|$gpsTrackFlag|$targetsSig';
     if (sig == _lastForegroundSyncSignature) return;
     _lastForegroundSyncSignature = sig;
     unawaited(
@@ -1698,6 +1749,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
         roomCode: room,
         roleLabel: roleLabel,
         phaseLabel: phaseLabel,
+        trackGps: trackGps,
+        liveLobbies: liveTargets,
       ),
     );
   }
@@ -1789,6 +1842,7 @@ class GameController extends _GameControllerBase
     super.transferService,
     super.landmarkService,
     super.elevationService,
+    super.firebaseSecurityService,
     super.lobbySyncService,
     super.notificationService,
     super.apiCache,

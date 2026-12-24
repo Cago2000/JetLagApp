@@ -395,7 +395,7 @@ class _LobbyPanelState extends State<LobbyPanel> {
                           height: 36,
                         ),
                         padding: EdgeInsets.zero,
-                        onPressed: controller.isSyncingLobby
+                        onPressed: controller.isManualSyncingLobby
                             ? null
                             : () async {
                                 final res =
@@ -453,7 +453,7 @@ class _LobbyPanelState extends State<LobbyPanel> {
                             vertical: 10,
                           ),
                         ),
-                        onPressed: controller.isSyncingLobby
+                        onPressed: controller.isManualSyncingLobby
                             ? null
                             : () => _joinFromInput(_roomController.text),
                         icon: const Icon(Icons.login, size: 16),
@@ -531,59 +531,149 @@ class _LobbyPanelState extends State<LobbyPanel> {
                     color: Theme.of(context).colorScheme.outlineVariant,
                   ),
                 ),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Icon(
-                      myTeamGps != null
-                          ? Icons.gps_fixed
-                          : Icons.gps_not_fixed,
-                      color: (controller.gpsSharingEnabled || myTeamGps != null)
-                          ? const Color(0xFFF57A3C)
-                          : Theme.of(context).colorScheme.outline,
-                      size: 20,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'GPS',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 13,
-                              color: Theme.of(context).colorScheme.onSurface,
+                    Row(
+                      children: [
+                        Icon(
+                          myTeamGps != null
+                              ? Icons.gps_fixed
+                              : Icons.gps_not_fixed,
+                          color: (controller.gpsSharingEnabled ||
+                                  myTeamGps != null)
+                              ? const Color(0xFFF57A3C)
+                              : Theme.of(context).colorScheme.outline,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'GPS',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 13,
+                                  color:
+                                      Theme.of(context).colorScheme.onSurface,
+                                ),
+                              ),
+                              Text(
+                                myTeamGps != null
+                                    ? '${myTeamGps.location.latitude.toStringAsFixed(5)}, ${myTeamGps.location.longitude.toStringAsFixed(5)}'
+                                    : 'Share your location with the ${role.label} team.',
+                                maxLines: myTeamGps != null ? 1 : 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        if (controller.isLocating)
+                          const Padding(
+                            padding: EdgeInsets.only(right: 8),
+                            child: SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
                             ),
                           ),
-                          Text(
-                            myTeamGps != null
-                                ? '${myTeamGps.location.latitude.toStringAsFixed(5)}, ${myTeamGps.location.longitude.toStringAsFixed(5)}'
-                                : 'Share your location with the ${role.label} team.',
-                            maxLines: myTeamGps != null ? 1 : 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    if (controller.isLocating)
-                      const Padding(
-                        padding: EdgeInsets.only(right: 8),
-                        child: SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                        Switch(
+                          value: controller.gpsSharingEnabled,
+                          onChanged: controller.isLocating
+                              ? null
+                              : (v) => _toggleMyGps(v, role),
                         ),
-                      ),
-                    Switch(
-                      value: controller.gpsSharingEnabled,
-                      onChanged: controller.isLocating
-                          ? null
-                          : (v) => _toggleMyGps(v, role),
+                      ],
                     ),
+                    const SizedBox(height: 8),
+                    Divider(
+                      height: 1,
+                      thickness: 1,
+                      color: Theme.of(context)
+                          .colorScheme
+                          .outlineVariant
+                          .withValues(alpha: 0.55),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'For background & closed-app updates, enable in App Info:',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSurfaceVariant,
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                    const SizedBox(height: 5),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 5,
+                      children: [
+                        for (final hint in const [
+                          (Icons.battery_charging_full, 'Unrestricted battery'),
+                          (
+                            Icons.pause_circle_outline,
+                            'Don\'t pause activity if unused',
+                          ),
+                          (Icons.autorenew, 'Background autostart'),
+                        ])
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? JetLagPalette.navyElevated
+                                  : Theme.of(context).colorScheme.surface,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .outlineVariant,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  hint.$1,
+                                  size: 12,
+                                  color: const Color(0xFFF57A3C),
+                                ),
+                                const SizedBox(width: 4),
+                                Flexible(
+                                  child: Text(
+                                    hint.$2,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelSmall
+                                        ?.copyWith(
+                                          fontWeight: FontWeight.w600,
+                                          color: isDark
+                                              ? Colors.white
+                                              : Theme.of(context)
+                                                  .colorScheme
+                                                  .onSurface,
+                                        ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (controller.gpsSharingEnabled ||
+                        controller.isBackgroundTrackingActive) ...[
+                      const SizedBox(height: 8),
+                      const BackgroundReadinessBanner(inCard: false),
+                    ],
                   ],
                 ),
               ),

@@ -329,13 +329,14 @@ class RoundBonusWaitingScreen extends StatelessWidget {
               if (controller.lobby.enabled)
                 IconButton(
                   tooltip: 'Sync Lobby',
-                  onPressed: controller.isSyncingLobby
+                  onPressed: controller.isManualSyncingLobby
                       ? null
                       : () => controller.syncLobbyNow(
                             fetchLocationFirst: false,
                             forcePoll: true,
+                            manual: true,
                           ),
-                  icon: controller.isSyncingLobby
+                  icon: controller.isManualSyncingLobby
                       ? const SizedBox(
                           width: 18,
                           height: 18,

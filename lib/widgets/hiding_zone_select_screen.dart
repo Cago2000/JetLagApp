@@ -245,13 +245,14 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
                         ),
                         const SizedBox(height: 8),
                         OutlinedButton.icon(
-                          onPressed: controller.isSyncingLobby
+                          onPressed: controller.isManualSyncingLobby
                               ? null
                               : () => controller.syncLobbyNow(
                                     fetchLocationFirst: false,
                                     forcePoll: true,
+                                    manual: true,
                                   ),
-                          icon: controller.isSyncingLobby
+                          icon: controller.isManualSyncingLobby
                               ? const SizedBox(
                                   width: 16,
                                   height: 16,
