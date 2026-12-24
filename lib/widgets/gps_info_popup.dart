@@ -7,6 +7,22 @@ import '../models/location_info_models.dart';
 import '../state/game_controller.dart';
 import 'ui_kit.dart';
 
+/// Formats [updatedAt] relative to [now] as e.g. `12 seconds ago`.
+String formatGpsUpdatedAgo(DateTime updatedAt, {DateTime? now}) {
+  final ref = now ?? DateTime.now();
+  final rawSeconds = ref.difference(updatedAt).inSeconds;
+  final secs = rawSeconds < 0 ? 0 : rawSeconds;
+  if (secs < 60) {
+    return '$secs ${secs == 1 ? 'second' : 'seconds'} ago';
+  }
+  final mins = secs ~/ 60;
+  if (mins < 60) {
+    return '$mins ${mins == 1 ? 'minute' : 'minutes'} ago';
+  }
+  final hours = mins ~/ 60;
+  return '$hours ${hours == 1 ? 'hour' : 'hours'} ago';
+}
+
 /// Shows a small slide-up info sheet about a GPS pin at [position] (place and sea
 /// level; unavailable values are left out). [title] names whose pin it is,
 /// e.g. `Your Position (Seeker)` or `Alex (Hider)`.
@@ -16,6 +32,7 @@ Future<void> showGpsInfoPopup(
   required GeoPoint position,
   required String title,
   Color? accent,
+  DateTime? updatedAt,
 }) =>
     showThemedBottomSheet<void>(
       context: context,
@@ -25,6 +42,7 @@ Future<void> showGpsInfoPopup(
         position: position,
         title: title,
         accent: accent,
+        updatedAt: updatedAt,
       ),
     );
 
@@ -34,12 +52,14 @@ class _GpsInfoDialog extends StatefulWidget {
     required this.position,
     required this.title,
     this.accent,
+    this.updatedAt,
   });
 
   final GameController controller;
   final GeoPoint position;
   final String title;
   final Color? accent;
+  final DateTime? updatedAt;
 
   @override
   State<_GpsInfoDialog> createState() => _GpsInfoDialogState();
@@ -47,6 +67,23 @@ class _GpsInfoDialog extends StatefulWidget {
 
 class _GpsInfoDialogState extends State<_GpsInfoDialog> {
   bool _resolving = true;
+  Timer? _ageTicker;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.updatedAt != null) {
+      _ageTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _ageTicker?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -87,10 +124,18 @@ class _GpsInfoDialogState extends State<_GpsInfoDialog> {
                 : null,
           ),
           const SizedBox(height: 12),
+          if (widget.updatedAt != null)
+            _InfoRow(
+              icon: Icons.schedule,
+              label: 'Last updated',
+              value: formatGpsUpdatedAgo(widget.updatedAt!),
+            ),
           LocationInfoRows(
             controller: widget.controller,
             position: widget.position,
-            emptyText: 'No details available for this position.',
+            emptyText: widget.updatedAt == null
+                ? 'No details available for this position.'
+                : null,
             onResolved: () {
               if (mounted) setState(() => _resolving = false);
             },

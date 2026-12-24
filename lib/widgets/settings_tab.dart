@@ -4,6 +4,7 @@ import '../models/game_models.dart';
 import '../models/question_models.dart';
 import '../state/game_controller.dart';
 import 'map_hud_widgets.dart';
+import 'ui_kit.dart';
 
 /// User-facing visual settings tab.
 class SettingsTab extends StatelessWidget {
@@ -38,6 +39,8 @@ class SettingsTab extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
             children: [
               AppearanceSettingsCard(controller: controller),
+              const SizedBox(height: 12),
+              SyncServerSettingsCard(controller: controller),
               if (!designOnly) ...[
                 const SizedBox(height: 12),
                 Card(
@@ -380,6 +383,178 @@ class AppearanceSettingsCard extends StatelessWidget {
                     controller.setThemeMode(mode);
                   }
                 },
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return isJetLag
+        ? Theme(
+            data: jetLagDarkBlueTheme(context),
+            child: Builder(builder: buildCard),
+          )
+        : buildCard(context);
+  }
+}
+
+/// Configurable Firebase Realtime Database / sync relay URL card shared
+/// between Main Menu Settings and the in-game Settings tab.
+class SyncServerSettingsCard extends StatefulWidget {
+  const SyncServerSettingsCard({super.key, required this.controller});
+
+  final GameController controller;
+
+  @override
+  State<SyncServerSettingsCard> createState() => _SyncServerSettingsCardState();
+}
+
+class _SyncServerSettingsCardState extends State<SyncServerSettingsCard> {
+  late final TextEditingController _urlController;
+  String _lastSyncedUrl = '';
+  String? _validationError;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastSyncedUrl = widget.controller.defaultRelayBaseUrl;
+    _urlController = TextEditingController(text: _lastSyncedUrl);
+  }
+
+  @override
+  void dispose() {
+    _urlController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveUrl([String? overrideValue]) async {
+    final raw = overrideValue ?? _urlController.text;
+    final cleaned = raw.trim().replaceAll(RegExp(r'/+$'), '');
+    if (cleaned.isNotEmpty) {
+      final parsed = Uri.tryParse(cleaned);
+      final validScheme =
+          parsed != null && (parsed.scheme == 'https' || parsed.scheme == 'http');
+      if (!validScheme || parsed.host.trim().isEmpty) {
+        setState(() {
+          _validationError = 'Enter a valid https:// Firebase Database URL.';
+        });
+        return;
+      }
+    }
+    setState(() => _validationError = null);
+    await widget.controller.setDefaultRelayBaseUrl(cleaned);
+    if (!mounted) return;
+    _lastSyncedUrl = widget.controller.defaultRelayBaseUrl;
+    _urlController.text = _lastSyncedUrl;
+    showAppSnackBar(
+      context,
+      _lastSyncedUrl.isEmpty
+          ? 'Sync server URL cleared.'
+          : 'Firebase / sync server URL saved.',
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = widget.controller;
+    final currentSaved = controller.defaultRelayBaseUrl;
+    if (currentSaved != _lastSyncedUrl &&
+        _urlController.text.trim() == _lastSyncedUrl) {
+      _lastSyncedUrl = currentSaved;
+      _urlController.text = currentSaved;
+    }
+
+    final themeMode = controller.themeMode;
+    final isJetLag = themeMode == AppThemeMode.jetLag;
+    Widget buildCard(BuildContext panelCtx) {
+      final theme = Theme.of(panelCtx);
+      final accent = isJetLag ? Colors.white : theme.colorScheme.primary;
+      final isConfigured = currentSaved.trim().isNotEmpty;
+      final statusText = !isConfigured
+          ? 'Not configured — enter your Firebase Database URL to host or join.'
+          : controller.isFirebaseSecurityActive
+              ? 'Configured • Auth & App Check active'
+              : 'Configured locally • auto-shared in QR & invite links';
+      return Card(
+        color: isJetLag ? jetLagNavyColor : null,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.cloud_outlined, color: accent),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Sync Server',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: isJetLag ? Colors.white : null,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                statusText,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: isConfigured
+                      ? (isJetLag
+                          ? Colors.tealAccent.shade200
+                          : Colors.teal.shade700)
+                      : (isJetLag
+                          ? Colors.amber.shade200
+                          : theme.colorScheme.onSurfaceVariant),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const Key('settings_firebase_url_field'),
+                controller: _urlController,
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                enableSuggestions: false,
+                style: isJetLag ? const TextStyle(color: Colors.white) : null,
+                decoration: InputDecoration(
+                  labelText: 'Firebase Realtime Database URL',
+                  hintText:
+                      'https://your-project-default-rtdb.firebasedatabase.app',
+                  errorText: _validationError,
+                  border: const OutlineInputBorder(),
+                  isDense: true,
+                  suffixIcon: currentSaved.isNotEmpty || _urlController.text.isNotEmpty
+                      ? IconButton(
+                          tooltip: 'Clear URL',
+                          icon: const Icon(Icons.clear, size: 18),
+                          onPressed: () {
+                            _urlController.clear();
+                            _saveUrl('');
+                          },
+                        )
+                      : null,
+                ),
+                onChanged: (_) {
+                  if (_validationError != null) {
+                    setState(() => _validationError = null);
+                  }
+                },
+                onSubmitted: (_) => _saveUrl(),
+              ),
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton.tonalIcon(
+                  key: const Key('settings_save_firebase_url_btn'),
+                  onPressed: () => _saveUrl(),
+                  icon: const Icon(Icons.save_outlined, size: 18),
+                  label: const Text('Save URL'),
+                ),
               ),
             ],
           ),

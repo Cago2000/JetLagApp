@@ -2697,17 +2697,18 @@ void main() {
         'Firebase Realtime Database REST sync round-trips GPS, setup, presence, questions, and round_over cleanup',
         () async {
       SharedPreferences.setMockInitialValues({});
-      expect(
-        GameLobbyState.defaultRelayBaseUrl,
-        'https://your-project-default-rtdb.firebasedatabase.app',
-      );
+      expect(GameLobbyState.defaultRelayBaseUrl, '');
       final defaultCtrl = GameController(locationService: _FakeLocationService());
       await defaultCtrl.initialize();
-      expect(defaultCtrl.isUsingFirebaseRelay, isTrue);
-      expect(
-        defaultCtrl.defaultRelayBaseUrl,
-        'https://your-project-default-rtdb.firebasedatabase.app',
+      expect(defaultCtrl.hasConfiguredRelayUrl, isFalse);
+      expect(defaultCtrl.isUsingFirebaseRelay, isFalse);
+      expect(defaultCtrl.defaultRelayBaseUrl, '');
+
+      await defaultCtrl.setDefaultRelayBaseUrl(
+        'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app',
       );
+      expect(defaultCtrl.hasConfiguredRelayUrl, isTrue);
+      expect(defaultCtrl.isUsingFirebaseRelay, isTrue);
       defaultCtrl.dispose();
 
       const fbUrl =
@@ -5351,6 +5352,76 @@ void main() {
       );
 
       hostController.dispose();
+    });
+
+    test(
+        'fresh stationary GPS updates refresh lastLocationFetchedAt without overwriting another team member pin',
+        () async {
+      final gpsPutCount = <String, int>{};
+      final client = MockClient((req) async {
+        if (req.method == 'PUT' && req.url.path.contains('/gps/')) {
+          gpsPutCount[req.url.path] = (gpsPutCount[req.url.path] ?? 0) + 1;
+        }
+        return http.Response('{}', 200);
+      });
+
+      final streamLoc = _HeadlessBgTestLocationService();
+      final controller = GameController(
+        storage: _MemoryStorageService(),
+        locationService: streamLoc,
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: _FakeNotificationService(),
+      );
+      await controller.initialize();
+      await controller.updateLobbyConfig(
+        relayBaseUrl: 'https://test-proj.firebasedatabase.app',
+      );
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        5000,
+      );
+      await controller.hostLobby(roomCode: 'STN01');
+      await controller.completeSetup();
+      await controller.setRole(PlayerRole.hider, forceDebug: true);
+
+      // 1. Fresh GPS fix at same coordinate updates lastLocationFetchedAt regardless of movement
+      const samePoint = GeoPoint(47.3769, 8.5417);
+      streamLoc.streamController.add(samePoint);
+      await pumpEventQueue(times: 20);
+      final firstAt = controller.lastLocationFetchedAt;
+      expect(firstAt, isNotNull);
+      expect(
+        gpsPutCount['/rooms/jetlag-hs-stn01/gps/hider.json'],
+        1,
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      streamLoc.streamController.add(samePoint);
+      await pumpEventQueue(times: 20);
+      final secondAt = controller.lastLocationFetchedAt;
+      expect(secondAt, isNotNull);
+      expect(secondAt!.isAfter(firstAt!), isTrue);
+
+      // 2. If another teammate or Mock Debug owns the team pin elsewhere, a stationary
+      // device's identical GPS tick does NOT overwrite it.
+      await controller.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: const GeoPoint(47.3900, 8.5600),
+        sender: 'Mock Debug',
+        publishIfLive: true,
+      );
+      await pumpEventQueue(times: 20);
+      final putsBeforeStationary =
+          gpsPutCount['/rooms/jetlag-hs-stn01/gps/hider.json'] ?? 0;
+      streamLoc.streamController.add(samePoint);
+      await pumpEventQueue(times: 20);
+      expect(
+        gpsPutCount['/rooms/jetlag-hs-stn01/gps/hider.json'] ?? 0,
+        putsBeforeStationary,
+      );
+      expect(controller.lobby.hiderGroupGps!.location.latitude, closeTo(47.3900, 1e-4));
+
+      controller.dispose();
     });
   });
 }

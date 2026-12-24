@@ -61,18 +61,21 @@ class LiveLobbyGpsTarget {
     required this.relayBaseUrl,
     required this.team,
     required this.playerName,
+    this.playerId = '',
   });
 
   final String roomCode;
   final String relayBaseUrl;
   final String team;
   final String playerName;
+  final String playerId;
 
   Map<String, String> toMap() => {
         'roomCode': roomCode,
         'relayBaseUrl': relayBaseUrl,
         'team': team,
         'playerName': playerName,
+        'playerId': playerId,
       };
 }
 

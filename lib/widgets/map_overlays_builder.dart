@@ -111,8 +111,12 @@ LatLng _midpointLatLng(GeoPoint a, GeoPoint b) => LatLng(
 MapOverlayBundle buildMapOverlays({
   required BuildContext context,
   required GameController controller,
-  required void Function(GeoPoint pos, {required String title, required Color accent})
-      onGpsPinTap,
+  required void Function(
+    GeoPoint pos, {
+    required String title,
+    required Color accent,
+    DateTime? updatedAt,
+  }) onGpsPinTap,
   required void Function(String message) onShowMessage,
 }) {
   final polygons = <Polygon>[];
@@ -1213,8 +1217,12 @@ void _addGpsAndTeamOverlays({
   required GameController controller,
   required JetLagGame game,
   required List<Marker> markers,
-  required void Function(GeoPoint pos, {required String title, required Color accent})
-      onGpsPinTap,
+  required void Function(
+    GeoPoint pos, {
+    required String title,
+    required Color accent,
+    DateTime? updatedAt,
+  }) onGpsPinTap,
 }) {
   String pinTitle(GroupGpsReading reading, PlayerRole role) {
     final name = reading.updatedBy.trim();
@@ -1236,6 +1244,7 @@ void _addGpsAndTeamOverlays({
             seekerGps.location,
             title: pinTitle(seekerGps, PlayerRole.seeker),
             accent: seekerColor,
+            updatedAt: seekerGps.updatedAt,
           ),
         ),
       );
@@ -1251,6 +1260,7 @@ void _addGpsAndTeamOverlays({
             hiderGps.location,
             title: pinTitle(hiderGps, PlayerRole.hider),
             accent: hiderColor,
+            updatedAt: hiderGps.updatedAt,
           ),
         ),
       );
@@ -1273,6 +1283,7 @@ void _addGpsAndTeamOverlays({
             controller.currentLocation!,
             title: 'Your Position (${controller.activeGame.role.label})',
             accent: dotAccent,
+            updatedAt: controller.lastLocationFetchedAt,
           ),
           child: Center(
             child: Container(

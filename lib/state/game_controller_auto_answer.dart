@@ -630,31 +630,47 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     required bool publishIfLive,
     bool persist = true,
   }) async {
-    final reading = GroupGpsReading(
-      location: point,
-      updatedAt: DateTime.now(),
-      updatedBy: _activeGame.lobby.playerName,
-    );
-    final rawNext = _activeGame.role == PlayerRole.seeker
-        ? _activeGame.lobby.copyWith(seekerGroupGps: reading)
-        : _activeGame.lobby.copyWith(hiderGroupGps: reading);
-    final nextLobby = _withLocalPlayerUpserted(rawNext);
-    final shouldRecomputePreview = _activeGame.role == PlayerRole.hider &&
-        _hiderPreviewPendingQuestionIds.isNotEmpty;
-    await _updateActiveGame(
-      _activeGame.copyWith(lobby: nextLobby),
-      recompute: shouldRecomputePreview,
-      persist: persist,
-    );
+    final currentPin = _activeGame.role == PlayerRole.seeker
+        ? _activeGame.lobby.seekerGroupGps
+        : _activeGame.lobby.hiderGroupGps;
+    final willPublish = publishIfLive &&
+        _activeGame.lobby.liveSyncEnabled &&
+        _activeGame.lobby.roomCode.trim().isNotEmpty &&
+        _shouldPublishLocation(
+          _activeGame.lobby.roomCode,
+          _activeGame.role,
+          point,
+          currentPinSenderId: currentPin?.senderId,
+        );
+    final ownsPin = currentPin == null ||
+        currentPin.senderId.isEmpty ||
+        currentPin.senderId == localPlayerId;
+    var nextLobby = _activeGame.lobby;
+    if (ownsPin || willPublish || !nextLobby.liveSyncEnabled) {
+      final reading = GroupGpsReading(
+        location: point,
+        updatedAt: DateTime.now(),
+        updatedBy: _activeGame.lobby.playerName,
+        senderId: localPlayerId,
+      );
+      final rawNext = _activeGame.role == PlayerRole.seeker
+          ? nextLobby.copyWith(seekerGroupGps: reading)
+          : nextLobby.copyWith(hiderGroupGps: reading);
+      nextLobby = _withLocalPlayerUpserted(rawNext);
+      final shouldRecomputePreview = _activeGame.role == PlayerRole.hider &&
+          _hiderPreviewPendingQuestionIds.isNotEmpty;
+      await _updateActiveGame(
+        _activeGame.copyWith(lobby: nextLobby),
+        recompute: shouldRecomputePreview,
+        persist: persist,
+      );
+    }
     if (_activeGame.role == PlayerRole.hider) {
       await _resolveAwaitingGpsQuestionsIfPossible(
         publishToLobby: publishIfLive,
       );
     }
-    if (publishIfLive &&
-        nextLobby.liveSyncEnabled &&
-        nextLobby.roomCode.trim().isNotEmpty &&
-        _shouldPublishLocation(nextLobby.roomCode, _activeGame.role, point)) {
+    if (willPublish) {
       await _publishGroupLocationWithBackoff(
         lobby: nextLobby,
         team: _activeGame.role,

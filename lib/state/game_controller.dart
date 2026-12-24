@@ -344,6 +344,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
   bool get isBackgroundTrackingActive => _locationStreamSub != null;
   GeoPoint? get currentLocation =>
       _useMockGps ? _mockGpsLocation : _currentLocation;
+  DateTime? get lastLocationFetchedAt =>
+      _useMockGps ? null : _lastLocationFetchedAt;
   String? get locationError => _locationError;
   bool get useMockGps => _useMockGps;
   GeoPoint get mockGpsLocation => _mockGpsLocation;
@@ -987,6 +989,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
   FirebaseSecurityService get firebaseSecurityService =>
       _firebaseSecurityService;
   String get defaultRelayBaseUrl => _defaultRelayBaseUrl;
+  bool get hasConfiguredRelayUrl =>
+      _defaultRelayBaseUrl.trim().isNotEmpty ||
+      _activeGame.lobby.relayBaseUrl.trim().isNotEmpty;
   bool get isUsingFirebaseRelay =>
       LobbySyncService.isFirebaseUrl(_activeGame.lobby.relayBaseUrl);
   String? get lobbySyncError => _lobbySyncError;
@@ -1213,9 +1218,10 @@ abstract class _GameControllerBase extends ChangeNotifier {
           debugPrint('JetLagGame initial persist warning: $e');
         }
       } else {
-        // Migrate saved games that still pointed at the old default ntfy.sh relay
-        // onto the built-in Firebase Realtime Database when no custom override is saved.
-        final shouldMigrateLegacyNtfy = savedRelay == null;
+        // Migrate saved games that pointed at the legacy ntfy.sh relay ONLY when
+        // a custom/default Firebase relay URL is actually configured.
+        final shouldMigrateLegacyNtfy =
+            savedRelay == null && _defaultRelayBaseUrl.trim().isNotEmpty;
         _games = loaded.games.map((g) {
           if (shouldMigrateLegacyNtfy &&
               g.lobby.relayBaseUrl.trim().replaceAll(RegExp(r'/+$'), '') ==
@@ -1296,6 +1302,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     if (l.enabled &&
         l.liveSyncEnabled &&
         l.roomCode.trim().isNotEmpty &&
+        l.relayBaseUrl.trim().isNotEmpty &&
         _activeGame.phase != GamePhase.setup &&
         _activeGame.phase != GamePhase.gameOver) {
       _awaitingInitialLobbyQuestionPull = true;
@@ -1333,6 +1340,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     if (l.enabled &&
         l.liveSyncEnabled &&
         l.roomCode.trim().isNotEmpty &&
+        l.relayBaseUrl.trim().isNotEmpty &&
         _activeGame.phase != GamePhase.setup &&
         _activeGame.phase != GamePhase.gameOver &&
         !_isSyncingLobby &&
@@ -1393,6 +1401,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     PlayerRole team,
     GeoPoint point, {
     String? relayBaseUrl,
+    String? currentPinSenderId,
   });
   bool get _shouldRunBackgroundLocationTracking;
   Future<void> _stopBackgroundLocationTracking();
@@ -1732,6 +1741,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
             relayBaseUrl: g.lobby.relayBaseUrl,
             team: g.role.name,
             playerName: g.lobby.playerName,
+            playerId: g.lobby.localPlayerId.trim().isNotEmpty
+                ? g.lobby.localPlayerId
+                : _lobbyClientId,
           ),
     ];
     final trackGps = liveTargets.isNotEmpty;
@@ -1760,6 +1772,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     final needsLobbyPoll = l.enabled &&
         l.liveSyncEnabled &&
         l.roomCode.trim().isNotEmpty &&
+        l.relayBaseUrl.trim().isNotEmpty &&
         _activeGame.phase != GamePhase.setup &&
         _activeGame.phase != GamePhase.gameOver;
     _syncForegroundLobbyService(l, needsLobbyPoll);

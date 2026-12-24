@@ -43,6 +43,7 @@ mixin _GameControllerGps on _GameControllerBase {
       final needsLobbyPoll = l.enabled &&
           l.liveSyncEnabled &&
           l.roomCode.trim().isNotEmpty &&
+          l.relayBaseUrl.trim().isNotEmpty &&
           _activeGame.phase != GamePhase.setup &&
           _activeGame.phase != GamePhase.gameOver;
       _syncForegroundLobbyService(l, needsLobbyPoll);
@@ -99,7 +100,10 @@ mixin _GameControllerGps on _GameControllerBase {
       return false;
     }
     final l = g.lobby;
-    if (!l.enabled || !l.liveSyncEnabled || l.roomCode.trim().isEmpty) {
+    if (!l.enabled ||
+        !l.liveSyncEnabled ||
+        l.roomCode.trim().isEmpty ||
+        l.relayBaseUrl.trim().isEmpty) {
       return false;
     }
     final sharing =
@@ -151,19 +155,27 @@ mixin _GameControllerGps on _GameControllerBase {
     for (final g in activeLobbyGames) {
       if (g.id == _activeGame.id || !_shouldTrackGameLocation(g)) continue;
       final room = g.lobby.roomCode;
+      final currentPin = g.role == PlayerRole.seeker
+          ? g.lobby.seekerGroupGps
+          : g.lobby.hiderGroupGps;
       if (!_shouldPublishLocation(
         room,
         g.role,
         point,
         relayBaseUrl: g.lobby.relayBaseUrl,
+        currentPinSenderId: currentPin?.senderId,
       )) {
         continue;
       }
+      final senderId = g.lobby.localPlayerId.trim().isNotEmpty
+          ? g.lobby.localPlayerId
+          : _lobbyClientId;
       final res = await _lobbySyncService.publishGroupLocation(
         roomCode: room,
         team: g.role,
         location: point,
         playerName: g.lobby.playerName,
+        senderId: senderId,
         relayBaseUrl: g.lobby.relayBaseUrl,
       );
       if (_isDisposed) return;

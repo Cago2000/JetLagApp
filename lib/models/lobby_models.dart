@@ -81,16 +81,19 @@ class GroupGpsReading {
     required this.location,
     required this.updatedAt,
     this.updatedBy = '',
+    this.senderId = '',
   });
 
   final GeoPoint location;
   final DateTime updatedAt;
   final String updatedBy;
+  final String senderId;
 
   Map<String, dynamic> toJson() => {
         'location': location.toJson(),
         'updatedAt': updatedAt.toIso8601String(),
         'updatedBy': updatedBy,
+        if (senderId.isNotEmpty) 'senderId': senderId,
       };
 
   factory GroupGpsReading.fromJson(Map<String, dynamic> json) =>
@@ -99,6 +102,7 @@ class GroupGpsReading {
         updatedAt: DateTime.tryParse(json['updatedAt'] as String? ?? '') ??
             DateTime.now(),
         updatedBy: json['updatedBy'] as String? ?? '',
+        senderId: json['senderId'] as String? ?? '',
       );
 }
 
@@ -125,8 +129,7 @@ class GameLobbyState {
 
   static const String defaultRelayBaseUrl = String.fromEnvironment(
     'FIREBASE_DB_URL',
-    defaultValue:
-        'https://your-project-default-rtdb.firebasedatabase.app',
+    defaultValue: '',
   );
   static const String legacyNtfyRelayBaseUrl = 'https://ntfy.sh';
 

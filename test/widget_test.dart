@@ -27,8 +27,10 @@ import 'package:jetlag_app/services/region_search_service.dart';
 import 'package:jetlag_app/state/game_controller.dart';
 import 'package:jetlag_app/widgets/cached_data_screen.dart';
 import 'package:jetlag_app/widgets/custom_questions_screen.dart';
+import 'package:jetlag_app/widgets/gps_info_popup.dart';
 import 'package:jetlag_app/widgets/map_hud_widgets.dart';
 import 'package:jetlag_app/widgets/question_sheets/question_sheet_common.dart';
+import 'package:jetlag_app/widgets/settings_tab.dart';
 import 'package:jetlag_app/widgets/station_sheet.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -1551,11 +1553,32 @@ void main() {
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
 
+    final settingsScrollable = find
+        .descendant(
+          of: find.byType(SettingsTab),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(
+      find.text('Radar & Thermometer Guides'),
+      200,
+      scrollable: settingsScrollable,
+    );
+    await tester.ensureVisible(find.text('Radar & Thermometer Guides'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Radar & Thermometer Guides'));
     await tester.pumpAndSettle();
     expect(controller.showQuestionLines, isFalse);
 
-    await tester.tap(find.text('Matched Measuring Landmarks'));
+    final measuringToggle = find.text('Matched Measuring Landmarks');
+    await tester.scrollUntilVisible(
+      measuringToggle,
+      200,
+      scrollable: settingsScrollable,
+    );
+    await tester.ensureVisible(measuringToggle);
+    await tester.pumpAndSettle();
+    await tester.tap(measuringToggle);
     await tester.pumpAndSettle();
     expect(controller.showQuestionIcons, isFalse);
     expect(capturedPolylines, isEmpty);
@@ -1564,7 +1587,15 @@ void main() {
     expect(capturedMarkers, isEmpty);
 
     // Toggling Landmark Icons ON shows the draft landmark preview independently
-    await tester.tap(find.text('Landmark Icons'));
+    final landmarkToggle = find.text('Landmark Icons');
+    await tester.scrollUntilVisible(
+      landmarkToggle,
+      200,
+      scrollable: settingsScrollable,
+    );
+    await tester.ensureVisible(landmarkToggle);
+    await tester.pumpAndSettle();
+    await tester.tap(landmarkToggle);
     await tester.pumpAndSettle();
     expect(controller.showLandmarkPreviewsOnMap, isTrue);
     expect(capturedMarkers.length, 1);
@@ -3389,6 +3420,7 @@ void main() {
       lobbySyncService: LobbySyncService(client: sharedClient),
     );
     await hider.initialize();
+    await hider.setDefaultRelayBaseUrl('https://test-rtdb.firebasedatabase.app');
     await hider.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
     await hider.setStationSourceMode(StationSourceMode.custom);
     await hider.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
@@ -3404,6 +3436,7 @@ void main() {
       notificationService: seekerNotifs,
     );
     await seeker.initialize();
+    await seeker.setDefaultRelayBaseUrl('https://test-rtdb.firebasedatabase.app');
     await seeker.joinLobbyAndPullSetup('7777');
     await seeker.setRole(PlayerRole.seeker);
     await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
@@ -3541,6 +3574,7 @@ void main() {
       lobbySyncService: LobbySyncService(client: client),
     );
     await host.initialize();
+    await host.setDefaultRelayBaseUrl('https://test-rtdb.firebasedatabase.app');
     await host.setStationSourceMode(StationSourceMode.custom);
     await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
     await host.finishHostSetupAndOpenLobby();
@@ -3581,13 +3615,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       sharedText,
-      LobbyInvite(roomCode: roomCode, lobbyName: host.activeGame.name)
-          .toShareLink(),
+      LobbyInvite(
+        roomCode: roomCode,
+        relayBaseUrl: 'https://test-rtdb.firebasedatabase.app',
+        lobbyName: host.activeGame.name,
+      ).toShareLink(),
     );
     await tester.tap(find.byTooltip('Close').last);
     await tester.pumpAndSettle();
 
-    // Guest receives the jetlag://join?room=<CODE> deep link on cold/main menu
+    // Guest receives the jetlag://join?room=<CODE>&relay=... deep link on cold/main menu
     final guest = GameController(
       locationService: _FakeLocationService(),
       lobbySyncService: LobbySyncService(client: client),
@@ -3606,7 +3643,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Host Lobby'), findsOneWidget);
 
-    linkStream.add(LobbyInvite(roomCode: roomCode).toUri());
+    linkStream.add(
+      LobbyInvite(
+        roomCode: roomCode,
+        relayBaseUrl: 'https://test-rtdb.firebasedatabase.app',
+      ).toUri(),
+    );
     await tester.pumpAndSettle();
 
     expect(guest.lobby.enabled, isTrue);
@@ -4244,8 +4286,21 @@ void main() {
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Landmark Icons'), findsOneWidget);
-    await tester.tap(find.text('Landmark Icons'));
+    final landmarkIconsBtn = find.text('Landmark Icons');
+    await tester.scrollUntilVisible(
+      landmarkIconsBtn,
+      200,
+      scrollable: find
+          .descendant(
+            of: find.byType(SettingsTab),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.ensureVisible(landmarkIconsBtn);
+    await tester.pumpAndSettle();
+    expect(landmarkIconsBtn, findsOneWidget);
+    await tester.tap(landmarkIconsBtn);
     await tester.pumpAndSettle();
 
     expect(find.text('All'), findsOneWidget);
@@ -4457,6 +4512,7 @@ void main() {
       notificationService: _RecordingNotificationService(),
     );
     await hider.initialize();
+    await hider.setDefaultRelayBaseUrl('https://test-rtdb.firebasedatabase.app');
     await hider.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
     await hider.setStationSourceMode(StationSourceMode.custom);
     await hider.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
@@ -4471,6 +4527,7 @@ void main() {
       notificationService: _RecordingNotificationService(),
     );
     await seeker.initialize();
+    await seeker.setDefaultRelayBaseUrl('https://test-rtdb.firebasedatabase.app');
     await seeker.joinLobbyAndPullSetup('8888');
     await seeker.setRole(PlayerRole.seeker);
     await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
@@ -5518,6 +5575,7 @@ void main() {
       lobbySyncService: LobbySyncService(client: client),
     );
     await host.initialize();
+    await host.setDefaultRelayBaseUrl('https://test-rtdb.firebasedatabase.app');
     await host.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 5000);
     await host.setStationSourceMode(StationSourceMode.custom);
     await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
@@ -5543,6 +5601,9 @@ void main() {
       lobbySyncService: LobbySyncService(client: client),
     );
     await lateJoiner.initialize();
+    await lateJoiner.setDefaultRelayBaseUrl(
+      'https://test-rtdb.firebasedatabase.app',
+    );
 
     await tester.pumpWidget(
       JetLagApp(
@@ -6731,6 +6792,108 @@ void main() {
       findsOneWidget,
     );
 
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Settings Sync Server card saves, validates, and clears Firebase Database URL',
+      (tester) async {
+    final controller = GameController(locationService: _FakeLocationService());
+    await controller.initialize();
+    expect(controller.defaultRelayBaseUrl, '');
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        startOnMainMenu: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open Settings from Main Menu
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+
+    final urlField = find.byKey(const Key('settings_firebase_url_field'));
+    final saveBtn = find.byKey(const Key('settings_save_firebase_url_btn'));
+    expect(urlField, findsOneWidget);
+
+    await tester.enterText(
+      urlField,
+      'https://custom-db-default-rtdb.firebasedatabase.app/',
+    );
+    await tester.ensureVisible(saveBtn);
+    await tester.tap(saveBtn);
+    await tester.pumpAndSettle();
+
+    expect(
+      controller.defaultRelayBaseUrl,
+      'https://custom-db-default-rtdb.firebasedatabase.app',
+    );
+    expect(controller.hasConfiguredRelayUrl, isTrue);
+
+    await tester.tap(find.byTooltip('Clear URL'));
+    await tester.pumpAndSettle();
+    expect(controller.defaultRelayBaseUrl, '');
+    expect(controller.hasConfiguredRelayUrl, isFalse);
+
+    controller.dispose();
+  });
+
+  testWidgets('GPS pin popup displays Last updated X seconds ago row',
+      (tester) async {
+    final controller = GameController(locationService: _FakeLocationService());
+    await controller.initialize();
+
+    expect(
+      formatGpsUpdatedAgo(
+        DateTime(2026, 12, 24, 5, 0, 0),
+        now: DateTime(2026, 12, 24, 5, 0, 12),
+      ),
+      '12 seconds ago',
+    );
+    expect(
+      formatGpsUpdatedAgo(
+        DateTime(2026, 12, 24, 5, 0, 0),
+        now: DateTime(2026, 12, 24, 5, 0, 1),
+      ),
+      '1 second ago',
+    );
+    expect(
+      formatGpsUpdatedAgo(
+        DateTime(2026, 12, 24, 5, 0, 0),
+        now: DateTime(2026, 12, 24, 5, 2, 10),
+      ),
+      '2 minutes ago',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (ctx) => ElevatedButton(
+              onPressed: () => showGpsInfoPopup(
+                ctx,
+                controller,
+                position: const GeoPoint(47.3769, 8.5417),
+                title: 'Alex (Seeker)',
+                updatedAt: DateTime.now().subtract(const Duration(seconds: 7)),
+              ),
+              child: const Text('Open GPS Info'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open GPS Info'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Alex (Seeker)'), findsOneWidget);
+    expect(find.text('Last updated'), findsOneWidget);
+    expect(find.textContaining('seconds ago'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
     controller.dispose();
   });
 }

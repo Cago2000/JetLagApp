@@ -175,6 +175,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     GeoPoint position, {
     required String title,
     required Color accent,
+    DateTime? updatedAt,
   }) {
     if (widget.controller.activeTool != MapPlacementTool.none) {
       _onMapTap(_toLatLng(position));
@@ -186,6 +187,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
       position: position,
       title: title,
       accent: accent,
+      updatedAt: updatedAt,
     );
   }
 

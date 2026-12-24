@@ -222,6 +222,13 @@ mixin _GameControllerSession on _GameControllerBase {
         'Add or load at least 1 train station before opening the lobby.',
       );
     }
+    final activeRelay = _activeGame.lobby.relayBaseUrl.trim();
+    final effectiveRelay =
+        (activeRelay.isEmpty || activeRelay == GameLobbyState.defaultRelayBaseUrl) &&
+                _defaultRelayBaseUrl.trim().isNotEmpty
+            ? _defaultRelayBaseUrl.trim()
+            : activeRelay;
+    final hasRemoteRelay = effectiveRelay.isNotEmpty;
     final existingCode =
         LobbySyncService.normalizeRoomCode(_activeGame.lobby.roomCode);
     final requestedCode = LobbySyncService.normalizeRoomCode(roomCode ?? '');
@@ -235,7 +242,8 @@ mixin _GameControllerSession on _GameControllerBase {
         enabled: true,
         isHost: true,
         roomCode: chosenCode,
-        liveSyncEnabled: true,
+        relayBaseUrl: effectiveRelay,
+        liveSyncEnabled: hasRemoteRelay,
       ),
     );
     _stashedRunningGameId = null;
@@ -250,7 +258,7 @@ mixin _GameControllerSession on _GameControllerBase {
     _activeTool = MapPlacementTool.none;
     _resetLobbySyncStateForNewSession();
     _syncLobbyTicker();
-    if (publishSetup) {
+    if (publishSetup && hasRemoteRelay) {
       _hasPendingSetupPublish = true;
       _hasPendingPresencePublish = true;
       unawaited(
@@ -726,7 +734,8 @@ mixin _GameControllerSession on _GameControllerBase {
     final relayBaseUrl = currentLobby.relayBaseUrl;
     final wasLiveLobby = currentLobby.enabled &&
         currentLobby.liveSyncEnabled &&
-        roomCode.trim().isNotEmpty;
+        roomCode.trim().isNotEmpty &&
+        relayBaseUrl.trim().isNotEmpty;
     final shouldDeleteFirebase = currentLobby.enabled &&
         LobbySyncService.isFirebaseUrl(relayBaseUrl) &&
         roomCode.trim().isNotEmpty;

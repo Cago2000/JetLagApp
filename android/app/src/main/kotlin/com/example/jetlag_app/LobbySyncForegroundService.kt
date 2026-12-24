@@ -77,7 +77,7 @@ class LobbySyncForegroundService : Service() {
             }
         }
         val request = LocationRequestCompat.Builder(3000L)
-            .setMinUpdateDistanceMeters(5f)
+            .setMinUpdateDistanceMeters(0f)
             .setMinUpdateIntervalMillis(2500L)
             .setQuality(LocationRequestCompat.QUALITY_HIGH_ACCURACY)
             .build()
@@ -347,6 +347,7 @@ class LobbySyncForegroundService : Service() {
             val relayBaseUrl: String,
             val team: String,
             val playerName: String,
+            val playerId: String,
         )
 
         @Volatile
@@ -362,6 +363,9 @@ class LobbySyncForegroundService : Service() {
 
         @Volatile
         private var latestNativeLocation: Location? = null
+
+        @Volatile
+        private var lastNativeFixTimeMs: Long = 0L
 
         @Volatile
         private var cachedLiveLobbies: List<LiveLobbyTarget>? = null
@@ -393,28 +397,8 @@ class LobbySyncForegroundService : Service() {
 
         private fun scheduleNativeHeartbeat(appCtx: Context) {
             cancelNativeHeartbeat()
-            val runnable = object : Runnable {
-                override fun run() {
-                    val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    if (!prefs.getBoolean(KEY_ACTIVE, false) ||
-                        !prefs.getBoolean(KEY_TRACK_GPS, false)
-                    ) {
-                        heartbeatRunnable = null
-                        return
-                    }
-                    val targets = loadLiveLobbyTargets(appCtx)
-                    val activeRoom = normalizeRoomCode(prefs.getString(KEY_ROOM_CODE, "") ?: "")
-                    val hasSecondaryTargets = targets.any { it.roomCode != activeRoom }
-                    if (!isMainUiForeground || !isMainEngineAlive || hasSecondaryTargets) {
-                        latestNativeLocation?.let { loc ->
-                            publishNativeToOpenLobbiesIfEligible(appCtx, loc)
-                        }
-                    }
-                    mainHandler.postDelayed(this, 15_000L)
-                }
-            }
-            heartbeatRunnable = runnable
-            mainHandler.postDelayed(runnable, 15_000L)
+            // Do not re-publish cached stationary fixes on a timer; only live
+            // movement callbacks with fresh fix timestamps are pushed to lobbies.
         }
 
         private fun cancelNativeHeartbeat() {
@@ -681,8 +665,9 @@ class LobbySyncForegroundService : Service() {
                 val relay = ((item["relayBaseUrl"] as? String) ?: "").trim()
                 val team = ((item["team"] as? String) ?: "").trim().ifEmpty { "seeker" }
                 val playerName = ((item["playerName"] as? String) ?: "").trim()
+                val playerId = ((item["playerId"] as? String) ?: "").trim()
                 if (room.isNotEmpty() && relay.isNotEmpty()) {
-                    out.add(LiveLobbyTarget(room, relay, team, playerName))
+                    out.add(LiveLobbyTarget(room, relay, team, playerName, playerId))
                 }
             }
             return out
@@ -696,6 +681,7 @@ class LobbySyncForegroundService : Service() {
                 obj.put("relayBaseUrl", t.relayBaseUrl)
                 obj.put("team", t.team)
                 obj.put("playerName", t.playerName)
+                obj.put("playerId", t.playerId)
                 arr.put(obj)
             }
             return arr.toString()
@@ -714,8 +700,9 @@ class LobbySyncForegroundService : Service() {
                     val relay = obj.optString("relayBaseUrl", "").trim()
                     val team = obj.optString("team", "seeker").trim().ifEmpty { "seeker" }
                     val player = obj.optString("playerName", "").trim()
+                    val playerId = obj.optString("playerId", "").trim()
                     if (room.isNotEmpty() && relay.isNotEmpty()) {
-                        parsed.add(LiveLobbyTarget(room, relay, team, player))
+                        parsed.add(LiveLobbyTarget(room, relay, team, player, playerId))
                     }
                 }
                 cachedLiveLobbies = parsed
@@ -737,6 +724,9 @@ class LobbySyncForegroundService : Service() {
             val activeRoom = normalizeRoomCode(prefs.getString(KEY_ROOM_CODE, "") ?: "")
             val uiInForeground = isMainUiForeground && isMainEngineAlive
             val nowMs = System.currentTimeMillis()
+            if (location.time > 0L && nowMs - location.time > 15_000L) {
+                return
+            }
 
             for (target in targets) {
                 // When Flutter UI is actively in the foreground, Dart handles the
@@ -754,11 +744,9 @@ class LobbySyncForegroundService : Service() {
                     prev == null ||
                         (distMoved >= 5.0f && elapsedMs >= 3_000L) ||
                         distMoved >= 10.0f ||
-                        elapsedMs >= 45_000L
+                        elapsedMs >= 4_000L
                 } else {
-                    prev == null ||
-                        elapsedMs >= 45_000L ||
-                        distMoved >= 10.0f
+                    prev == null || distMoved >= 10.0f
                 }
                 if (!shouldSend) continue
 
@@ -789,13 +777,17 @@ class LobbySyncForegroundService : Service() {
                 } else {
                     "Seeker"
                 }
+                val fixTs = if (location.time > 0L) location.time else nowMs
                 val body = JSONObject().apply {
                     put("kind", "group_gps")
                     put("team", target.team)
                     put("lat", location.latitude)
                     put("lng", location.longitude)
                     put("sender", sender)
-                    put("ts", nowMs)
+                    if (target.playerId.isNotEmpty()) {
+                        put("senderId", target.playerId)
+                    }
+                    put("ts", fixTs)
                 }.toString()
 
                 val isFirebase = isFirebaseUrl(target.relayBaseUrl)
@@ -933,6 +925,13 @@ class LobbySyncForegroundService : Service() {
         }
 
         private fun recordAndDispatchLocation(appCtx: Context, location: Location) {
+            val nowMs = System.currentTimeMillis()
+            if (location.time > 0L && nowMs - location.time > 15_000L) {
+                return
+            }
+            if (location.time > 0L && location.time <= lastNativeFixTimeMs) {
+                return
+            }
             val prevLoc = latestNativeLocation
             if (prevLoc != null &&
                 location.time > 0L &&
@@ -942,6 +941,9 @@ class LobbySyncForegroundService : Service() {
                 location.accuracy > prevLoc.accuracy * 2.0f
             ) {
                 return
+            }
+            if (location.time > 0L) {
+                lastNativeFixTimeMs = location.time
             }
             latestNativeLocation = location
             publishNativeToOpenLobbiesIfEligible(appCtx, location)

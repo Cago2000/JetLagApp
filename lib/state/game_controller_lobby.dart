@@ -201,7 +201,10 @@ mixin _GameControllerLobby on _GameControllerBase {
       _lastAppliedControlTs = event.ts;
     }
     final l = _activeGame.lobby;
-    if (!l.enabled || !l.liveSyncEnabled || l.roomCode.trim().isEmpty) {
+    if (!l.enabled ||
+        !l.liveSyncEnabled ||
+        l.roomCode.trim().isEmpty ||
+        l.relayBaseUrl.trim().isEmpty) {
       return const LobbyPublishResult.success();
     }
     if (_isLobbyBackedOff) {
@@ -353,18 +356,52 @@ mixin _GameControllerLobby on _GameControllerBase {
     return res;
   }
 
+  /// Normalizes a user-entered Firebase RTDB / relay base URL cleanly.
+  static String normalizeRelayUrlInput(String rawUrl) {
+    var trimmed = rawUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (trimmed.endsWith('/.json')) {
+      trimmed = trimmed.substring(0, trimmed.length - 6);
+    } else if (trimmed.endsWith('.json')) {
+      trimmed = trimmed.substring(0, trimmed.length - 5);
+    }
+    return trimmed.replaceAll(RegExp(r'/+$'), '');
+  }
+
   /// Persists the preferred sync server URL (e.g. a Firebase Realtime Database
   /// URL like `https://my-app-default-rtdb.europe-west1.firebasedatabase.app`)
-  /// and applies it immediately to the active game.
+  /// and applies it immediately to the active game and any unconfigured local slots.
   Future<void> setDefaultRelayBaseUrl(String rawUrl) async {
-    final trimmed = rawUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final cleaned = normalizeRelayUrlInput(rawUrl);
     final effective =
-        trimmed.isEmpty ? GameLobbyState.defaultRelayBaseUrl : trimmed;
+        cleaned.isEmpty ? GameLobbyState.defaultRelayBaseUrl : cleaned;
     _defaultRelayBaseUrl = effective;
     await _storage.saveDefaultRelayUrl(
       effective == GameLobbyState.defaultRelayBaseUrl ? '' : effective,
     );
-    await updateLobbyConfig(relayBaseUrl: effective);
+    _games = _games.map((g) {
+      if (g.id == _activeGame.id ||
+          g.lobby.relayBaseUrl.trim().isEmpty ||
+          g.lobby.relayBaseUrl == GameLobbyState.defaultRelayBaseUrl) {
+        return g.copyWith(
+          lobby: g.lobby.copyWith(relayBaseUrl: effective),
+        );
+      }
+      return g;
+    }).toList();
+    await updateLobbyConfig(
+      relayBaseUrl: effective,
+      liveSyncEnabled: effective.isNotEmpty && _activeGame.lobby.enabled
+          ? true
+          : null,
+    );
+    if (effective.isNotEmpty &&
+        _activeGame.lobby.enabled &&
+        _activeGame.lobby.isHost &&
+        _activeGame.phase != GamePhase.setup &&
+        _activeGame.phase != GamePhase.gameOver) {
+      _hasPendingSetupPublish = true;
+      _hasPendingPresencePublish = true;
+    }
   }
 
   Future<LobbyPublishResult> hostLobby({
@@ -378,11 +415,18 @@ mixin _GameControllerLobby on _GameControllerBase {
         : (existing.isNotEmpty
             ? existing
             : LobbySyncService.generateRoomCode());
+    final activeRelay = _activeGame.lobby.relayBaseUrl.trim();
     final effectiveRelay =
-        _activeGame.lobby.relayBaseUrl == GameLobbyState.defaultRelayBaseUrl &&
-                _defaultRelayBaseUrl != GameLobbyState.defaultRelayBaseUrl
+        (activeRelay.isEmpty || activeRelay == GameLobbyState.defaultRelayBaseUrl) &&
+                _defaultRelayBaseUrl.trim().isNotEmpty
             ? _defaultRelayBaseUrl
             : null;
+    final resolvedRelay = effectiveRelay ?? activeRelay;
+    if (publishSetup && resolvedRelay.isEmpty) {
+      return const LobbyPublishResult.failure(
+        'Set your Firebase Realtime Database URL in Settings first.',
+      );
+    }
     await updateLobbyConfig(
       enabled: true,
       isHost: true,
@@ -409,11 +453,18 @@ mixin _GameControllerLobby on _GameControllerBase {
     if (clean.isEmpty) {
       return const GameImportResult.failure('Enter the host room code first.');
     }
+    final activeRelay = _activeGame.lobby.relayBaseUrl.trim();
     final effectiveRelay =
-        _activeGame.lobby.relayBaseUrl == GameLobbyState.defaultRelayBaseUrl &&
-                _defaultRelayBaseUrl != GameLobbyState.defaultRelayBaseUrl
+        (activeRelay.isEmpty || activeRelay == GameLobbyState.defaultRelayBaseUrl) &&
+                _defaultRelayBaseUrl.trim().isNotEmpty
             ? _defaultRelayBaseUrl
             : null;
+    final resolvedRelay = effectiveRelay ?? activeRelay;
+    if (resolvedRelay.isEmpty) {
+      return const GameImportResult.failure(
+        'Set your Firebase Realtime Database URL in Settings or use a host invite link.',
+      );
+    }
     if (role != null && role != _activeGame.role) {
       await _updateActiveGame(_activeGame.copyWith(role: role));
     }
@@ -523,7 +574,7 @@ mixin _GameControllerLobby on _GameControllerBase {
         enabled: true,
         isHost: false,
         playerName: playerName,
-        relayBaseUrl: relayBaseUrl,
+        relayBaseUrl: effectiveRelay,
       );
     }
 
@@ -633,7 +684,10 @@ mixin _GameControllerLobby on _GameControllerBase {
   Future<void> _publishLeaveForGame(JetLagGame target) async {
     final l = target.lobby;
     final roomCode = LobbySyncService.normalizeRoomCode(l.roomCode);
-    final wasLive = l.enabled && l.liveSyncEnabled && roomCode.isNotEmpty;
+    final wasLive = l.enabled &&
+        l.liveSyncEnabled &&
+        roomCode.isNotEmpty &&
+        l.relayBaseUrl.trim().isNotEmpty;
     final myId = l.localPlayerId.trim().isNotEmpty
         ? l.localPlayerId
         : _lobbyClientId;
@@ -876,6 +930,8 @@ mixin _GameControllerLobby on _GameControllerBase {
     required PlayerRole team,
     required GeoPoint location,
     required String playerName,
+    String? senderId,
+    bool recordOwnPublish = true,
   }) async {
     if (_isLobbyBackedOff) {
       final secsLeft =
@@ -891,11 +947,15 @@ mixin _GameControllerLobby on _GameControllerBase {
       team: team,
       location: location,
       playerName: playerName,
+      senderId: senderId ??
+          (lobby.localPlayerId.trim().isNotEmpty
+              ? lobby.localPlayerId
+              : _lobbyClientId),
       relayBaseUrl: lobby.relayBaseUrl,
     );
     if (_isDisposed) return res;
     if (res.isSuccess) {
-      if (team == _activeGame.role) {
+      if (recordOwnPublish && team == _activeGame.role) {
         _recordPublishedLocation(lobby.roomCode, team, location);
       }
     } else if (res.isRateLimited) {
@@ -916,6 +976,7 @@ mixin _GameControllerLobby on _GameControllerBase {
       location: location,
       updatedAt: DateTime.now(),
       updatedBy: sender ?? '${team.label} Group',
+      senderId: sender == 'Mock Debug' ? 'mock_debug' : localPlayerId,
     );
     final rawNext = team == PlayerRole.seeker
         ? _activeGame.lobby.copyWith(seekerGroupGps: reading)
@@ -939,6 +1000,7 @@ mixin _GameControllerLobby on _GameControllerBase {
         nextLobby.liveSyncEnabled &&
         nextLobby.roomCode.trim().isNotEmpty &&
         (team != _activeGame.role ||
+            sender == 'Mock Debug' ||
             _shouldPublishLocation(nextLobby.roomCode, team, location))) {
       unawaited(
         _publishGroupLocationWithBackoff(
@@ -946,6 +1008,8 @@ mixin _GameControllerLobby on _GameControllerBase {
           team: team,
           location: location,
           playerName: reading.updatedBy,
+          senderId: reading.senderId,
+          recordOwnPublish: sender != 'Mock Debug',
         ),
       );
     }
@@ -985,6 +1049,7 @@ mixin _GameControllerLobby on _GameControllerBase {
     PlayerRole team,
     GeoPoint point, {
     String? relayBaseUrl,
+    String? currentPinSenderId,
   }) {
     final now = DateTime.now();
     final prev = _lastPublishedByRoomKey[_publishCacheKey(roomCode, team)];
@@ -996,12 +1061,31 @@ mixin _GameControllerLobby on _GameControllerBase {
     );
     final elapsed = now.difference(prev.at);
     final distMeters = GeoMath.haversineMeters(prev.point, point);
-    if (isFirebase) {
-      return (distMeters >= 5.0 && elapsed >= const Duration(seconds: 3)) ||
-          distMeters >= 10.0 ||
-          elapsed >= const Duration(seconds: 45);
+    if (distMeters >= 5.0 && elapsed >= const Duration(seconds: 3) && isFirebase) {
+      return true;
     }
-    return elapsed >= const Duration(seconds: 45) || distMeters >= 10.0;
+    if (distMeters >= 10.0) {
+      return true;
+    }
+    // Stationary timestamp refresh: only if a genuinely newer GPS fix arrived
+    // since the previous publish, and this device owns the team pin (so a
+    // stationary phone never overwrites a moving teammate or Debug Pick Map).
+    if (isFirebase && elapsed >= const Duration(seconds: 4)) {
+      final lastFix = _lastLocationFetchedAt;
+      final hasFresherFix = lastFix != null &&
+          lastFix.isAfter(prev.at) &&
+          now.difference(lastFix) <= const Duration(seconds: 15);
+      final ownerId = currentPinSenderId ??
+          (team == PlayerRole.seeker
+              ? _activeGame.lobby.seekerGroupGps?.senderId
+              : _activeGame.lobby.hiderGroupGps?.senderId) ??
+          '';
+      final ownsTeamPin = ownerId.isEmpty || ownerId == localPlayerId;
+      if (hasFresherFix && ownsTeamPin) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @override
@@ -1057,6 +1141,11 @@ mixin _GameControllerLobby on _GameControllerBase {
     if (!_activeGame.lobby.enabled ||
         _activeGame.lobby.roomCode.trim().isEmpty) {
       return const LobbyPollResult.failure('Enable Lobby & set a room code first.');
+    }
+    if (_activeGame.lobby.relayBaseUrl.trim().isEmpty) {
+      return const LobbyPollResult.failure(
+        'Set your Firebase Realtime Database URL in Settings first.',
+      );
     }
 
     final now = DateTime.now();
@@ -1263,10 +1352,14 @@ mixin _GameControllerLobby on _GameControllerBase {
 
     await _broadcastToSecondaryOpenLobbies(loc);
     await _recordOwnGroupLocation(loc, publishIfLive: false);
+    final currentPin = _activeGame.role == PlayerRole.seeker
+        ? _activeGame.lobby.seekerGroupGps
+        : _activeGame.lobby.hiderGroupGps;
     if (!_shouldPublishLocation(
       _activeGame.lobby.roomCode,
       _activeGame.role,
       loc,
+      currentPinSenderId: currentPin?.senderId,
     )) {
       return null;
     }
@@ -1276,6 +1369,7 @@ mixin _GameControllerLobby on _GameControllerBase {
       team: _activeGame.role,
       location: loc,
       playerName: _activeGame.lobby.playerName,
+      senderId: localPlayerId,
       relayBaseUrl: _activeGame.lobby.relayBaseUrl,
     );
     if (pub.isSuccess) {

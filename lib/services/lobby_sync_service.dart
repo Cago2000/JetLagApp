@@ -561,6 +561,10 @@ class LobbySyncService {
 
     Future<void>(() async {
       try {
+        if (!isFirebaseUrl(relayBaseUrl)) {
+          closeAll();
+          return;
+        }
         final memberRes = await ensureFirebaseRoomMembership(
           roomCode: roomCode,
           relayBaseUrl: relayBaseUrl,
@@ -632,15 +636,27 @@ class LobbySyncService {
     return raw.clamp(15, 180);
   }
 
+  String? _validateRelayArgs(String roomCode, String relayBaseUrl) {
+    if (roomCode.trim().isEmpty) {
+      return 'Enter a lobby room code first.';
+    }
+    if (relayBaseUrl.trim().isEmpty) {
+      return 'Set your Firebase Realtime Database URL in Settings first.';
+    }
+    return null;
+  }
+
   Future<LobbyPublishResult> publishGroupLocation({
     required String roomCode,
     required PlayerRole team,
     required GeoPoint location,
     String playerName = 'Player',
+    String senderId = '',
     String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,
   }) async {
-    if (roomCode.trim().isEmpty) {
-      return const LobbyPublishResult.failure('Enter a lobby room code first.');
+    final argErr = _validateRelayArgs(roomCode, relayBaseUrl);
+    if (argErr != null) {
+      return LobbyPublishResult.failure(argErr);
     }
     try {
       final nowMs = DateTime.now().millisecondsSinceEpoch;
@@ -650,6 +666,7 @@ class LobbySyncService {
         'lat': location.latitude,
         'lng': location.longitude,
         'sender': playerName.trim().isEmpty ? team.label : playerName.trim(),
+        if (senderId.isNotEmpty) 'senderId': senderId,
         'ts': nowMs,
       };
       final payload = jsonEncode(bodyMap);
@@ -701,8 +718,9 @@ class LobbySyncService {
     required JetLagGame game,
     String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,
   }) async {
-    if (roomCode.trim().isEmpty) {
-      return const LobbyPublishResult.failure('Enter a lobby room code first.');
+    final argErr = _validateRelayArgs(roomCode, relayBaseUrl);
+    if (argErr != null) {
+      return LobbyPublishResult.failure(argErr);
     }
     try {
       final setupJson = _transferService.encodeGame(
@@ -774,8 +792,9 @@ class LobbySyncService {
     int? roundNumber,
     String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,
   }) async {
-    if (roomCode.trim().isEmpty) {
-      return const LobbyPublishResult.failure('Enter a lobby room code first.');
+    final argErr = _validateRelayArgs(roomCode, relayBaseUrl);
+    if (argErr != null) {
+      return LobbyPublishResult.failure(argErr);
     }
     try {
       final payload = jsonEncode({
@@ -837,8 +856,9 @@ class LobbySyncService {
     int? roundNumber,
     String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,
   }) async {
-    if (roomCode.trim().isEmpty) {
-      return const LobbyPublishResult.failure('Enter a lobby room code first.');
+    final argErr = _validateRelayArgs(roomCode, relayBaseUrl);
+    if (argErr != null) {
+      return LobbyPublishResult.failure(argErr);
     }
     try {
       final payload = jsonEncode({
@@ -896,8 +916,9 @@ class LobbySyncService {
     required LobbyPlayer player,
     String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,
   }) async {
-    if (roomCode.trim().isEmpty) {
-      return const LobbyPublishResult.failure('Enter a lobby room code first.');
+    final argErr = _validateRelayArgs(roomCode, relayBaseUrl);
+    if (argErr != null) {
+      return LobbyPublishResult.failure(argErr);
     }
     try {
       final rawNowMs = DateTime.now().millisecondsSinceEpoch;
@@ -957,8 +978,9 @@ class LobbySyncService {
     required LobbyControlEvent event,
     String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,
   }) async {
-    if (roomCode.trim().isEmpty) {
-      return const LobbyPublishResult.failure('Enter a lobby room code first.');
+    final argErr = _validateRelayArgs(roomCode, relayBaseUrl);
+    if (argErr != null) {
+      return LobbyPublishResult.failure(argErr);
     }
     try {
       final payload = jsonEncode(event.toJson());
@@ -1125,8 +1147,9 @@ class LobbySyncService {
     String relayBaseUrl = GameLobbyState.defaultRelayBaseUrl,
     String since = '15m',
   }) async {
-    if (roomCode.trim().isEmpty) {
-      return const LobbyPollResult.failure('Enter a lobby room code first.');
+    final argErr = _validateRelayArgs(roomCode, relayBaseUrl);
+    if (argErr != null) {
+      return LobbyPollResult.failure(argErr);
     }
     if (isFirebaseUrl(relayBaseUrl)) {
       return _pollFirebaseRoom(
@@ -1202,6 +1225,7 @@ class LobbySyncService {
               location: GeoPoint(lat, lng),
               updatedAt: DateTime.fromMillisecondsSinceEpoch(ts),
               updatedBy: sender,
+              senderId: msg['senderId'] as String? ?? '',
             );
             if (team == PlayerRole.seeker.name && ts >= latestSeekerTs) {
               latestSeekerTs = ts;
@@ -1404,6 +1428,7 @@ class LobbySyncService {
           location: GeoPoint(lat, lng),
           updatedAt: DateTime.fromMillisecondsSinceEpoch(ts),
           updatedBy: raw['sender'] as String? ?? '',
+          senderId: raw['senderId'] as String? ?? '',
         );
       }
 
