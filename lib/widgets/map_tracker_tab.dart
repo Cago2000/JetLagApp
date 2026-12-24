@@ -13,7 +13,6 @@ import 'map_hud_widgets.dart';
 import 'map_overlays_builder.dart';
 import 'question_sheets.dart';
 import 'sea_level_overlay.dart';
-import 'station_sheet.dart';
 
 typedef MapCanvasBuilder = Widget Function(
   BuildContext context, {
@@ -140,14 +139,6 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
         padding: const EdgeInsets.fromLTRB(36, 110, 36, 110),
       ),
     );
-  }
-
-  void _focusOnPoint(GeoPoint point) {
-    final target = _toLatLng(point);
-    _cameraCenter = target;
-    if (_mapReady) {
-      _mapController.move(target, 14.5);
-    }
   }
 
   void _promptFetchStationsIfNeeded() {
@@ -288,12 +279,6 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
         onReopenSeekerTarget: _reopenPendingSeekerSheet,
         onReopenThermo: () =>
             showThermometerSheet(context, widget.controller),
-        onReopenStations: () => showStationsSheet(
-          context,
-          widget.controller,
-          fallbackCenter: _toGeoPoint(_cameraCenter),
-          onFocusPoint: _focusOnPoint,
-        ),
         onGameAreaSaved: _promptFetchStationsIfNeeded,
       );
 

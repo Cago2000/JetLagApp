@@ -761,7 +761,6 @@ class PlacementBanner extends StatelessWidget {
     required this.onReopenMeasuring,
     required this.onReopenSeekerTarget,
     required this.onReopenThermo,
-    required this.onReopenStations,
     required this.onGameAreaSaved,
   });
 
@@ -771,7 +770,6 @@ class PlacementBanner extends StatelessWidget {
   final VoidCallback onReopenMeasuring;
   final VoidCallback onReopenSeekerTarget;
   final VoidCallback onReopenThermo;
-  final VoidCallback onReopenStations;
   final VoidCallback onGameAreaSaved;
 
   @override
@@ -805,8 +803,6 @@ class PlacementBanner extends StatelessWidget {
         'Tap map to add Landmark pins (${controller.draftMeasuringLandmarks.length} added)',
       MapPlacementTool.hidingStation =>
         'Tap map to place the Hider\'s transit station',
-      MapPlacementTool.customStation =>
-        'Tap map to add custom stations (${controller.activeGame.customStations.length} saved)',
       MapPlacementTool.mockGps => 'Tap map to move the Mock GPS location',
       MapPlacementTool.seekerGroupGps =>
         'Tap map to set Seeker Group GPS (Mock Debug)',
@@ -841,8 +837,7 @@ class PlacementBanner extends StatelessWidget {
         );
 
     final isMultiActionTool = tool == MapPlacementTool.drawGameArea ||
-        tool == MapPlacementTool.measuringLandmark ||
-        tool == MapPlacementTool.customStation;
+        tool == MapPlacementTool.measuringLandmark;
 
     final Widget singleTrailingAction = switch (tool) {
       MapPlacementTool.radarCenter ||
@@ -922,15 +917,6 @@ class PlacementBanner extends StatelessWidget {
                           onPressed: () {
                             controller.setActiveTool(MapPlacementTool.none);
                             onReopenMeasuring();
-                          },
-                          icon: const Icon(Icons.check, size: 18),
-                          label: const Text('Done Adding'),
-                        ),
-                      if (tool == MapPlacementTool.customStation)
-                        FilledButton.icon(
-                          onPressed: () {
-                            controller.setActiveTool(MapPlacementTool.none);
-                            onReopenStations();
                           },
                           icon: const Icon(Icons.check, size: 18),
                           label: const Text('Done Adding'),

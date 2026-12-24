@@ -46,7 +46,6 @@ enum MapPlacementTool {
   measuringSeeker,
   measuringLandmark,
   hidingStation,
-  customStation,
   mockGps,
   seekerGroupGps,
   hiderGroupGps,

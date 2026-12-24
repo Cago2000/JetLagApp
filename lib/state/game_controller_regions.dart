@@ -6,9 +6,7 @@ mixin _GameControllerRegions on _GameControllerBase {
   // ---------------------------------------------------------------------------
 
   void setActiveTool(MapPlacementTool tool) {
-    if (isSetupLocked &&
-        (tool == MapPlacementTool.drawGameArea ||
-            tool == MapPlacementTool.customStation)) {
+    if (isSetupLocked && tool == MapPlacementTool.drawGameArea) {
       return;
     }
     if (tool == MapPlacementTool.drawGameArea &&
@@ -111,11 +109,6 @@ mixin _GameControllerRegions on _GameControllerBase {
       case MapPlacementTool.hidingStation:
         setHidingStation(point);
         _activeTool = MapPlacementTool.none;
-      case MapPlacementTool.customStation:
-        addCustomStation(
-          name: 'Custom Station ${_activeGame.customStations.length + 1}',
-          location: point,
-        );
       case MapPlacementTool.mockGps:
         setMockGpsLocation(point);
         _activeTool = MapPlacementTool.none;

@@ -13,7 +13,6 @@ import 'package:jetlag_app/models/map_layer_models.dart';
 import 'package:jetlag_app/services/elevation_service.dart';
 import 'package:jetlag_app/services/game_storage_service.dart';
 import 'package:jetlag_app/services/landmark_search_service.dart';
-import 'package:jetlag_app/services/lobby_sync_service.dart';
 import 'package:jetlag_app/widgets/map_hud_widgets.dart';
 import 'package:jetlag_app/widgets/sea_level_overlay.dart';
 import 'package:jetlag_app/models/question_models.dart';
@@ -29,7 +28,6 @@ import 'package:jetlag_app/widgets/hiding_zone_select_screen.dart';
 import 'package:jetlag_app/widgets/lobby_sheet.dart';
 import 'package:jetlag_app/widgets/round_time_bonus_screen.dart';
 import 'package:jetlag_app/widgets/settings_tab.dart';
-import 'package:jetlag_app/widgets/station_sheet.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -184,7 +182,47 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Station Source'), findsNothing);
     expect(find.text('Custom List'), findsNothing);
+    expect(find.text('Include subway & light rail stations'), findsNothing);
     expectSingleLineText(tester, find.text('Train Stations'));
+
+    // Subway & Light Rail chip keeps white label in JetLag theme and All/None toggles cleanly
+    final subwayTitleFinder = find.text('Subway & Light Rail');
+    await tester.scrollUntilVisible(
+      subwayTitleFinder,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    final subwayChip = tester.widget<FilterChip>(
+      find.ancestor(
+        of: subwayTitleFinder,
+        matching: find.byType(FilterChip),
+      ),
+    );
+    expect(subwayChip.labelStyle?.color, Colors.white);
+    expect(
+      Theme.of(tester.element(subwayTitleFinder)).disabledColor,
+      const Color(0x99FFFFFF),
+    );
+
+    final allNoneSegmented = find.byType(SegmentedButton<bool>);
+    await tester.ensureVisible(allNoneSegmented);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(of: allNoneSegmented, matching: find.text('All')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<SegmentedButton<bool>>(allNoneSegmented).selected,
+      const <bool>{true},
+    );
+    await tester.tap(
+      find.descendant(of: allNoneSegmented, matching: find.text('None')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<SegmentedButton<bool>>(allNoneSegmented).selected,
+      const <bool>{false},
+    );
     expect(tester.takeException(), isNull);
 
     controller.dispose();
@@ -438,16 +476,6 @@ void main() {
     Navigator.of(ctx).pop();
     await tester.pumpAndSettle();
 
-    showStationsSheet(
-      ctx,
-      controller,
-      fallbackCenter: const GeoPoint(47.3769, 8.5417),
-    );
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    Navigator.of(ctx).pop();
-    await tester.pumpAndSettle();
-
     showAnsweredQuestionPopup(
       ctx,
       controller,
@@ -459,46 +487,6 @@ void main() {
     expectSingleLineText(tester, find.text('Answer Arrived'));
     Navigator.of(ctx).pop();
     await tester.pumpAndSettle();
-
-    controller.dispose();
-  });
-
-  testWidgets('Select Hiding Zone preview map dynamically fills available space',
-      (WidgetTester tester) async {
-    await setPhoneViewport(tester, width: 360, height: 840, textScale: 1.0);
-
-    var controller = GameController(locationService: _FakeLocationService());
-    await controller.initialize();
-    await controller.setPresetCircleGameArea(
-      const GeoPoint(47.3769, 8.5417),
-      15000,
-    );
-    await controller.setStationSourceMode(StationSourceMode.custom);
-    await controller.importCustomStationsFromText(
-      'Zurich HB, 47.3779, 8.5402\nOerlikon, 47.4115, 8.5441',
-    );
-    await controller.finishHostSetupAndOpenLobby();
-    await controller.setRole(PlayerRole.hider);
-    await controller.startGameFromLobby();
-    await controller.completeHidingTimerNow();
-
-    await tester.pumpWidget(
-      JetLagApp(
-        controller: controller,
-        startOnMainMenu: false,
-        mapBuilder: _mockMapBuilder,
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    expect(find.text('Select Hiding Zone'), findsOneWidget);
-
-    final mapRect = tester.getRect(find.byKey(const Key('mock_osm_map')));
-    expect(
-      mapRect.height,
-      greaterThan(350),
-      reason: 'Preview map should dynamically expand beyond 240px to fill space',
-    );
 
     controller.dispose();
   });
@@ -986,18 +974,6 @@ void main() {
       expect(btn.foregroundColor, Colors.white);
       expect(btn.isBlocked, isFalse);
     }
-
-    // Bottom sheets clear Android 15 nav bar cleanly
-    final ctx = tester.element(find.byType(Scaffold).first);
-    showStationsSheet(
-      ctx,
-      setupController,
-      fallbackCenter: const GeoPoint(47.3769, 8.5417),
-    );
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    Navigator.of(ctx).pop();
-    await tester.pumpAndSettle();
 
     // Settings theme dropdown switches JetLag / Light / Dark cleanly with readable colors
     await tester.tap(find.text('Settings'));
@@ -1612,6 +1588,11 @@ void main() {
     );
     expect(districtsChip.selectedColor, const Color(0xFFF57A3C));
 
+    // Each API load tag sits on its own dedicated line
+    final trainCenter = tester.getCenter(find.text('Train Stations'));
+    final districtsCenter = tester.getCenter(find.text('Districts'));
+    expect(districtsCenter.dy, greaterThan(trainCenter.dy + 16));
+
     // Loaded empty category (0) is visibly distinct from unloaded category
     await controller.loadSelectedRegionData(
       landmarkCategories: const [MeasuringCategory.aquarium],
@@ -1619,6 +1600,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.widgetWithText(FilterChip, 'Aquarium (0)'), findsOneWidget);
     expect(find.widgetWithText(FilterChip, 'Library'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text(MeasuringCategory.museum.label),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.getCenter(find.text(MeasuringCategory.museum.label)).dy,
+      greaterThan(
+        tester.getCenter(find.text(MeasuringCategory.hospital.label)).dy + 16,
+      ),
+    );
 
     // Region search uses city icon for city-tagged entries (not polygon icon)
     await controller.searchRegions('Essen');
@@ -1649,7 +1642,9 @@ void main() {
       findsOneWidget,
     );
 
-    // Hiding Zone Picker applies multi-city border polylines & per-city station colors
+    // Hiding Zone Picker fills available map space, applies multi-city colors, and shows live GPS pin
+    await setPhoneViewport(tester, width: 360, height: 840, textScale: 1.0);
+    await controller.fetchCurrentLocation();
     var zonePolylines = const <Polyline>[];
     await tester.pumpWidget(
       MaterialApp(
@@ -1667,7 +1662,8 @@ void main() {
             required onTap,
           }) {
             zonePolylines = polylines;
-            return ColoredBox(
+            return Container(
+              key: const Key('mock_osm_map'),
               color: Colors.grey.shade200,
               child: Wrap(
                 children: markers.map((marker) => marker.child).toList(),
@@ -1678,6 +1674,13 @@ void main() {
       ),
     );
     await tester.pump();
+
+    expect(
+      tester.getRect(find.byKey(const Key('mock_osm_map'))).height,
+      greaterThan(350),
+      reason: 'Preview map should dynamically expand beyond 240px to fill space',
+    );
+    expect(find.byKey(const Key('hiding_zone_live_gps_pin')), findsOneWidget);
 
     final zoneTheme = Theme.of(tester.element(find.text('Select Hiding Zone')));
     expect(zoneTheme.brightness, Brightness.dark);
@@ -1720,109 +1723,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(BottomSheet), findsNothing);
     expect(controller.activeGame.hidingStation, isNull);
-
-    controller.dispose();
-  });
-
-  testWidgets(
-      'Game Setup keeps Subway & Light Rail chip text white in JetLag dark-blue theme',
-      (WidgetTester tester) async {
-    SharedPreferences.setMockInitialValues({});
-    var controller = GameController(
-      locationService: _FakeLocationService(),
-      regionSearchService: _StubRegionSearchService(),
-      landmarkService: _EmptyLandmarkSearchService(),
-      elevationService: _StubElevationService(),
-    );
-    await controller.initialize();
-    await controller.applyRegionPlace(
-      RegionPlace(
-        id: 'city_essen',
-        name: 'Essen',
-        displayName: 'Essen, Germany',
-        placeType: 'city',
-        center: const GeoPoint(51.4556, 7.0116),
-        boundaryPolygon: const [
-          GeoPoint(51.40, 6.95),
-          GeoPoint(51.50, 6.95),
-          GeoPoint(51.50, 7.08),
-          GeoPoint(51.40, 7.08),
-        ],
-        hasExactPolygon: true,
-      ),
-    );
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: JetLagDarkBlueScope(
-          child: GameSetupScreen(
-            controller: controller,
-            mapBuilder: _mockMapBuilder,
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.text('Include subway & light rail stations'), findsNothing);
-    await tester.scrollUntilVisible(
-      find.text('Subway & Light Rail'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    final subwayTitleFinder = find.text('Subway & Light Rail');
-    final subwayChip = tester.widget<FilterChip>(
-      find.ancestor(
-        of: subwayTitleFinder,
-        matching: find.byType(FilterChip),
-      ),
-    );
-    expect(subwayChip.labelStyle?.color, Colors.white);
-    expect(
-      Theme.of(tester.element(subwayTitleFinder)).disabledColor,
-      const Color(0x99FFFFFF),
-    );
-
-    final allNoneSegmented = find.byType(SegmentedButton<bool>);
-    await tester.ensureVisible(allNoneSegmented);
-    await tester.pumpAndSettle();
-    expect(allNoneSegmented, findsOneWidget);
-    expect(
-      find.descendant(of: allNoneSegmented, matching: find.text('All')),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(of: allNoneSegmented, matching: find.text('None')),
-      findsOneWidget,
-    );
-    expect(
-      tester.widget<SegmentedButton<bool>>(allNoneSegmented).selected,
-      const <bool>{},
-    );
-    await tester.tap(
-      find.descendant(of: allNoneSegmented, matching: find.text('All')),
-    );
-    await tester.pumpAndSettle();
-    expect(
-      tester.widget<SegmentedButton<bool>>(allNoneSegmented).selected,
-      const <bool>{true},
-    );
-    await tester.tap(
-      find.descendant(of: allNoneSegmented, matching: find.text('None')),
-    );
-    await tester.pumpAndSettle();
-    expect(
-      tester.widget<SegmentedButton<bool>>(allNoneSegmented).selected,
-      const <bool>{false},
-    );
-    await tester.tap(
-      find.descendant(of: allNoneSegmented, matching: find.text('All')),
-    );
-    await tester.pumpAndSettle();
-    expect(
-      tester.widget<SegmentedButton<bool>>(allNoneSegmented).selected,
-      const <bool>{true},
-    );
 
     controller.dispose();
   });
@@ -2262,92 +2162,6 @@ void main() {
     await controller.updateLobbyConfig(isHost: false);
     await tester.pumpAndSettle();
     expect(find.text('Debug Mode'), findsNothing);
-
-    controller.dispose();
-  });
-
-  testWidgets(
-      'Game Setup places each API load tag on its own row and Hiding Zone Picker shows live GPS pin',
-      (WidgetTester tester) async {
-    SharedPreferences.setMockInitialValues({});
-    final controller = GameController(
-      locationService: _FakeLocationService(),
-      regionSearchService: _StubRegionSearchService(),
-      landmarkService: _EmptyLandmarkSearchService(),
-      elevationService: _StubElevationService(),
-      lobbySyncService: LobbySyncService(
-        client: MockClient((_) async => http.Response('null', 200)),
-      ),
-    );
-    await controller.initialize();
-    await controller.setPresetCircleGameArea(
-      const GeoPoint(47.3769, 8.5417),
-      5000,
-    );
-    await controller.setStationSourceMode(StationSourceMode.custom);
-    await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
-
-    // 1. Game Setup Step 3: each API load tag sits on its own dedicated line
-    await tester.pumpWidget(
-      MaterialApp(
-        home: GameSetupScreen(controller: controller),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      find.text('Train Stations'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
-    final trainCenter = tester.getCenter(find.text('Train Stations'));
-    final districtsCenter = tester.getCenter(find.text('Districts'));
-    expect(districtsCenter.dy, greaterThan(trainCenter.dy + 16));
-
-    await tester.scrollUntilVisible(
-      find.text(MeasuringCategory.museum.label),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
-    final hospitalCenter =
-        tester.getCenter(find.text(MeasuringCategory.hospital.label));
-    final museumCenter =
-        tester.getCenter(find.text(MeasuringCategory.museum.label));
-    expect(museumCenter.dy, greaterThan(hospitalCenter.dy + 16));
-
-    // 2. Hiding Zone Picker: shows live GPS pin alongside station pins
-    await controller.fetchCurrentLocation();
-    await controller.setRole(PlayerRole.hider);
-    await controller.finishHostSetupAndOpenLobby(
-      roomCode: 'ZGPS1',
-      publishSetup: false,
-    );
-    await controller.startGameFromLobby(hidingDurationSecondsOverride: 0);
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: HidingZoneSelectScreen(
-          controller: controller,
-          mapBuilder: (
-            context, {
-            required mapController,
-            required initialCenter,
-            required polygons,
-            required polylines,
-            required circles,
-            required markers,
-            required onCameraCenterChanged,
-            required onTap,
-          }) =>
-              Wrap(
-                children: markers.map((m) => m.child).toList(),
-              ),
-        ),
-      ),
-    );
-    await tester.pump();
-    expect(find.byKey(const Key('hiding_zone_live_gps_pin')), findsOneWidget);
 
     controller.dispose();
   });

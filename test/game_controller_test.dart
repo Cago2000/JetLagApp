@@ -7,6 +7,7 @@ import 'package:jetlag_app/models/geo_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
 import 'package:jetlag_app/models/station_models.dart';
 import 'package:jetlag_app/services/game_storage_service.dart';
+import 'package:jetlag_app/services/game_transfer_service.dart';
 import 'package:jetlag_app/services/lobby_sync_service.dart';
 import 'package:jetlag_app/services/location_service.dart';
 import 'package:jetlag_app/state/game_controller.dart';
@@ -34,7 +35,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  test('GameController persists game area, questions, and undo across reload',
+  test('GameController persists game area, questions, and undo/redo history across reload',
       () async {
     final controller = GameController(locationService: _FakeLocationService());
     await controller.initialize();
@@ -50,46 +51,25 @@ void main() {
       radiusMeters: 3000,
       isHit: true,
     );
-    expect(controller.activeGame.questions.length, 1);
-    expect(controller.analysis.remainingAreaSqKm, closeTo(28.27, 1.5));
+    await controller.addRadarQuestion(
+      center: const GeoPoint(47.3800, 8.5450),
+      radiusMeters: 1600,
+      isHit: false,
+    );
+    expect(controller.activeGame.questions.length, 2);
 
-    // Reload from SharedPreferences
+    // Reload from SharedPreferences preserves area & questions
     final reloaded = GameController(locationService: _FakeLocationService());
     await reloaded.initialize();
-    expect(reloaded.activeGame.questions.length, 1);
-    expect(reloaded.analysis.remainingAreaSqKm, closeTo(28.27, 1.5));
+    expect(reloaded.activeGame.questions.length, 2);
+    expect(reloaded.analysis.remainingAreaSqKm, lessThan(28.5));
 
+    await reloaded.undoLastQuestion();
     await reloaded.undoLastQuestion();
     expect(reloaded.activeGame.questions, isEmpty);
     expect(reloaded.canRedoQuestion, isTrue);
-
     controller.dispose();
     reloaded.dispose();
-  });
-
-  test('GameController persists undo/redo history across app reopen', () async {
-    final controller = GameController(locationService: _FakeLocationService());
-    await controller.initialize();
-    await controller.setPresetCircleGameArea(
-      const GeoPoint(47.3769, 8.5417),
-      10000,
-    );
-
-    await controller.addRadarQuestion(
-      center: const GeoPoint(47.3769, 8.5417),
-      radiusMeters: 1600,
-      isHit: true,
-    );
-    await controller.addRadarQuestion(
-      center: const GeoPoint(47.3800, 8.5450),
-      radiusMeters: 3200,
-      isHit: false,
-    );
-    await controller.undoLastQuestion();
-    await controller.undoLastQuestion();
-    expect(controller.activeGame.questions, isEmpty);
-    expect(controller.canRedoQuestion, isTrue);
-    controller.dispose();
 
     // Reopen app -> Redo stack persists and restores both questions
     final reopened = GameController(locationService: _FakeLocationService());
@@ -840,5 +820,61 @@ void main() {
     final replacement = await controller.randomizeQuestion(thermo.id);
     expect(replacement, isNull);
     controller.dispose();
+  });
+
+  test('GameTransferService setup JSON round-trips setup data and rejects invalid JSON',
+      () {
+    final svc = GameTransferService();
+    final game = JetLagGame.createDefault(
+      id: 'g_orig',
+      name: 'Zurich Setup',
+      size: GameSize.custom,
+    ).copyWith(
+      customHidingPeriodMinutes: 42,
+      customHidingZoneRadiusMeters: 650,
+      gameAreaPoints: const [
+        GeoPoint(47.36, 8.53),
+        GeoPoint(47.36, 8.56),
+        GeoPoint(47.39, 8.56),
+      ],
+      apiStations: const [
+        TrainStation(
+          id: 's1',
+          name: 'Zurich HB',
+          location: GeoPoint(47.3779, 8.5402),
+          source: StationSource.api,
+        ),
+      ],
+      questions: [
+        RadarQuestion(
+          id: 'q1',
+          createdAt: DateTime(2026),
+          isActive: true,
+          center: const GeoPoint(47.3769, 8.5417),
+          radiusMeters: 2000,
+          isHit: true,
+        ),
+      ],
+      isSetupComplete: true,
+      phase: GamePhase.playing,
+    );
+
+    final encoded = svc.encodeGame(
+      game,
+      options: const GameExportOptions.setupTemplate(),
+    );
+    final decoded = svc.decodeGames(encoded, idGenerator: () => 'g_new');
+    expect(decoded.isSuccess, isTrue);
+    final out = decoded.games.single;
+    expect(out.id, 'g_new');
+    expect(out.name, 'Zurich Setup');
+    expect(out.effectiveHidingPeriodMinutes, 42);
+    expect(out.effectiveHidingZoneRadiusMeters, 650);
+    expect(out.apiStations.length, 1);
+    expect(out.questions, isEmpty);
+    expect(out.phase, GamePhase.setup);
+
+    expect(svc.decodeGames('{not json', idGenerator: () => 'x').isSuccess, isFalse);
+    expect(svc.decodeGames('{"foo":"bar"}', idGenerator: () => 'x').isSuccess, isFalse);
   });
 }

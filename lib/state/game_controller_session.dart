@@ -1000,23 +1000,6 @@ mixin _GameControllerSession on _GameControllerBase {
     );
   }
 
-  Future<GameExportResult> exportGameToFile({
-    JetLagGame? game,
-    bool settingsAndStationsOnly = false,
-    GameExportOptions? options,
-    String? customDirectoryOrPath,
-  }) {
-    return _transferService.exportGameToFile(
-      game ?? _activeGame,
-      settingsAndStationsOnly: settingsAndStationsOnly,
-      options: options,
-      customDirectoryOrPath: customDirectoryOrPath,
-    );
-  }
-
-  GameTransferPreview inspectImportJson(String rawJson) =>
-      _transferService.inspectJson(rawJson);
-
   Future<GameImportResult> importGamesFromJson(
     String rawJson, {
     bool openInSetup = false,
@@ -1026,26 +1009,6 @@ mixin _GameControllerSession on _GameControllerBase {
   }) async {
     final result = _transferService.decodeGames(
       rawJson,
-      idGenerator: _uuid.v4,
-    );
-    return _commitImportedGames(
-      result,
-      openInSetup: openInSetup,
-      stripRunProgress: stripRunProgress,
-      preserveHostLobbyMode: preserveHostLobbyMode,
-      replaceActiveSetup: replaceActiveSetup,
-    );
-  }
-
-  Future<GameImportResult> importGamesFromFile(
-    String filePath, {
-    bool openInSetup = false,
-    bool stripRunProgress = false,
-    bool preserveHostLobbyMode = false,
-    bool replaceActiveSetup = false,
-  }) async {
-    final result = await _transferService.importGamesFromFile(
-      filePath,
       idGenerator: _uuid.v4,
     );
     return _commitImportedGames(
