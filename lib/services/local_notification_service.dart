@@ -143,7 +143,7 @@ class LocalNotificationService {
               const AndroidNotificationAction(
                 dismissVetoActionId,
                 'OK',
-                titleColor: Color(0xFFF57A3C),
+                titleColor: Color(0xFFFF6B35),
                 showsUserInterface: false,
                 cancelNotification: true,
               ),
@@ -179,7 +179,7 @@ class LocalNotificationService {
                   AndroidNotificationAction(
                     answerQuestionActionId,
                     isPhotoPending ? 'Photo sent' : 'Send Answer',
-                    titleColor: const Color(0xFFF57A3C),
+                    titleColor: const Color(0xFFFF6B35),
                     showsUserInterface: false,
                     cancelNotification: false,
                   ),
@@ -212,7 +212,7 @@ class LocalNotificationService {
                     const AndroidNotificationAction(
                       waitQuestionActionId,
                       'Wait',
-                      titleColor: Color(0xFFF57A3C),
+                      titleColor: Color(0xFFFF6B35),
                       showsUserInterface: false,
                       cancelNotification: false,
                     ),
@@ -229,7 +229,7 @@ class LocalNotificationService {
               : 'Push notifications for incoming questions and answers',
           importance: Importance.high,
           priority: Priority.high,
-          color: const Color(0xFF202F40),
+          color: const Color(0xFF162231),
           ongoing: ongoing,
           autoCancel: effectiveAutoCancel,
           onlyAlertOnce: onlyAlertOnce,

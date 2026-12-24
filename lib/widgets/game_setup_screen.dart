@@ -45,46 +45,59 @@ class SetupSectionCard extends StatelessWidget {
             Row(
               children: [
                 Container(
-                  width: 28,
-                  height: 28,
+                  width: 30,
+                  height: 24,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
                     color: badgeAccent.withValues(alpha: isDark ? 0.22 : 0.14),
-                    borderRadius: BorderRadius.circular(9),
+                    borderRadius: BorderRadius.circular(7),
                     border: Border.all(
-                      color: badgeAccent.withValues(alpha: 0.5),
+                      color: badgeAccent.withValues(alpha: 0.55),
                     ),
                   ),
-                  child: Text(
-                    stepNumber,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w800,
-                      color: isDark ? Colors.white : cs.primary,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '0$stepNumber',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.4,
+                        color: isDark ? Colors.white : cs.primary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.2,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -0.25,
                         ),
                   ),
                 ),
-                ?trailing,
+                if (trailing != null) ...[
+                  const SizedBox(width: 6),
+                  Flexible(
+                    flex: 0,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 136),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: trailing!,
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
-            Divider(
-              height: 22,
-              thickness: 1,
-              color: theme.colorScheme.outlineVariant.withValues(alpha: 0.45),
-            ),
+            const DashedTicketDivider(height: 22),
             child,
           ],
         ),
@@ -293,7 +306,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
           final cs = theme.colorScheme;
           final isDark = theme.brightness == Brightness.dark;
           final fieldStyle = isDark ? const TextStyle(color: Colors.white) : null;
-          final fieldFill = isDark ? const Color(0xFF283A4E) : null;
+          final fieldFill = isDark ? JetLagPalette.navyElevated : null;
           final game = widget.controller.activeGame;
           final analysis = widget.controller.analysis;
           final hasArea = game.hasGameArea;
@@ -389,9 +402,11 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                 ),
             ],
           ),
-          body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-            children: [
+          body: TransitGridBackdrop(
+            showRadarRings: false,
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+              children: [
               // 1. Play Region
               SetupSectionCard(
                 stepNumber: '1',
@@ -674,7 +689,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                             Icons.bolt_rounded,
                             size: 20,
                             color: game.expertModeEnabled
-                                ? const Color(0xFFF57A3C)
+                                ? JetLagPalette.activeOrange
                                 : (isDark
                                     ? Colors.white70
                                     : cs.onSurfaceVariant),
@@ -1176,6 +1191,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                 ),
               ),
             ],
+          ),
           ),
           bottomNavigationBar: BottomBarSurface(
             child: Column(

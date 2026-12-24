@@ -332,8 +332,8 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                   )
                 : null);
         final bottomClearance = bottomBanner != null
-            ? 76.0
-            : (hideBottomPanel ? 0.0 : (isCursedBlocked ? 120.0 : 96.0));
+            ? 78.0
+            : (hideBottomPanel ? 0.0 : (isCursedBlocked ? 124.0 : 102.0));
 
         return Stack(
           children: [
@@ -484,29 +484,30 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                         : (isJetLagTheme ? JetLagPalette.navy : null),
                     shape: isCursedBlocked
                         ? RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(18),
+                            borderRadius: BorderRadius.circular(20),
                             side: BorderSide(
                               color: Colors.deepPurple.shade200
-                                  .withValues(alpha: 0.45),
+                                  .withValues(alpha: 0.65),
+                              width: 1.4,
                             ),
                           )
                         : (isJetLagTheme
                             ? RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(18),
-                                side: BorderSide(
-                                  color: Colors.white.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(20),
+                                side: const BorderSide(
+                                  color: JetLagPalette.borderStrong,
                                 ),
                               )
                             : RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(18),
+                                borderRadius: BorderRadius.circular(20),
                               )),
-                    elevation: 6,
+                    elevation: 7,
                     child: Padding(
                       padding: EdgeInsets.fromLTRB(
                         8,
                         isCursedBlocked ? 7 : 8,
                         8,
-                        8,
+                        7,
                       ),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
@@ -546,11 +547,13 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                             ),
                           Row(
                             children: [
-                              for (final (type, icon, label, onOpen) in [
+                              for (final (type, icon, label, accent, onOpen)
+                                  in [
                                 (
                                   QuestionType.radar,
                                   Icons.radar,
                                   'Radar',
+                                  JetLagPalette.activeOrange,
                                   () => showRadarSheet(
                                         context,
                                         widget.controller,
@@ -562,6 +565,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                   QuestionType.thermometer,
                                   Icons.thermostat,
                                   'Thermo',
+                                  const Color(0xFFFF8C42),
                                   () => showThermometerSheet(
                                         context,
                                         widget.controller,
@@ -571,6 +575,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                   QuestionType.measuring,
                                   Icons.straighten,
                                   'Measure',
+                                  JetLagPalette.liveEmerald,
                                   () => showMeasuringSheet(
                                         context,
                                         widget.controller,
@@ -580,6 +585,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                   QuestionType.matching,
                                   Icons.compare_arrows,
                                   'Matching',
+                                  JetLagPalette.railCyan,
                                   () => showMatchingSheet(
                                         context,
                                         widget.controller,
@@ -589,6 +595,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                   QuestionType.tentacles,
                                   Icons.hub,
                                   'Tentacles',
+                                  const Color(0xFFA78BFA),
                                   () => showTentaclesSheet(
                                         context,
                                         widget.controller,
@@ -598,6 +605,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                   QuestionType.photo,
                                   Icons.photo_camera,
                                   'Photo',
+                                  JetLagPalette.gold,
                                   () => showPhotoSheet(
                                         context,
                                         widget.controller,
@@ -609,6 +617,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                     child: MapActionButton(
                                       icon: icon,
                                       label: label,
+                                      accentColor: accent,
                                       foregroundColor: questionPanelInvert
                                           ? Colors.white
                                           : null,

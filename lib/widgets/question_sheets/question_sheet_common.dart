@@ -395,7 +395,7 @@ class _QuestionCostText extends StatelessWidget {
       return Text('Draw $draw, Keep $keep', style: baseStyle);
     }
     final numberStyle = baseStyle?.copyWith(
-      color: const Color(0xFFF57A3C),
+      color: JetLagPalette.activeOrange,
       fontWeight: FontWeight.w700,
     );
     return Text.rich(

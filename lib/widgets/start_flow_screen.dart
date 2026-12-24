@@ -293,180 +293,222 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
     final isJetLag = isJetLagHudTheme(theme);
     final resumable = widget.controller.resumableGame;
     return Scaffold(
+      extendBodyBehindAppBar: true,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
+        scrolledUnderElevation: 0,
+        shape: const Border(),
         foregroundColor: isJetLag ? Colors.white : theme.colorScheme.onSurface,
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 7,
+              height: 7,
+              decoration: const BoxDecoration(
+                shape: BoxShape.circle,
+                color: JetLagPalette.activeOrange,
+              ),
+            ),
+            const SizedBox(width: 7),
+            const Flexible(
+              child: DispatchLabel('SIGNAL // TRANSIT DECK'),
+            ),
+          ],
+        ),
         actions: _utilityActions(context),
       ),
-      body: SafeArea(
-        top: false,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 480),
-            child: ListView(
-              shrinkWrap: true,
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-              children: [
-              Center(
-                child: Column(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(9),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: isJetLag
-                            ? JetLagPalette.navy
-                            : theme.colorScheme.primaryContainer
-                                .withValues(alpha: 0.4),
-                        border: Border.all(
-                          color: isJetLag
-                              ? JetLagPalette.activeOrange
-                                  .withValues(alpha: 0.55)
-                              : theme.colorScheme.primary
-                                  .withValues(alpha: 0.35),
-                          width: 2,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: (isJetLag
-                                    ? JetLagPalette.activeOrange
-                                    : theme.colorScheme.primary)
-                                .withValues(alpha: 0.20),
-                            blurRadius: 18,
-                            spreadRadius: 1,
-                          ),
-                        ],
-                      ),
-                      child: SizedBox.square(
-                        dimension: 56,
-                        child: Image.asset(
-                          'assets/images/jetlag_emblem.png',
-                          fit: BoxFit.contain,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      'Jet Lag: Hide & Seek',
-                      style: theme.textTheme.headlineMedium?.copyWith(
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: -0.5,
-                        color: isJetLag ? Colors.white : null,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 6),
-                    StatusPillBadge(
-                      label: 'TRANSIT HIDE & SEEK',
-                      color: isJetLag
-                          ? JetLagPalette.gold
-                          : theme.colorScheme.primary,
-                      icon: Icons.radar,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-              if (widget.onResumeActiveGame != null && resumable != null) ...[
-                _ModeChoiceCard(
-                  icon: Icons.play_arrow_rounded,
-                  title: 'Resume: ${resumable.name}',
-                  subtitle:
-                      'Round ${resumable.roundNumber} • ${resumable.phase.label} • ${resumable.size.label}${resumable.lobby.enabled && resumable.lobby.roomCode.trim().isNotEmpty ? ' • ${resumable.lobby.roomCode}' : ''}',
-                  color: JetLagPalette.liveEmerald,
-                  badgeLabel: 'ACTIVE',
-                  highlighted: true,
-                  onTap: widget.onResumeActiveGame!,
-                ),
-                const SizedBox(height: 10),
-              ],
-              _ModeChoiceCard(
-                icon: Icons.dns_outlined,
-                title: 'Host Lobby',
-                subtitle:
-                    'Configure Game Setup once, then publish a room code for players to join.',
-                color: JetLagPalette.activeOrange,
-                onTap: _chooseHost,
-              ),
-              const SizedBox(height: 10),
-              _ModeChoiceCard(
-                icon: Icons.login,
-                title: 'Join Lobby',
-                subtitle:
-                    'Enter a host room code to pull their region, stations, and landmarks.',
-                color: Colors.lightBlue.shade300,
-                onTap: _chooseJoin,
-              ),
-              const SizedBox(height: 10),
-              _ModeChoiceCard(
-                icon: Icons.storage_outlined,
-                title: 'Cached Data & Lobbies',
-                subtitle: _buildCachedDataSummary(),
-                color: JetLagPalette.gold,
-                onTap: () => openCachedDataPage(context, widget.controller),
-              ),
-              const SizedBox(height: 14),
-              Center(
-                child: Material(
-                  color: isJetLag
-                      ? JetLagPalette.navy.withValues(alpha: 0.72)
-                      : theme.colorScheme.surfaceContainerHighest
-                          .withValues(alpha: 0.5),
-                  shape: StadiumBorder(
-                    side: BorderSide(
-                      color: isJetLag
-                          ? JetLagPalette.borderSubtle
-                          : theme.colorScheme.outlineVariant,
-                    ),
-                  ),
-                  child: InkWell(
-                    key: const Key('main_menu_github_link'),
-                    borderRadius: BorderRadius.circular(20),
-                    onTap: _openGithubRepo,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 7,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.code,
-                            size: 14,
+      body: TransitGridBackdrop(
+        child: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(18, 6, 18, 16),
+                children: [
+                  // Hero emblem crest
+                  Center(
+                    child: Column(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: isJetLag
+                                ? const RadialGradient(
+                                    colors: [
+                                      JetLagPalette.navyElevated,
+                                      JetLagPalette.navy,
+                                    ],
+                                  )
+                                : null,
                             color: isJetLag
-                                ? const Color(0xFFBFD2E6)
-                                : theme.colorScheme.onSurfaceVariant,
-                          ),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              alignment: Alignment.centerLeft,
-                              child: Text(
-                                'github.com/Cago2000/JetLagApp',
-                                maxLines: 1,
-                                softWrap: false,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                  color: isJetLag
-                                      ? const Color(0xFFBFD2E6)
-                                      : theme.colorScheme.onSurfaceVariant,
-                                ),
+                                ? null
+                                : theme.colorScheme.primaryContainer
+                                    .withValues(alpha: 0.4),
+                            border: Border.all(
+                              color: (isJetLag
+                                      ? JetLagPalette.activeOrange
+                                      : theme.colorScheme.primary)
+                                  .withValues(alpha: 0.7),
+                              width: 2,
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: (isJetLag
+                                        ? JetLagPalette.activeOrange
+                                        : theme.colorScheme.primary)
+                                    .withValues(alpha: 0.28),
+                                blurRadius: 24,
+                                spreadRadius: 2,
                               ),
+                            ],
+                          ),
+                          child: SizedBox.square(
+                            dimension: 54,
+                            child: Image.asset(
+                              'assets/images/jetlag_emblem.png',
+                              fit: BoxFit.contain,
                             ),
                           ),
-                        ],
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          'Jet Lag: Hide & Seek',
+                          style: theme.textTheme.headlineMedium?.copyWith(
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: -0.6,
+                            color: isJetLag ? Colors.white : null,
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 6),
+                        StatusPillBadge(
+                          label: 'TRANSIT HIDE & SEEK',
+                          color: isJetLag
+                              ? JetLagPalette.gold
+                              : theme.colorScheme.primary,
+                          icon: Icons.radar,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+
+                  // Active game boarding-pass ticket
+                  if (widget.onResumeActiveGame != null && resumable != null) ...[
+                    _ActiveGameBoardingPass(
+                      game: resumable,
+                      onTap: widget.onResumeActiveGame!,
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+
+                  // 2-column side-by-side Hero Action Grid (Host | Join)
+                  IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: _HeroActionTile(
+                            eyebrow: 'CREATE',
+                            icon: Icons.dns_outlined,
+                            title: 'Host Lobby',
+                            subtitle: 'Set region, scale & open a room.',
+                            color: JetLagPalette.activeOrange,
+                            onTap: _chooseHost,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _HeroActionTile(
+                            eyebrow: 'CONNECT',
+                            icon: Icons.login,
+                            title: 'Join Lobby',
+                            subtitle: 'Enter room code or invite link.',
+                            color: JetLagPalette.railCyan,
+                            onTap: _chooseJoin,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+
+                  // Full-width compact utility strip for Cached Data & Lobbies
+                  _CompactUtilityBar(
+                    icon: Icons.storage_outlined,
+                    title: 'Cached Data & Lobbies',
+                    subtitle: _buildCachedDataSummary(),
+                    color: JetLagPalette.gold,
+                    onTap: () => openCachedDataPage(context, widget.controller),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // GitHub pill link
+                  Center(
+                    child: Material(
+                      color: isJetLag
+                          ? JetLagPalette.navy.withValues(alpha: 0.85)
+                          : theme.colorScheme.surfaceContainerHighest
+                              .withValues(alpha: 0.5),
+                      shape: StadiumBorder(
+                        side: BorderSide(
+                          color: isJetLag
+                              ? JetLagPalette.borderSubtle
+                              : theme.colorScheme.outlineVariant,
+                        ),
+                      ),
+                      child: InkWell(
+                        key: const Key('main_menu_github_link'),
+                        borderRadius: BorderRadius.circular(20),
+                        onTap: _openGithubRepo,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 7,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.code,
+                                size: 14,
+                                color: isJetLag
+                                    ? JetLagPalette.railCyan
+                                    : theme.colorScheme.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  alignment: Alignment.centerLeft,
+                                  child: Text(
+                                    'github.com/Cago2000/JetLagApp',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                      color: isJetLag
+                                          ? JetLagPalette.textMuted
+                                          : theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
-      ),
       ),
     );
   }
@@ -490,163 +532,188 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
               title: const Text('Join Lobby'),
               actions: _utilityActions(pageCtx),
             ),
-            body: SafeArea(
-              top: false,
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 480),
-                  child: ListView(
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.all(16),
-                    children: [
-                      Card(
-                        child: Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Center(
-                                child: CircleAvatar(
-                                  radius: 24,
-                                  backgroundColor: isJetLag
-                                      ? Colors.white.withValues(alpha: 0.14)
-                                      : theme.colorScheme.primary
-                                          .withValues(alpha: 0.12),
-                                  child: Icon(
-                                    Icons.login,
-                                    size: 24,
+            body: TransitGridBackdrop(
+              accentColor: JetLagPalette.railCyan,
+              child: SafeArea(
+                top: false,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 480),
+                    child: ListView(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.all(16),
+                      children: [
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(18),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  children: [
+                                    IconFrameBadge(
+                                      icon: Icons.login,
+                                      accentColor: isJetLag
+                                          ? JetLagPalette.railCyan
+                                          : theme.colorScheme.primary,
+                                      iconColor: isJetLag
+                                          ? Colors.white
+                                          : theme.colorScheme.primary,
+                                      size: 44,
+                                      iconSize: 22,
+                                      borderRadius: 13,
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          const DispatchLabel(
+                                            'BOARDING GATE // CONNECT',
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            'Enter Host Room Code',
+                                            style: theme.textTheme.titleLarge
+                                                ?.copyWith(
+                                              fontWeight: FontWeight.w900,
+                                              letterSpacing: -0.3,
+                                              color: isJetLag
+                                                  ? Colors.white
+                                                  : null,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  'Ask the host for the room code to join the lobby or an active round.',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    height: 1.35,
                                     color: isJetLag
-                                        ? Colors.white
-                                        : theme.colorScheme.primary,
+                                        ? JetLagPalette.textMuted
+                                        : theme.colorScheme.onSurfaceVariant,
                                   ),
                                 ),
-                              ),
-                              const SizedBox(height: 10),
-                              Text(
-                                'Enter Host Room Code',
-                                style: theme.textTheme.headlineSmall?.copyWith(
-                                  fontWeight: FontWeight.w800,
-                                  color: isJetLag ? Colors.white : null,
-                                ),
-                                textAlign: TextAlign.center,
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                'Ask the host for the room code to join the lobby or an active round.',
-                                style: theme.textTheme.bodyMedium?.copyWith(
-                                  color: isJetLag
-                                      ? const Color(0xFFD1D5DB)
-                                      : theme.colorScheme.onSurfaceVariant,
-                                ),
-                                textAlign: TextAlign.center,
-                              ),
-                              const SizedBox(height: 14),
-                              TextField(
-                                controller: _joinCodeController,
-                                keyboardType: TextInputType.visiblePassword,
-                                textCapitalization:
-                                    TextCapitalization.characters,
-                                autocorrect: false,
-                                enableSuggestions: false,
-                                maxLength: 500,
-                                style: isJetLag
-                                    ? const TextStyle(color: Colors.white)
-                                    : null,
-                                decoration: InputDecoration(
-                                  labelText: 'Room Code',
-                                  hintText: 'e.g. K7M2QX9TPA or invite link',
-                                  counterText: '',
-                                  prefixIcon: const Icon(Icons.vpn_key_outlined),
-                                  filled: isJetLag,
-                                  fillColor: isJetLag
-                                      ? const Color(0xFF283A4E)
-                                      : null,
-                                  border: const OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                                onSubmitted: (_) => _joinAndEnterLobby(),
-                              ),
-                              const SizedBox(height: 10),
-                              TextField(
-                                controller: _joinNameController,
-                                maxLength: 32,
-                                style: isJetLag
-                                    ? const TextStyle(color: Colors.white)
-                                    : null,
-                                decoration: InputDecoration(
-                                  labelText: 'Your Player Name',
-                                  hintText: 'e.g. Alex',
-                                  counterText: '',
-                                  prefixIcon: const Icon(Icons.person_outline),
-                                  filled: isJetLag,
-                                  fillColor: isJetLag
-                                      ? const Color(0xFF283A4E)
-                                      : null,
-                                  border: const OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              SegmentedButton<PlayerRole>(
-                                segments: const [
-                                  ButtonSegment<PlayerRole>(
-                                    value: PlayerRole.seeker,
-                                    label: Text('Seeker Team'),
-                                    icon: Icon(Icons.search, size: 16),
+                                const DashedTicketDivider(height: 22),
+                                TextField(
+                                  controller: _joinCodeController,
+                                  keyboardType: TextInputType.visiblePassword,
+                                  textCapitalization:
+                                      TextCapitalization.characters,
+                                  autocorrect: false,
+                                  enableSuggestions: false,
+                                  maxLength: 500,
+                                  style: (isJetLag
+                                          ? const TextStyle(color: Colors.white)
+                                          : const TextStyle())
+                                      .copyWith(
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 1.2,
                                   ),
-                                  ButtonSegment<PlayerRole>(
-                                    value: PlayerRole.hider,
-                                    label: Text('Hider Team'),
-                                    icon: Icon(
-                                      Icons.visibility_off_outlined,
-                                      size: 16,
+                                  decoration: InputDecoration(
+                                    labelText: 'Room Code',
+                                    hintText: 'e.g. K7M2QX9TPA or invite link',
+                                    counterText: '',
+                                    prefixIcon:
+                                        const Icon(Icons.vpn_key_outlined),
+                                    filled: isJetLag,
+                                    fillColor: isJetLag
+                                        ? JetLagPalette.navyElevated
+                                        : null,
+                                    border: const OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                  onSubmitted: (_) => _joinAndEnterLobby(),
+                                ),
+                                const SizedBox(height: 10),
+                                TextField(
+                                  controller: _joinNameController,
+                                  maxLength: 32,
+                                  style: isJetLag
+                                      ? const TextStyle(color: Colors.white)
+                                      : null,
+                                  decoration: InputDecoration(
+                                    labelText: 'Your Player Name',
+                                    hintText: 'e.g. Alex',
+                                    counterText: '',
+                                    prefixIcon:
+                                        const Icon(Icons.person_outline),
+                                    filled: isJetLag,
+                                    fillColor: isJetLag
+                                        ? JetLagPalette.navyElevated
+                                        : null,
+                                    border: const OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                SegmentedButton<PlayerRole>(
+                                  segments: const [
+                                    ButtonSegment<PlayerRole>(
+                                      value: PlayerRole.seeker,
+                                      label: Text('Seeker Team'),
+                                      icon: Icon(Icons.search, size: 16),
+                                    ),
+                                    ButtonSegment<PlayerRole>(
+                                      value: PlayerRole.hider,
+                                      label: Text('Hider Team'),
+                                      icon: Icon(
+                                        Icons.visibility_off_outlined,
+                                        size: 16,
+                                      ),
+                                    ),
+                                  ],
+                                  selected: <PlayerRole>{_joinRole},
+                                  onSelectionChanged: (next) {
+                                    if (next.isEmpty) return;
+                                    setState(() => _joinRole = next.first);
+                                  },
+                                ),
+                                const SizedBox(height: 14),
+                                FilledButton.icon(
+                                  style: FilledButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 13,
                                     ),
                                   ),
-                                ],
-                                selected: <PlayerRole>{_joinRole},
-                                onSelectionChanged: (next) {
-                                  if (next.isEmpty) return;
-                                  setState(() => _joinRole = next.first);
-                                },
-                              ),
-                              const SizedBox(height: 12),
-                              FilledButton.icon(
-                                style: FilledButton.styleFrom(
-                                  padding:
-                                      const EdgeInsets.symmetric(vertical: 12),
+                                  onPressed: controller.isManualSyncingLobby
+                                      ? null
+                                      : _joinAndEnterLobby,
+                                  icon: controller.isManualSyncingLobby
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Icon(Icons.download),
+                                  label: const Text('Join & Pull Setup'),
                                 ),
-                                onPressed: controller.isManualSyncingLobby
-                                    ? null
-                                    : _joinAndEnterLobby,
-                                icon: controller.isManualSyncingLobby
-                                    ? const SizedBox(
-                                        width: 16,
-                                        height: 16,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                        ),
-                                      )
-                                    : const Icon(Icons.download),
-                                label: const Text('Join & Pull Setup'),
-                              ),
-                              if (controller.lobbySyncError != null) ...[
-                                const SizedBox(height: 10),
-                                Text(
-                                  controller.lobbySyncError!,
-                                  style: TextStyle(
-                                    color: isJetLag
-                                        ? Colors.red.shade300
-                                        : theme.colorScheme.error,
-                                    fontSize: 12,
+                                if (controller.lobbySyncError != null) ...[
+                                  const SizedBox(height: 10),
+                                  Text(
+                                    controller.lobbySyncError!,
+                                    style: TextStyle(
+                                      color: isJetLag
+                                          ? Colors.red.shade300
+                                          : theme.colorScheme.error,
+                                      fontSize: 12,
+                                    ),
+                                    textAlign: TextAlign.center,
                                   ),
-                                  textAlign: TextAlign.center,
-                                ),
+                                ],
                               ],
-                            ],
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -712,55 +779,98 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
               ),
               actions: _utilityActions(pageCtx, includeDebugMenu: true),
             ),
-            body: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-              children: [
-                Card(
-                  margin: EdgeInsets.zero,
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Row(
-                      children: [
-                        IconFrameBadge(
-                          icon: Icons.map_outlined,
-                          accentColor: isJetLag
-                              ? JetLagPalette.activeOrange
-                              : theme.colorScheme.primary,
-                          size: 40,
-                          iconSize: 20,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+            body: TransitGridBackdrop(
+              showRadarRings: false,
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                children: [
+                  // Mission Briefing Ticket
+                  Card(
+                    margin: EdgeInsets.zero,
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
                             children: [
-                              Text(
-                                game.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.titleSmall?.copyWith(
-                                  fontWeight: FontWeight.w800,
+                              IconFrameBadge(
+                                icon: Icons.map_outlined,
+                                accentColor: isJetLag
+                                    ? JetLagPalette.activeOrange
+                                    : theme.colorScheme.primary,
+                                size: 38,
+                                iconSize: 19,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const DispatchLabel('MISSION BRIEFING'),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      game.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style:
+                                          theme.textTheme.titleMedium?.copyWith(
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: -0.2,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                              const SizedBox(height: 4),
-                              Text(
-                                '${game.size.label} • ${analysis.totalAreaSqKm.toStringAsFixed(1)} km² • ${stations.length} stations',
-                                style: theme.textTheme.bodySmall,
+                              StatusPillBadge(
+                                label: 'R${game.roundNumber}',
+                                color: isJetLag
+                                    ? JetLagPalette.gold
+                                    : theme.colorScheme.primary,
                               ),
                             ],
                           ),
-                        ),
-                      ],
+                          const DashedTicketDivider(height: 18),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TransitStatCell(
+                                  label: 'SCALE',
+                                  value: game.size.label,
+                                ),
+                              ),
+                              Expanded(
+                                child: TransitStatCell(
+                                  label: 'AREA',
+                                  value:
+                                      '${analysis.totalAreaSqKm.toStringAsFixed(1)} km²',
+                                  align: CrossAxisAlignment.center,
+                                ),
+                              ),
+                              Expanded(
+                                child: TransitStatCell(
+                                  label: 'STATIONS',
+                                  value: '${stations.length}',
+                                  valueColor: isJetLag
+                                      ? JetLagPalette.liveEmerald
+                                      : theme.colorScheme.primary,
+                                  align: CrossAxisAlignment.end,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 12),
-                LobbyPanel(
-                  controller: widget.controller,
-                  onLeftLobby: () =>
-                      setState(() => _step = StartFlowStep.lobbyRoleChoice),
-                ),
-              ],
+                  const SizedBox(height: 12),
+                  LobbyPanel(
+                    controller: widget.controller,
+                    onLeftLobby: () =>
+                        setState(() => _step = StartFlowStep.lobbyRoleChoice),
+                  ),
+                ],
+              ),
             ),
             bottomNavigationBar: BottomBarSurface(
               child: Column(
@@ -813,15 +923,256 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
   }
 }
 
-class _ModeChoiceCard extends StatelessWidget {
-  const _ModeChoiceCard({
+/// Boarding-pass style active session card displayed at the top of the Home Screen.
+class _ActiveGameBoardingPass extends StatelessWidget {
+  const _ActiveGameBoardingPass({
+    required this.game,
+    required this.onTap,
+  });
+
+  final JetLagGame game;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isJetLag = isJetLagHudTheme(theme);
+    const accent = JetLagPalette.liveEmerald;
+    final room = game.lobby.enabled ? game.lobby.roomCode.trim() : '';
+
+    return Card(
+      margin: EdgeInsets.zero,
+      color: isJetLag ? JetLagPalette.navy : null,
+      elevation: 5,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(
+          color: accent.withValues(alpha: isJetLag ? 0.65 : 0.55),
+          width: 1.5,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          decoration: isJetLag
+              ? BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      accent.withValues(alpha: 0.14),
+                      JetLagPalette.navy,
+                    ],
+                  ),
+                )
+              : null,
+          padding: const EdgeInsets.fromLTRB(16, 14, 14, 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  IconFrameBadge(
+                    icon: Icons.play_arrow_rounded,
+                    accentColor: accent,
+                    iconColor: isJetLag ? Colors.white : accent,
+                    size: 40,
+                    iconSize: 24,
+                    borderRadius: 12,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const StatusPillBadge(
+                              label: 'ACTIVE',
+                              color: accent,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: DispatchLabel(
+                                game.size.label,
+                                color: isJetLag
+                                    ? JetLagPalette.textMuted
+                                    : theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          'Resume: ${game.name}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: -0.2,
+                            color: isJetLag ? Colors.white : null,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(
+                    Icons.arrow_forward_rounded,
+                    color: accent,
+                  ),
+                ],
+              ),
+              const DashedTicketDivider(height: 18),
+              Row(
+                children: [
+                  Expanded(
+                    child: TransitStatCell(
+                      label: 'ROUND',
+                      value: 'Round ${game.roundNumber}',
+                    ),
+                  ),
+                  Expanded(
+                    child: TransitStatCell(
+                      label: 'PHASE',
+                      value: game.phase.label,
+                      align: CrossAxisAlignment.center,
+                    ),
+                  ),
+                  Expanded(
+                    child: TransitStatCell(
+                      label: room.isNotEmpty ? 'ROOM' : 'ROLE',
+                      value: room.isNotEmpty ? room : game.role.label,
+                      valueColor: room.isNotEmpty ? accent : null,
+                      align: CrossAxisAlignment.end,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Square-proportioned side-by-side primary action tile for Host / Join Lobby.
+class _HeroActionTile extends StatelessWidget {
+  const _HeroActionTile({
+    required this.eyebrow,
     required this.icon,
     required this.title,
     required this.subtitle,
     required this.color,
     required this.onTap,
-    this.badgeLabel,
-    this.highlighted = false,
+  });
+
+  final String eyebrow;
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final Color color;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isJetLag = isJetLagHudTheme(theme);
+    final accent = isJetLag ? color : theme.colorScheme.primary;
+    return Card(
+      margin: EdgeInsets.zero,
+      color: isJetLag ? JetLagPalette.navy : null,
+      elevation: 3,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(
+          color: isJetLag
+              ? accent.withValues(alpha: 0.42)
+              : theme.colorScheme.outlineVariant,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          decoration: isJetLag
+              ? BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      accent.withValues(alpha: 0.16),
+                      JetLagPalette.navy,
+                    ],
+                  ),
+                )
+              : null,
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  IconFrameBadge(
+                    icon: icon,
+                    accentColor: accent,
+                    iconColor: isJetLag ? Colors.white : accent,
+                    size: 40,
+                    iconSize: 21,
+                    borderRadius: 12,
+                  ),
+                  Icon(
+                    Icons.north_east_rounded,
+                    size: 18,
+                    color: accent.withValues(alpha: 0.9),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              DispatchLabel(eyebrow, color: accent),
+              const SizedBox(height: 3),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: -0.25,
+                    color: isJetLag ? Colors.white : null,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                subtitle,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  height: 1.3,
+                  color: isJetLag ? JetLagPalette.textMuted : null,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Slim full-width utility bar for Cached Data & Lobbies.
+class _CompactUtilityBar extends StatelessWidget {
+  const _CompactUtilityBar({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.color,
+    required this.onTap,
   });
 
   final IconData icon;
@@ -829,101 +1180,66 @@ class _ModeChoiceCard extends StatelessWidget {
   final String subtitle;
   final Color color;
   final VoidCallback onTap;
-  final String? badgeLabel;
-  final bool highlighted;
 
   @override
   Widget build(BuildContext context) {
-    final isJetLag = isJetLagHudTheme(Theme.of(context));
-    final accent = isJetLag
-        ? color
-        : (highlighted ? color : Theme.of(context).colorScheme.primary);
+    final theme = Theme.of(context);
+    final isJetLag = isJetLagHudTheme(theme);
+    final accent = isJetLag ? color : theme.colorScheme.primary;
     return Card(
+      margin: EdgeInsets.zero,
       color: isJetLag ? JetLagPalette.navy : null,
-      elevation: highlighted ? 4 : 2,
-      shape: isJetLag
-          ? RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-              side: BorderSide(
-                color: highlighted
-                    ? accent.withValues(alpha: 0.6)
-                    : JetLagPalette.borderSubtle,
-                width: highlighted ? 1.4 : 1,
-              ),
-            )
-          : (highlighted
-              ? RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  side: BorderSide(
-                    color: accent.withValues(alpha: 0.55),
-                    width: 1.4,
-                  ),
-                )
-              : null),
+      elevation: 2,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(
+          color: isJetLag
+              ? JetLagPalette.borderSubtle
+              : theme.colorScheme.outlineVariant,
+        ),
+      ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 11, 14, 11),
+          padding: const EdgeInsets.fromLTRB(14, 11, 12, 11),
           child: Row(
             children: [
-              Container(
-                width: 4,
-                height: 38,
-                decoration: BoxDecoration(
-                  color: accent,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-              ),
-              const SizedBox(width: 12),
               IconFrameBadge(
                 icon: icon,
                 accentColor: accent,
                 iconColor: isJetLag ? Colors.white : accent,
-                size: 42,
-                iconSize: 22,
-                borderRadius: 12,
+                size: 38,
+                iconSize: 20,
+                borderRadius: 11,
               ),
-              const SizedBox(width: 14),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleMedium
-                                ?.copyWith(
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: -0.2,
-                                  color: isJetLag ? Colors.white : null,
-                                ),
-                          ),
-                        ),
-                        if (badgeLabel != null) ...[
-                          const SizedBox(width: 8),
-                          StatusPillBadge(label: badgeLabel!, color: accent),
-                        ],
-                      ],
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        color: isJetLag ? Colors.white : null,
+                      ),
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 2),
                     Text(
                       subtitle,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            height: 1.35,
-                            color: isJetLag ? JetLagPalette.textMuted : null,
-                          ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: isJetLag ? JetLagPalette.textMuted : null,
+                      ),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               Icon(
                 Icons.chevron_right_rounded,
                 color: isJetLag ? JetLagPalette.textMuted : null,

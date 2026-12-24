@@ -949,13 +949,13 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
         );
         return ThemeData(
           colorScheme: cs,
-          scaffoldBackgroundColor: JetLagPalette.lightBlueTag,
+          scaffoldBackgroundColor: JetLagPalette.canvas,
           cardTheme: CardThemeData(
             color: Colors.white,
             surfaceTintColor: Colors.transparent,
             elevation: 2,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(18),
               side: const BorderSide(color: Color(0xFFCBD5E1)),
             ),
           ),
@@ -966,6 +966,11 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
           appBarTheme: AppBarTheme(
             backgroundColor: jetLagNavy,
             foregroundColor: Colors.white,
+            elevation: 0,
+            scrolledUnderElevation: 0,
+            shape: const Border(
+              bottom: BorderSide(color: JetLagPalette.borderSubtle, width: 1),
+            ),
             systemOverlayStyle: _systemOverlayStyleForMode(AppThemeMode.jetLag),
           ),
           dialogTheme: DialogThemeData(
@@ -1161,6 +1166,10 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
           final activeQuestions =
               game.questions.where((q) => q.isActive).length;
           final activeCurses = game.activeCurses.length;
+          final isJetLagMode = themeMode == AppThemeMode.jetLag;
+          final roleBadgeColor = game.role == PlayerRole.hider
+              ? JetLagPalette.liveEmerald
+              : JetLagPalette.activeOrange;
 
           final playingScaffold = Scaffold(
             resizeToAvoidBottomInset: false,
@@ -1170,31 +1179,87 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
                 onPressed: () => _confirmReturnToMainMenu(context),
                 icon: const Icon(Icons.home_outlined),
               ),
+              titleSpacing: 4,
               title: Row(
                 children: [
-                  Image.asset(
-                    'assets/images/jetlag_emblem.png',
-                    width: 26,
-                    height: 26,
-                    fit: BoxFit.contain,
+                  Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      color: isJetLagMode
+                          ? JetLagPalette.navyElevated
+                          : Theme.of(context)
+                              .colorScheme
+                              .primary
+                              .withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: roleBadgeColor.withValues(alpha: 0.55),
+                      ),
+                    ),
+                    child: Image.asset(
+                      'assets/images/jetlag_emblem.png',
+                      width: 22,
+                      height: 22,
+                      fit: BoxFit.contain,
+                    ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 9),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
                       children: [
                         ScaledSingleLineText(
                           game.name,
-                          style: const TextStyle(fontSize: 17),
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.2,
+                          ),
                         ),
-                        ScaledSingleLineText(
-                          'Round ${game.roundNumber} • ${game.size.label} • ${game.role.label}',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                color: Theme.of(context)
-                                    .appBarTheme
-                                    .foregroundColor
-                                    ?.withValues(alpha: 0.82),
+                        const SizedBox(height: 1),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1,
                               ),
+                              decoration: BoxDecoration(
+                                color: roleBadgeColor.withValues(alpha: 0.2),
+                                borderRadius: BorderRadius.circular(5),
+                                border: Border.all(
+                                  color: roleBadgeColor.withValues(alpha: 0.55),
+                                ),
+                              ),
+                              child: Text(
+                                game.role.label.toUpperCase(),
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 0.6,
+                                  color: roleBadgeColor,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: ScaledSingleLineText(
+                                'Round ${game.roundNumber} • ${game.size.label}',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(
+                                      fontSize: 11,
+                                      color: Theme.of(context)
+                                          .appBarTheme
+                                          .foregroundColor
+                                          ?.withValues(alpha: 0.78),
+                                    ),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -1214,16 +1279,35 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
                       child: const Icon(Icons.bug_report),
                     ),
                   ),
-                IconButton(
-                  tooltip: 'Lobby & Group GPS',
-                  onPressed: () => showLobbySheet(context, _controller),
-                  icon: Badge(
-                    isLabelVisible: _controller.lobby.enabled,
-                    backgroundColor: _controller.lobby.hiderGroupGps != null &&
-                            _controller.lobby.seekerGroupGps != null
-                        ? Colors.green
-                        : Colors.amber.shade700,
-                    child: const Icon(Icons.groups),
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: IconButton(
+                    tooltip: 'Lobby & Group GPS',
+                    onPressed: () => showLobbySheet(context, _controller),
+                    style: IconButton.styleFrom(
+                      backgroundColor: isJetLagMode
+                          ? JetLagPalette.navyElevated
+                          : Theme.of(context)
+                              .colorScheme
+                              .surfaceContainerHighest
+                              .withValues(alpha: 0.6),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(11),
+                        side: BorderSide(
+                          color: isJetLagMode
+                              ? JetLagPalette.borderStrong
+                              : Theme.of(context).colorScheme.outlineVariant,
+                        ),
+                      ),
+                    ),
+                    icon: Badge(
+                      isLabelVisible: _controller.lobby.enabled,
+                      backgroundColor: _controller.lobby.hiderGroupGps != null &&
+                              _controller.lobby.seekerGroupGps != null
+                          ? JetLagPalette.liveEmerald
+                          : JetLagPalette.gold,
+                      child: const Icon(Icons.groups, size: 20),
+                    ),
                   ),
                 ),
               ],
@@ -1237,48 +1321,12 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
             ),
             bottomNavigationBar: ValueListenableBuilder<int>(
               valueListenable: _tabIndexNotifier,
-              builder: (context, tabIndex, _) => NavigationBar(
+              builder: (context, tabIndex, _) => TransitCommandNavBar(
                 selectedIndex: tabIndex,
-                animationDuration: Duration.zero,
-                onDestinationSelected: (idx) => _selectTab(idx),
-                destinations: [
-                  const NavigationDestination(
-                    icon: Icon(Icons.map_outlined),
-                    selectedIcon: Icon(Icons.map),
-                    label: 'Map',
-                  ),
-                  NavigationDestination(
-                    icon: Badge(
-                      isLabelVisible: activeQuestions > 0,
-                      label: Text('$activeQuestions'),
-                      child: const Icon(Icons.quiz_outlined),
-                    ),
-                    selectedIcon: Badge(
-                      isLabelVisible: activeQuestions > 0,
-                      label: Text('$activeQuestions'),
-                      child: const Icon(Icons.quiz),
-                    ),
-                    label: 'Questions',
-                  ),
-                  NavigationDestination(
-                    icon: Badge(
-                      isLabelVisible: activeCurses > 0,
-                      label: Text('$activeCurses'),
-                      child: const Icon(Icons.auto_fix_high_outlined),
-                    ),
-                    selectedIcon: Badge(
-                      isLabelVisible: activeCurses > 0,
-                      label: Text('$activeCurses'),
-                      child: const Icon(Icons.auto_fix_high),
-                    ),
-                    label: 'Curses',
-                  ),
-                  const NavigationDestination(
-                    icon: Icon(Icons.settings_outlined),
-                    selectedIcon: Icon(Icons.settings),
-                    label: 'Settings',
-                  ),
-                ],
+                onSelected: _selectTab,
+                activeQuestions: activeQuestions,
+                activeCurses: activeCurses,
+                isJetLag: isJetLagMode,
               ),
             ),
           );
@@ -1306,7 +1354,199 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
   }
 }
 
-/// Animated loading screen shown while saved game state initializes.
+/// Redesigned tactile floating-pill command bar replacing the standard bottom bar.
+class TransitCommandNavBar extends StatelessWidget {
+  const TransitCommandNavBar({
+    super.key,
+    required this.selectedIndex,
+    required this.onSelected,
+    required this.activeQuestions,
+    required this.activeCurses,
+    required this.isJetLag,
+  });
+
+  final int selectedIndex;
+  final ValueChanged<int> onSelected;
+  final int activeQuestions;
+  final int activeCurses;
+  final bool isJetLag;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final barBg = isJetLag
+        ? JetLagPalette.navy
+        : (isDark
+            ? theme.colorScheme.surfaceContainer
+            : theme.colorScheme.surface);
+    final borderColor = isJetLag
+        ? JetLagPalette.borderSubtle
+        : theme.colorScheme.outlineVariant;
+    final activeAccent =
+        isJetLag ? JetLagPalette.activeOrange : theme.colorScheme.primary;
+    final inactiveColor = isJetLag
+        ? JetLagPalette.textMuted
+        : theme.colorScheme.onSurfaceVariant;
+
+    final items = [
+      (
+        icon: Icons.map_outlined,
+        selectedIcon: Icons.map_rounded,
+        label: 'Map',
+        count: 0,
+      ),
+      (
+        icon: Icons.quiz_outlined,
+        selectedIcon: Icons.quiz_rounded,
+        label: 'Questions',
+        count: activeQuestions,
+      ),
+      (
+        icon: Icons.auto_fix_high_outlined,
+        selectedIcon: Icons.auto_fix_high,
+        label: 'Curses',
+        count: activeCurses,
+      ),
+      (
+        icon: Icons.settings_outlined,
+        selectedIcon: Icons.settings_rounded,
+        label: 'Settings',
+        count: 0,
+      ),
+    ];
+
+    return Container(
+      decoration: BoxDecoration(
+        color: barBg,
+        border: Border(top: BorderSide(color: borderColor, width: 1)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isJetLag || isDark ? 0.32 : 0.08),
+            blurRadius: 14,
+            offset: const Offset(0, -3),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 7, 10, 8),
+          child: Row(
+            children: [
+              for (var i = 0; i < items.length; i++)
+                Expanded(
+                  child: _TransitNavItem(
+                    icon: items[i].icon,
+                    selectedIcon: items[i].selectedIcon,
+                    label: items[i].label,
+                    badgeCount: items[i].count,
+                    selected: selectedIndex == i,
+                    activeAccent: activeAccent,
+                    inactiveColor: inactiveColor,
+                    isJetLag: isJetLag,
+                    onTap: () => onSelected(i),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TransitNavItem extends StatelessWidget {
+  const _TransitNavItem({
+    required this.icon,
+    required this.selectedIcon,
+    required this.label,
+    required this.badgeCount,
+    required this.selected,
+    required this.activeAccent,
+    required this.inactiveColor,
+    required this.isJetLag,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final IconData selectedIcon;
+  final String label;
+  final int badgeCount;
+  final bool selected;
+  final Color activeAccent;
+  final Color inactiveColor;
+  final bool isJetLag;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = selected
+        ? (isJetLag ? Colors.white : activeAccent)
+        : inactiveColor;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+          decoration: BoxDecoration(
+            color: selected
+                ? activeAccent.withValues(alpha: isJetLag ? 0.22 : 0.14)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: selected
+                  ? activeAccent.withValues(alpha: isJetLag ? 0.65 : 0.45)
+                  : Colors.transparent,
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Badge(
+                isLabelVisible: badgeCount > 0,
+                backgroundColor:
+                    label == 'Curses' ? JetLagPalette.curseViolet : activeAccent,
+                label: Text(
+                  '$badgeCount',
+                  style: const TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
+                  ),
+                ),
+                child: Icon(
+                  selected ? selectedIcon : icon,
+                  size: 21,
+                  color: selected ? activeAccent : inactiveColor,
+                ),
+              ),
+              const SizedBox(height: 3),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                    letterSpacing: selected ? 0.1 : 0,
+                    color: fg,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Animated radar-sweep loading screen shown while saved game state initializes.
 class _AppLoadingScreen extends StatefulWidget {
   const _AppLoadingScreen();
 
@@ -1323,7 +1563,7 @@ class _AppLoadingScreenState extends State<_AppLoadingScreen>
     super.initState();
     _anim = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1400),
+      duration: const Duration(milliseconds: 1800),
     )..repeat();
   }
 
@@ -1336,87 +1576,131 @@ class _AppLoadingScreenState extends State<_AppLoadingScreen>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final accent = theme.colorScheme.primary;
+    final isJetLag = isJetLagHudTheme(theme);
+    final accent = isJetLag ? JetLagPalette.activeOrange : theme.colorScheme.primary;
+    final fg = isJetLag ? Colors.white : theme.colorScheme.onSurface;
     return Scaffold(
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              AnimatedBuilder(
-                animation: _anim,
-                builder: (context, _) {
-                  final t = _anim.value;
-                  final pulseScale = 0.85 + 0.55 * t;
-                  final pulseOpacity = (1.0 - t).clamp(0.0, 1.0) * 0.35;
-                  final glideX = math.sin(t * 2 * math.pi) * 14.0;
-                  final bobY = -math.sin(t * 4 * math.pi).abs() * 3.0;
-                  return SizedBox(
-                    width: 112,
-                    height: 112,
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        Transform.scale(
-                          scale: pulseScale,
-                          child: Container(
-                            width: 84,
-                            height: 84,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: accent.withValues(alpha: pulseOpacity),
-                                width: 3,
+      body: TransitGridBackdrop(
+        accentColor: accent,
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AnimatedBuilder(
+                  animation: _anim,
+                  builder: (context, _) {
+                    final t = _anim.value;
+                    final pulseScale = 0.85 + 0.55 * t;
+                    final pulseOpacity = (1.0 - t).clamp(0.0, 1.0) * 0.45;
+                    return SizedBox(
+                      width: 124,
+                      height: 124,
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          Transform.rotate(
+                            angle: t * 2 * math.pi,
+                            child: CustomPaint(
+                              size: const Size.square(118),
+                              painter: _RadarSweepPainter(color: accent),
+                            ),
+                          ),
+                          Transform.scale(
+                            scale: pulseScale,
+                            child: Container(
+                              width: 82,
+                              height: 82,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: accent.withValues(alpha: pulseOpacity),
+                                  width: 2.5,
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                        Container(
-                          width: 78,
-                          height: 78,
-                          decoration: BoxDecoration(
-                            color: accent.withValues(alpha: 0.14),
-                            shape: BoxShape.circle,
-                          ),
-                          child: Transform.translate(
-                            offset: Offset(glideX, bobY),
+                          Container(
+                            width: 74,
+                            height: 74,
+                            decoration: BoxDecoration(
+                              color: isJetLag
+                                  ? JetLagPalette.navy
+                                  : accent.withValues(alpha: 0.14),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: accent.withValues(alpha: 0.65),
+                                width: 1.8,
+                              ),
+                            ),
                             child: Padding(
-                              padding: const EdgeInsets.all(10),
+                              padding: const EdgeInsets.all(11),
                               child: Image.asset(
                                 'assets/images/jetlag_emblem.png',
                                 fit: BoxFit.contain,
                               ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 18),
+                const DispatchLabel('SIGNAL // TRANSIT DECK'),
+                const SizedBox(height: 4),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    'Jet Lag: Hide & Seek',
+                    maxLines: 1,
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -0.3,
+                      color: fg,
                     ),
-                  );
-                },
-              ),
-              const SizedBox(height: 16),
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  'Jet Lag: Hide & Seek',
-                  maxLines: 1,
-                  style: theme.textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w800,
                   ),
                 ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Loading game...',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
+                const SizedBox(height: 6),
+                Text(
+                  'Loading game...',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: isJetLag
+                        ? JetLagPalette.textMuted
+                        : theme.colorScheme.onSurfaceVariant,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
     );
   }
+}
+
+class _RadarSweepPainter extends CustomPainter {
+  const _RadarSweepPainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final paint = Paint()
+      ..shader = SweepGradient(
+        startAngle: 0,
+        endAngle: math.pi * 0.65,
+        colors: [
+          Colors.transparent,
+          color.withValues(alpha: 0.35),
+        ],
+      ).createShader(rect);
+    canvas.drawArc(rect, 0, math.pi * 0.65, true, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _RadarSweepPainter oldDelegate) =>
+      oldDelegate.color != color;
 }

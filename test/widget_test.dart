@@ -164,10 +164,10 @@ void main() {
     final costSpans =
         (doubledCostWidget.textSpan! as TextSpan).children!.cast<TextSpan>();
     expect(costSpans[1].text, '4');
-    expect(costSpans[1].style?.color, const Color(0xFFF57A3C));
+    expect(costSpans[1].style?.color, JetLagPalette.activeOrange);
     expect(costSpans[1].style?.fontWeight, FontWeight.w700);
     expect(costSpans[3].text, '2');
-    expect(costSpans[3].style?.color, const Color(0xFFF57A3C));
+    expect(costSpans[3].style?.color, JetLagPalette.activeOrange);
     expect(costSpans[3].style?.fontWeight, FontWeight.w700);
     Navigator.of(tester.element(find.text('Radar Question'))).pop();
     await tester.pumpAndSettle();
@@ -230,7 +230,7 @@ void main() {
     );
     expect(
       Theme.of(tester.element(cursesHeaderCard)).cardTheme.color,
-      const Color(0xFF202F40),
+      JetLagPalette.navy,
     );
     // In Seeker mode, Veto/Randomize token panel is hidden and Add Curse is disabled
     expect(find.text('Veto'), findsNothing);
@@ -700,7 +700,7 @@ void main() {
         matching: find.byIcon(Icons.gps_fixed),
       ),
     );
-    expect(gpsIcon.color, const Color(0xFFF57A3C));
+    expect(gpsIcon.color, JetLagPalette.activeOrange);
     expect(find.text('Your Role'), findsNothing);
     expect(find.text('Select Role'), findsNothing);
     expect(find.text('Join Hiders'), findsNothing);
@@ -1279,7 +1279,7 @@ void main() {
     final firstSpan =
         (answerRichText.textSpan! as TextSpan).children!.first as TextSpan;
     expect(firstSpan.text, 'YES (Inside)');
-    expect(firstSpan.style?.color, const Color(0xFFF57A3C));
+    expect(firstSpan.style?.color, JetLagPalette.activeOrange);
     expect(firstSpan.style?.fontWeight, FontWeight.w700);
     await tester.tap(find.text('Answer'));
     await tester.pumpAndSettle();
@@ -4673,8 +4673,7 @@ void main() {
 
     final appWidget = tester.widget<MaterialApp>(find.byType(MaterialApp));
     expect(appWidget.themeAnimationDuration, Duration.zero);
-    final navBar = tester.widget<NavigationBar>(find.byType(NavigationBar));
-    expect(navBar.animationDuration, Duration.zero);
+    expect(find.byType(TransitCommandNavBar), findsOneWidget);
     final initialTheme = appWidget.theme;
 
     for (final label in ['Questions', 'Curses', 'Settings', 'Map']) {
@@ -4692,19 +4691,25 @@ void main() {
     await tester.tap(find.text('Curses'));
     await tester.pump();
     expect(
-      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      tester
+          .widget<TransitCommandNavBar>(find.byType(TransitCommandNavBar))
+          .selectedIndex,
       2,
     );
     await tester.binding.handlePopRoute();
     await tester.pump();
     expect(
-      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      tester
+          .widget<TransitCommandNavBar>(find.byType(TransitCommandNavBar))
+          .selectedIndex,
       1,
     );
     await tester.binding.handlePopRoute();
     await tester.pump();
     expect(
-      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      tester
+          .widget<TransitCommandNavBar>(find.byType(TransitCommandNavBar))
+          .selectedIndex,
       0,
     );
 

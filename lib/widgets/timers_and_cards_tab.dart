@@ -24,22 +24,18 @@ class TimersAndCardsTab extends StatelessWidget {
 
         Widget buildContent(BuildContext tabCtx) {
           final theme = Theme.of(tabCtx);
-          return Column(
-            children: [
-              if (isHider)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                  child: Card(
-                    margin: EdgeInsets.zero,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _QuestionTokenStepper(
+          return TransitGridBackdrop(
+            showRadarRings: false,
+            accentColor: JetLagPalette.curseViolet,
+            child: Column(
+              children: [
+                if (isHider)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: _PowerupTokenTile(
                             tokenKeyPrefix: 'veto',
                             label: 'Veto',
                             icon: Icons.block,
@@ -50,23 +46,24 @@ class TimersAndCardsTab extends StatelessWidget {
                             onIncrement: () =>
                                 controller.adjustVetoTokens(1),
                           ),
-                          const SizedBox(height: 4),
-                          _QuestionTokenStepper(
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _PowerupTokenTile(
                             tokenKeyPrefix: 'randomize',
                             label: 'Randomize',
                             icon: Icons.shuffle,
-                            accentColor: Colors.orange.shade300,
+                            accentColor: JetLagPalette.gold,
                             count: game.randomizeTokens,
                             onDecrement: () =>
                                 controller.adjustRandomizeTokens(-1),
                             onIncrement: () =>
                                 controller.adjustRandomizeTokens(1),
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
-                ),
               Padding(
                 padding: EdgeInsets.fromLTRB(16, isHider ? 0 : 12, 16, 8),
                 child: Card(
@@ -150,110 +147,139 @@ class TimersAndCardsTab extends StatelessWidget {
                           for (final curse in activeCurses)
                             Card(
                               margin: const EdgeInsets.only(bottom: 12),
+                              clipBehavior: Clip.antiAlias,
                               color: isJetLag ? JetLagPalette.navy : null,
                               shape: isJetLag
                                   ? RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(16),
+                                      borderRadius: BorderRadius.circular(18),
                                       side: BorderSide(
                                         color: Colors.deepPurple.shade300
-                                            .withValues(alpha: 0.45),
+                                            .withValues(alpha: 0.55),
                                       ),
                                     )
                                   : null,
-                              child: Padding(
-                                padding:
-                                    const EdgeInsets.fromLTRB(16, 14, 14, 14),
-                                child: Column(
+                              child: IntrinsicHeight(
+                                child: Row(
                                   crossAxisAlignment:
                                       CrossAxisAlignment.stretch,
                                   children: [
-                                    Row(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        CircleAvatar(
-                                          radius: 18,
-                                          backgroundColor: clearPurple,
-                                          foregroundColor: Colors.white,
-                                          child: const Icon(
-                                            Icons.auto_fix_high,
-                                            size: 20,
-                                          ),
+                                    Container(
+                                      width: 4,
+                                      color: JetLagPalette.curseViolet,
+                                    ),
+                                    Expanded(
+                                      child: Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                          14,
+                                          14,
+                                          14,
+                                          14,
                                         ),
-                                        const SizedBox(width: 12),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                curse.name,
-                                                style: theme
-                                                    .textTheme.titleMedium
-                                                    ?.copyWith(
-                                                  fontWeight: FontWeight.w700,
-                                                  color: isJetLag
-                                                      ? Colors.white
-                                                      : null,
-                                                ),
-                                              ),
-                                              if (curse.description
-                                                  .trim()
-                                                  .isNotEmpty) ...[
-                                                const SizedBox(height: 6),
-                                                Text(
-                                                  curse.description,
-                                                  style: theme
-                                                      .textTheme.bodyMedium
-                                                      ?.copyWith(
-                                                    height: 1.35,
-                                                    color: isJetLag
-                                                        ? const Color(
-                                                            0xFFD1D5DB,
-                                                          )
-                                                        : null,
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: [
+                                            Row(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                CircleAvatar(
+                                                  radius: 18,
+                                                  backgroundColor: clearPurple,
+                                                  foregroundColor: Colors.white,
+                                                  child: const Icon(
+                                                    Icons.auto_fix_high,
+                                                    size: 20,
                                                   ),
                                                 ),
+                                                const SizedBox(width: 12),
+                                                Expanded(
+                                                  child: Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      Text(
+                                                        curse.name,
+                                                        style: theme.textTheme
+                                                            .titleMedium
+                                                            ?.copyWith(
+                                                          fontWeight:
+                                                              FontWeight.w800,
+                                                          color: isJetLag
+                                                              ? Colors.white
+                                                              : null,
+                                                        ),
+                                                      ),
+                                                      if (curse.description
+                                                          .trim()
+                                                          .isNotEmpty) ...[
+                                                        const SizedBox(
+                                                          height: 6,
+                                                        ),
+                                                        Text(
+                                                          curse.description,
+                                                          style: theme.textTheme
+                                                              .bodyMedium
+                                                              ?.copyWith(
+                                                            height: 1.35,
+                                                            color: isJetLag
+                                                                ? JetLagPalette
+                                                                    .textMuted
+                                                                : null,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ],
+                                                  ),
+                                                ),
+                                                if (curse
+                                                    .effectiveBlocksQuestions) ...[
+                                                  const SizedBox(width: 10),
+                                                  const NoQuestionsBlockedIcon(),
+                                                ],
                                               ],
-                                            ],
-                                          ),
-                                        ),
-                                        if (curse.effectiveBlocksQuestions) ...[
-                                          const SizedBox(width: 10),
-                                          const NoQuestionsBlockedIcon(),
-                                        ],
-                                      ],
-                                    ),
-                                    if (!isHider) ...[
-                                      const SizedBox(height: 12),
-                                      Align(
-                                        alignment: Alignment.centerRight,
-                                        child: FilledButton.icon(
-                                          style: FilledButton.styleFrom(
-                                            backgroundColor: clearPurple,
-                                            foregroundColor: Colors.white,
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 12,
-                                              vertical: 6,
                                             ),
-                                            minimumSize: const Size(0, 34),
-                                            tapTargetSize: MaterialTapTargetSize
-                                                .shrinkWrap,
-                                          ),
-                                          onPressed: () =>
-                                              controller.clearCurse(curse.id),
-                                          icon: const Icon(
-                                            Icons.check_circle_outline,
-                                            size: 18,
-                                          ),
-                                          label: const Text(
-                                            'Clear',
-                                            maxLines: 1,
-                                            softWrap: false,
-                                          ),
+                                            if (!isHider) ...[
+                                              const SizedBox(height: 12),
+                                              Align(
+                                                alignment:
+                                                    Alignment.centerRight,
+                                                child: FilledButton.icon(
+                                                  style: FilledButton.styleFrom(
+                                                    backgroundColor:
+                                                        clearPurple,
+                                                    foregroundColor:
+                                                        Colors.white,
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 12,
+                                                      vertical: 6,
+                                                    ),
+                                                    minimumSize:
+                                                        const Size(0, 34),
+                                                    tapTargetSize:
+                                                        MaterialTapTargetSize
+                                                            .shrinkWrap,
+                                                  ),
+                                                  onPressed: () => controller
+                                                      .clearCurse(curse.id),
+                                                  icon: const Icon(
+                                                    Icons.check_circle_outline,
+                                                    size: 18,
+                                                  ),
+                                                  label: const Text(
+                                                    'Clear',
+                                                    maxLines: 1,
+                                                    softWrap: false,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ],
                                         ),
                                       ),
-                                    ],
+                                    ),
                                   ],
                                 ),
                               ),
@@ -262,6 +288,7 @@ class TimersAndCardsTab extends StatelessWidget {
                       ),
               ),
             ],
+          ),
           );
         }
 
@@ -445,8 +472,9 @@ class TimersAndCardsTab extends StatelessWidget {
   }
 }
 
-class _QuestionTokenStepper extends StatelessWidget {
-  const _QuestionTokenStepper({
+/// Side-by-side tactile powerup tile for Hider Veto & Randomize tokens.
+class _PowerupTokenTile extends StatelessWidget {
+  const _PowerupTokenTile({
     required this.tokenKeyPrefix,
     required this.label,
     required this.icon,
@@ -467,50 +495,79 @@ class _QuestionTokenStepper extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Row(
-      children: [
-        Icon(icon, size: 18, color: accentColor),
-        const SizedBox(width: 6),
-        Expanded(
-          child: Text(
-            label,
-            maxLines: 1,
-            softWrap: false,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              fontWeight: FontWeight.w600,
+    final isDark = theme.brightness == Brightness.dark;
+    return Card(
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(
+          color: accentColor.withValues(alpha: isDark ? 0.42 : 0.32),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(icon, size: 16, color: accentColor),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ),
-        ),
-        IconButton(
-          key: Key('${tokenKeyPrefix}_token_minus'),
-          tooltip: 'Decrease $label',
-          visualDensity: VisualDensity.compact,
-          constraints: const BoxConstraints.tightFor(width: 30, height: 30),
-          padding: EdgeInsets.zero,
-          onPressed: count > 0 ? onDecrement : null,
-          icon: const Icon(Icons.remove_circle_outline, size: 20),
-        ),
-        SizedBox(
-          width: 24,
-          child: Text(
-            '$count',
-            key: Key('${tokenKeyPrefix}_token_count'),
-            textAlign: TextAlign.center,
-            style: theme.textTheme.titleSmall?.copyWith(
-              fontWeight: FontWeight.w700,
+            const SizedBox(height: 6),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                IconButton(
+                  key: Key('${tokenKeyPrefix}_token_minus'),
+                  tooltip: 'Decrease $label',
+                  visualDensity: VisualDensity.compact,
+                  constraints:
+                      const BoxConstraints.tightFor(width: 30, height: 30),
+                  padding: EdgeInsets.zero,
+                  onPressed: count > 0 ? onDecrement : null,
+                  icon: const Icon(Icons.remove_circle_outline, size: 20),
+                ),
+                Text(
+                  '$count',
+                  key: Key('${tokenKeyPrefix}_token_count'),
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w900,
+                    color: accentColor,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                IconButton(
+                  key: Key('${tokenKeyPrefix}_token_plus'),
+                  tooltip: 'Increase $label',
+                  visualDensity: VisualDensity.compact,
+                  constraints:
+                      const BoxConstraints.tightFor(width: 30, height: 30),
+                  padding: EdgeInsets.zero,
+                  onPressed: onIncrement,
+                  icon: const Icon(Icons.add_circle_outline, size: 20),
+                ),
+              ],
             ),
-          ),
+          ],
         ),
-        IconButton(
-          key: Key('${tokenKeyPrefix}_token_plus'),
-          tooltip: 'Increase $label',
-          visualDensity: VisualDensity.compact,
-          constraints: const BoxConstraints.tightFor(width: 30, height: 30),
-          padding: EdgeInsets.zero,
-          onPressed: onIncrement,
-          icon: const Icon(Icons.add_circle_outline, size: 20),
-        ),
-      ],
+      ),
     );
   }
 }

@@ -146,40 +146,59 @@ class QuestionHistoryTab extends StatelessWidget {
             );
           }
 
-          return Column(
+          return TransitGridBackdrop(
+            showRadarRings: false,
+            child: Column(
             children: [
-              if (canDebugEditQuestions)
+              if (canDebugEditQuestions || questions.isNotEmpty)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
                   child: Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
                     children: [
-                      IconButton(
-                        tooltip: 'Undo last question',
-                        visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints.tightFor(
-                          width: 36,
-                          height: 36,
+                      if (questions.isNotEmpty) ...[
+                        StatusPillBadge(
+                          label: '${questions.length} ASKED',
+                          color: isJetLag
+                              ? JetLagPalette.railCyan
+                              : Theme.of(tabCtx).colorScheme.primary,
+                          icon: Icons.history_rounded,
                         ),
-                        padding: EdgeInsets.zero,
-                        onPressed: controller.canUndoQuestion
-                            ? controller.undoLastQuestion
-                            : null,
-                        icon: const Icon(Icons.undo),
-                      ),
-                      IconButton(
-                        tooltip: 'Redo question',
-                        visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints.tightFor(
-                          width: 36,
-                          height: 36,
+                        const SizedBox(width: 6),
+                        StatusPillBadge(
+                          label:
+                              '${questions.where((q) => q.isActive).length} ON MAP',
+                          color: JetLagPalette.liveEmerald,
                         ),
-                        padding: EdgeInsets.zero,
-                        onPressed: controller.canRedoQuestion
-                            ? controller.redoLastQuestion
-                            : null,
-                        icon: const Icon(Icons.redo),
-                      ),
+                      ],
+                      const Spacer(),
+                      if (canDebugEditQuestions) ...[
+                        IconButton(
+                          tooltip: 'Undo last question',
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 36,
+                            height: 36,
+                          ),
+                          padding: EdgeInsets.zero,
+                          onPressed: controller.canUndoQuestion
+                              ? controller.undoLastQuestion
+                              : null,
+                          icon: const Icon(Icons.undo),
+                        ),
+                        IconButton(
+                          tooltip: 'Redo question',
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 36,
+                            height: 36,
+                          ),
+                          padding: EdgeInsets.zero,
+                          onPressed: controller.canRedoQuestion
+                              ? controller.redoLastQuestion
+                              : null,
+                          icon: const Icon(Icons.redo),
+                        ),
+                      ],
                     ],
                   ),
                 )
@@ -293,6 +312,7 @@ class QuestionHistoryTab extends StatelessWidget {
                       ),
               ),
             ],
+          ),
           );
         }
 
@@ -445,7 +465,7 @@ class _QuestionCard extends StatelessWidget {
               TextSpan(
                 text: answerText,
                 style: mutedStyle?.copyWith(
-                  color: const Color(0xFFF57A3C),
+                  color: JetLagPalette.activeOrange,
                   fontWeight: FontWeight.w700,
                 ),
               ),
@@ -475,62 +495,75 @@ class _QuestionCard extends StatelessWidget {
     final isCardLive = question.isWaitingForAnswer || question.isActive;
     return Card(
       margin: EdgeInsets.only(bottom: bottomMargin),
-      shape: isCardLive
-          ? RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-              side: BorderSide(
-                color: color.withValues(alpha: isDark ? 0.36 : 0.28),
-              ),
-            )
-          : null,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(
+          color: isCardLive
+              ? color.withValues(alpha: isDark ? 0.44 : 0.32)
+              : Theme.of(context).colorScheme.outlineVariant,
+        ),
+      ),
       child: Opacity(
         opacity: isCardLive ? 1.0 : 0.52,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 8, 0),
-          child: IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SizedBox(
-                  width: 38,
-                  child: Column(
-                    children: [
-                      CircleAvatar(
-                        radius: 18,
-                        backgroundColor: color.withValues(alpha: 0.16),
-                        foregroundColor: color,
-                        child: Icon(icon, size: 20),
-                      ),
-                      Expanded(
-                        child: Center(
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              '#$number',
-                              maxLines: 1,
-                              softWrap: false,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleMedium
-                                  ?.copyWith(
-                                    fontWeight: FontWeight.w700,
-                                    fontSize: 15,
+        child: IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                width: 4,
+                color: color,
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 10, 8, 0),
+                  child: IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SizedBox(
+                          width: 38,
+                          child: Column(
+                            children: [
+                              CircleAvatar(
+                                radius: 18,
+                                backgroundColor: color.withValues(alpha: 0.16),
+                                foregroundColor: color,
+                                child: Icon(icon, size: 20),
+                              ),
+                              Expanded(
+                                child: Center(
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      '#$number',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleMedium
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w800,
+                                            fontSize: 14,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                    ),
                                   ),
-                            ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
                         Row(
                           children: [
                             Expanded(
@@ -718,6 +751,10 @@ class _QuestionCard extends StatelessWidget {
             ),
           ),
         ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -738,7 +775,7 @@ class _ShuffleIntertwineUpArrowsPainter extends CustomPainter {
     const stemTopY = 11.0;
 
     final haloPaint = Paint()
-      ..color = const Color(0xFF1A2634)
+      ..color = JetLagPalette.canvas
       ..style = PaintingStyle.stroke
       ..strokeWidth = 8.4
       ..strokeCap = StrokeCap.round
@@ -752,7 +789,7 @@ class _ShuffleIntertwineUpArrowsPainter extends CustomPainter {
       ..strokeJoin = StrokeJoin.round;
 
     final headHalo = Paint()
-      ..color = const Color(0xFF1A2634)
+      ..color = JetLagPalette.canvas
       ..style = PaintingStyle.stroke
       ..strokeWidth = 3.2
       ..strokeJoin = StrokeJoin.round;

@@ -35,9 +35,11 @@ class SettingsTab extends StatelessWidget {
             fontWeight: FontWeight.w700,
             color: isJetLag ? Colors.white : null,
           );
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
-            children: [
+          return TransitGridBackdrop(
+            showRadarRings: false,
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+              children: [
               AppearanceSettingsCard(controller: controller),
               const SizedBox(height: 12),
               SyncServerSettingsCard(controller: controller),
@@ -117,6 +119,7 @@ class SettingsTab extends StatelessWidget {
                 ),
               ],
             ],
+          ),
           );
         }
 
@@ -326,7 +329,7 @@ class AppearanceSettingsCard extends StatelessWidget {
                 key: ValueKey('app_theme_${themeMode.name}'),
                 isExpanded: true,
                 initialValue: themeMode,
-                dropdownColor: isJetLag ? const Color(0xFF283A4E) : null,
+                dropdownColor: isJetLag ? JetLagPalette.navyElevated : null,
                 iconEnabledColor: isJetLag ? Colors.white : null,
                 style: isJetLag
                     ? Theme.of(panelCtx)

@@ -352,8 +352,8 @@ Future<void> showHiderQuestionPopup(
   );
 }
 
-const Color jetLagPowerupVetoRed = Color(0xFFD93236);
-const Color jetLagPowerupRandomizeOrange = Color(0xFFF57A3C);
+const Color jetLagPowerupVetoRed = Color(0xFFE03E42);
+const Color jetLagPowerupRandomizeOrange = JetLagPalette.activeOrange;
 
 /// Full solid-colored action button shared by Veto and Randomize actions.
 Widget buildPowerupFilledButton({

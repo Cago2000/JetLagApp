@@ -386,7 +386,7 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
     final infoCard = Card(
       margin: EdgeInsets.zero,
       color: isJetLagTheme
-          ? const Color(0xFF202F40)
+          ? JetLagPalette.navy
           : Colors.green.withValues(alpha: 0.08),
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -462,7 +462,7 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
             right: 8,
             child: Material(
               color: isJetLagTheme
-                  ? const Color(0xFF202F40).withValues(alpha: 0.9)
+                  ? JetLagPalette.navy.withValues(alpha: 0.92)
                   : Theme.of(context).colorScheme.surface.withValues(alpha: 0.9),
               shape: const CircleBorder(),
               elevation: 2,
@@ -527,7 +527,7 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
                 displayLabel: selectedStation?.name ?? '',
                 itemLabelBuilder: (s) => s?.name ?? '',
                 filled: isJetLagTheme,
-                fillColor: isJetLagTheme ? const Color(0xFF283A4E) : null,
+                fillColor: isJetLagTheme ? JetLagPalette.navyElevated : null,
                 onSelected: (chosen) {
                   if (chosen != null) _selectStation(chosen);
                 },

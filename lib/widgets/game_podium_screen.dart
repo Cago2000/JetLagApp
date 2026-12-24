@@ -45,7 +45,7 @@ class _GamePodiumScreenState extends State<GamePodiumScreen> {
           final isDark = theme.brightness == Brightness.dark ||
               isJetLagHudTheme(theme);
           final accentColor = isDark
-              ? const Color(0xFFF57A3C)
+              ? JetLagPalette.activeOrange
               : theme.colorScheme.primary;
           final fgColor = isDark ? Colors.white : theme.colorScheme.onSurface;
           final subtleColor = isDark
@@ -84,56 +84,78 @@ class _GamePodiumScreenState extends State<GamePodiumScreen> {
           final rest = ranked.length > 3 ? ranked.skip(3).toList() : const [];
 
           return Scaffold(
-            body: SafeArea(
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 520),
-                  child: ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
-                    children: [
-                      Center(
-                        child: Container(
-                          width: 72,
-                          height: 72,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: accentColor.withValues(alpha: 0.16),
-                            border: Border.all(
-                              color: (isDark
-                                      ? Colors.amber.shade300
-                                      : Colors.amber.shade700)
-                                  .withValues(alpha: 0.55),
-                              width: 1.8,
-                            ),
-                            boxShadow: [
-                              BoxShadow(
+            body: TransitGridBackdrop(
+              accentColor: JetLagPalette.gold,
+              child: SafeArea(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 520),
+                    child: ListView(
+                      padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
+                      children: [
+                        Center(
+                          child: Container(
+                            width: 78,
+                            height: 78,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              gradient: isDark
+                                  ? RadialGradient(
+                                      colors: [
+                                        JetLagPalette.gold
+                                            .withValues(alpha: 0.28),
+                                        JetLagPalette.navy,
+                                      ],
+                                    )
+                                  : null,
+                              color: isDark
+                                  ? null
+                                  : accentColor.withValues(alpha: 0.16),
+                              border: Border.all(
                                 color: (isDark
-                                        ? Colors.amber.shade300
+                                        ? JetLagPalette.gold
                                         : Colors.amber.shade700)
-                                    .withValues(alpha: 0.24),
-                                blurRadius: 20,
-                                spreadRadius: 2,
+                                    .withValues(alpha: 0.72),
+                                width: 2,
                               ),
-                            ],
-                          ),
-                          child: Icon(
-                            Icons.emoji_events_rounded,
-                            size: 38,
-                            color: isDark
-                                ? Colors.amber.shade300
-                                : Colors.amber.shade800,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: (isDark
+                                          ? JetLagPalette.gold
+                                          : Colors.amber.shade700)
+                                      .withValues(alpha: 0.30),
+                                  blurRadius: 26,
+                                  spreadRadius: 3,
+                                ),
+                              ],
+                            ),
+                            child: Icon(
+                              Icons.emoji_events_rounded,
+                              size: 40,
+                              color: isDark
+                                  ? JetLagPalette.gold
+                                  : Colors.amber.shade800,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 14),
-                      Text(
-                        'Game Over',
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.headlineMedium?.copyWith(
-                          fontWeight: FontWeight.w900,
-                          color: fgColor,
+                        const SizedBox(height: 14),
+                        const Center(
+                          child: StatusPillBadge(
+                            label: 'FINAL STANDINGS',
+                            color: JetLagPalette.gold,
+                            icon: Icons.star_rounded,
+                          ),
                         ),
-                      ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Game Over',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.headlineMedium?.copyWith(
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: -0.4,
+                            color: fgColor,
+                          ),
+                        ),
                       const SizedBox(height: 4),
                       Text(
                         '${game.name} • Top ${sorted.length >= 3 ? 3 : sorted.length} ${sorted.length == 1 ? 'Run' : 'Runs'}',
@@ -301,6 +323,7 @@ class _GamePodiumScreenState extends State<GamePodiumScreen> {
                     ],
                   ),
                 ),
+              ),
               ),
             ),
           );

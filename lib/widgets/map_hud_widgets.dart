@@ -175,217 +175,278 @@ class AreaStatusCard extends StatelessWidget {
           ),
         );
 
+    final remainingFraction =
+        gameAreaDefined ? (analysis.remainingPercent / 100.0).clamp(0.0, 1.0) : 0.0;
+    final gaugeColor = remainingFraction > 0.5
+        ? (isJetLag ? JetLagPalette.liveEmerald : Colors.teal)
+        : (remainingFraction > 0.2
+            ? JetLagPalette.gold
+            : JetLagPalette.activeOrange);
+
     return Card(
-      elevation: 5,
+      elevation: 6,
       color: isJetLag ? JetLagPalette.navy : null,
       shape: isJetLag
           ? RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
-              side: BorderSide(color: Colors.white.withValues(alpha: 0.18)),
+              borderRadius: BorderRadius.circular(20),
+              side: const BorderSide(color: JetLagPalette.borderStrong),
             )
           : RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
+              borderRadius: BorderRadius.circular(20),
               side: BorderSide(
-                color: theme.colorScheme.outlineVariant.withValues(alpha: 0.55),
+                color: theme.colorScheme.outlineVariant.withValues(alpha: 0.6),
               ),
             ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        padding: const EdgeInsets.fromLTRB(13, 9, 9, 9),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
               children: [
                 Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        ScaledSingleLineText(
-                          gameAreaDefined
-                              ? '${analysis.remainingAreaSqKm.toStringAsFixed(1)} km² area left (${analysis.remainingPercent.toStringAsFixed(1)}%)'
-                              : 'No Game Area Set',
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -0.2,
-                            color: primaryFg,
-                          ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ScaledSingleLineText(
+                        gameAreaDefined
+                            ? '${analysis.remainingAreaSqKm.toStringAsFixed(1)} km² area left (${analysis.remainingPercent.toStringAsFixed(1)}%)'
+                            : 'No Game Area Set',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -0.25,
+                          color: primaryFg,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                         ),
-                        if (subtitle != null || hasRoundTime) ...[
-                          const SizedBox(height: 3),
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: FittedBox(
-                              fit: BoxFit.scaleDown,
+                      ),
+                      if (gameAreaDefined) ...[
+                        const SizedBox(height: 5),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(999),
+                          child: Container(
+                            height: 4,
+                            color: (isJetLag
+                                    ? Colors.white
+                                    : theme.colorScheme.onSurface)
+                                .withValues(alpha: 0.12),
+                            child: Align(
                               alignment: Alignment.centerLeft,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (subtitle != null)
-                                    Text(
-                                      subtitle,
-                                      maxLines: 1,
-                                      softWrap: false,
-                                      style: theme.textTheme.bodySmall?.copyWith(
-                                        color: secondaryFg,
-                                      ),
-                                    ),
-                                  if (subtitle != null && hasRoundTime)
-                                    const SizedBox(width: 8),
-                                  if (hasRoundTime)
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 7,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: isJetLag
-                                            ? JetLagPalette.lightBlueTag
-                                                .withValues(alpha: 0.72)
-                                            : theme.colorScheme.primary
-                                                .withValues(alpha: 0.11),
-                                        borderRadius:
-                                            BorderRadius.circular(999),
-                                        border: Border.all(
-                                          color: (isJetLag
-                                                  ? JetLagPalette.activeOrange
-                                                  : theme.colorScheme.primary)
-                                              .withValues(alpha: 0.45),
-                                        ),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            Icons.timer_outlined,
-                                            size: 12,
-                                            color: isJetLag
-                                                ? JetLagPalette.activeOrange
-                                                : theme.colorScheme.primary,
-                                          ),
-                                          const SizedBox(width: 4),
-                                          if (clockTickListenable != null &&
-                                              roundElapsedSecondsProvider !=
-                                                  null)
-                                            ListenableBuilder(
-                                              listenable: clockTickListenable!,
-                                              builder: (_, _) =>
-                                                  buildRoundTimeText(
-                                                roundElapsedSecondsProvider!(),
-                                              ),
-                                            )
-                                          else
-                                            buildRoundTimeText(
-                                              effectiveElapsed,
-                                            ),
-                                        ],
-                                      ),
-                                    ),
-                                ],
+                              child: FractionallySizedBox(
+                                widthFactor: remainingFraction,
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    color: gaugeColor,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                        ],
+                        ),
                       ],
-                    ),
-                ),
-                const SizedBox(width: 4),
-                if (showSyncButton)
-                  IconButton(
-                    tooltip: 'Sync Lobby',
-                    visualDensity: VisualDensity.compact,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 36,
-                      height: 36,
-                    ),
-                    padding: EdgeInsets.zero,
-                    onPressed: isSyncingLobby ? null : onSyncLobby,
-                    icon: isSyncingLobby
-                        ? SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: primaryFg,
+                      if (subtitle != null || hasRoundTime) ...[
+                        const SizedBox(height: 5),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (subtitle != null)
+                                  Text(
+                                    subtitle,
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                      color: secondaryFg,
+                                    ),
+                                  ),
+                                if (subtitle != null && hasRoundTime)
+                                  const SizedBox(width: 8),
+                                if (hasRoundTime)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: isJetLag
+                                          ? JetLagPalette.navyDeep
+                                          : theme.colorScheme.primary
+                                              .withValues(alpha: 0.11),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: (isJetLag
+                                                ? JetLagPalette.activeOrange
+                                                : theme.colorScheme.primary)
+                                            .withValues(alpha: 0.55),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.timer_outlined,
+                                          size: 12,
+                                          color: isJetLag
+                                              ? JetLagPalette.activeOrange
+                                              : theme.colorScheme.primary,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        if (clockTickListenable != null &&
+                                            roundElapsedSecondsProvider !=
+                                                null)
+                                          ListenableBuilder(
+                                            listenable: clockTickListenable!,
+                                            builder: (_, _) =>
+                                                buildRoundTimeText(
+                                              roundElapsedSecondsProvider!(),
+                                            ),
+                                          )
+                                        else
+                                          buildRoundTimeText(
+                                            effectiveElapsed,
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                              ],
                             ),
-                          )
-                        : Icon(Icons.sync, color: primaryFg),
-                  ),
-                IconButton(
-                  tooltip: 'Point North',
-                  visualDensity: VisualDensity.compact,
-                  constraints: const BoxConstraints.tightFor(
-                    width: 36,
-                    height: 36,
-                  ),
-                  padding: EdgeInsets.zero,
-                  onPressed: onResetNorth,
-                  icon: Transform.rotate(
-                    angle: mapRotationDegrees * math.pi / 180.0,
-                    child: _NorthCompassIcon(
-                      ringColor: mapRotationDegrees.abs() > 0.5
-                          ? (isJetLag
-                              ? const Color(0xFFFFBF40)
-                              : theme.colorScheme.primary)
-                          : (isJetLag
-                              ? Colors.white
-                              : theme.colorScheme.onSurfaceVariant),
-                      southColor: (isJetLag
-                              ? Colors.white
-                              : theme.colorScheme.onSurfaceVariant)
-                          .withValues(alpha: 0.45),
-                    ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
-                if (!useMockGps)
-                  IconButton(
-                    tooltip: 'Center on GPS',
-                    visualDensity: VisualDensity.compact,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 36,
-                      height: 36,
-                    ),
-                    padding: EdgeInsets.zero,
-                    onPressed: isLocating ? null : onCenterGps,
-                    icon: isLocating
-                        ? SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: primaryFg,
-                            ),
-                          )
-                        : Icon(Icons.my_location, color: primaryFg),
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 2,
+                    vertical: 2,
                   ),
-                if (useMockGps)
-                  IconButton(
-                    tooltip: 'Mock GPS Controls',
-                    visualDensity: VisualDensity.compact,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 36,
-                      height: 36,
+                  decoration: BoxDecoration(
+                    color: isJetLag
+                        ? JetLagPalette.navyDeep
+                        : theme.colorScheme.surfaceContainerHighest
+                            .withValues(alpha: 0.6),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: isJetLag
+                          ? JetLagPalette.borderSubtle
+                          : theme.colorScheme.outlineVariant,
                     ),
-                    padding: EdgeInsets.zero,
-                      onPressed: onToggleMockGpsExpanded,
-                      icon: Icon(
-                        Icons.bug_report,
-                        color: mockGpsExpanded
-                            ? (isDarkTextContext
-                                ? Colors.amber.shade300
-                                : Colors.amber.shade900)
-                            : (isJetLag
-                                ? Colors.white
-                                : Colors.amber.shade700),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (showSyncButton)
+                        IconButton(
+                          tooltip: 'Sync Lobby',
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 34,
+                            height: 34,
+                          ),
+                          padding: EdgeInsets.zero,
+                          onPressed: isSyncingLobby ? null : onSyncLobby,
+                          icon: isSyncingLobby
+                              ? SizedBox(
+                                  width: 17,
+                                  height: 17,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: primaryFg,
+                                  ),
+                                )
+                              : Icon(Icons.sync, size: 19, color: primaryFg),
+                        ),
+                      IconButton(
+                        tooltip: 'Point North',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 34,
+                          height: 34,
+                        ),
+                        padding: EdgeInsets.zero,
+                        onPressed: onResetNorth,
+                        icon: Transform.rotate(
+                          angle: mapRotationDegrees * math.pi / 180.0,
+                          child: _NorthCompassIcon(
+                            ringColor: mapRotationDegrees.abs() > 0.5
+                                ? (isJetLag
+                                    ? JetLagPalette.gold
+                                    : theme.colorScheme.primary)
+                                : (isJetLag
+                                    ? Colors.white
+                                    : theme.colorScheme.onSurfaceVariant),
+                            southColor: (isJetLag
+                                    ? Colors.white
+                                    : theme.colorScheme.onSurfaceVariant)
+                                .withValues(alpha: 0.45),
+                          ),
+                        ),
                       ),
-                      style: mockGpsExpanded
-                          ? IconButton.styleFrom(
-                              backgroundColor:
-                                  Colors.amber.withValues(alpha: 0.22),
-                            )
-                          : null,
-                    ),
-                ],
-              ),
+                      if (!useMockGps)
+                        IconButton(
+                          tooltip: 'Center on GPS',
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 34,
+                            height: 34,
+                          ),
+                          padding: EdgeInsets.zero,
+                          onPressed: isLocating ? null : onCenterGps,
+                          icon: isLocating
+                              ? SizedBox(
+                                  width: 17,
+                                  height: 17,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: primaryFg,
+                                  ),
+                                )
+                              : Icon(
+                                  Icons.my_location,
+                                  size: 19,
+                                  color: primaryFg,
+                                ),
+                        ),
+                      if (useMockGps)
+                        IconButton(
+                          tooltip: 'Mock GPS Controls',
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 34,
+                            height: 34,
+                          ),
+                          padding: EdgeInsets.zero,
+                          onPressed: onToggleMockGpsExpanded,
+                          icon: Icon(
+                            Icons.bug_report,
+                            size: 19,
+                            color: mockGpsExpanded
+                                ? (isDarkTextContext
+                                    ? Colors.amber.shade300
+                                    : Colors.amber.shade900)
+                                : (isJetLag
+                                    ? Colors.white
+                                    : Colors.amber.shade700),
+                          ),
+                          style: mockGpsExpanded
+                              ? IconButton.styleFrom(
+                                  backgroundColor:
+                                      Colors.amber.withValues(alpha: 0.22),
+                                )
+                              : null,
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
               if (useMockGps && mockGpsExpanded) ...[
                 const SizedBox(height: 6),
                 Container(
@@ -953,7 +1014,7 @@ class PlacementBanner extends StatelessWidget {
   }
 }
 
-/// Compact button inside the bottom Seeker action bar.
+/// Compact button inside the bottom Seeker command deck.
 class MapActionButton extends StatelessWidget {
   const MapActionButton({
     super.key,
@@ -961,6 +1022,7 @@ class MapActionButton extends StatelessWidget {
     required this.label,
     this.onPressed,
     this.foregroundColor,
+    this.accentColor,
     this.isBlocked = false,
   });
 
@@ -968,17 +1030,22 @@ class MapActionButton extends StatelessWidget {
   final String label;
   final VoidCallback? onPressed;
   final Color? foregroundColor;
+  final Color? accentColor;
   final bool isBlocked;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isJetLag = isJetLagHudTheme(theme);
+    final tileAccent = accentColor ??
+        (isJetLag ? JetLagPalette.activeOrange : theme.colorScheme.primary);
     final Widget iconWidget = isBlocked
         ? SizedBox.square(
-            dimension: 24,
+            dimension: 26,
             child: Stack(
               alignment: Alignment.center,
               children: [
-                Icon(icon, size: 18, color: foregroundColor),
+                Icon(icon, size: 17, color: foregroundColor),
                 const Icon(
                   Icons.block,
                   size: 24,
@@ -987,25 +1054,43 @@ class MapActionButton extends StatelessWidget {
               ],
             ),
           )
-        : Icon(icon, size: 22, color: foregroundColor);
+        : Container(
+            width: 34,
+            height: 28,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: tileAccent.withValues(alpha: isJetLag ? 0.20 : 0.12),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: tileAccent.withValues(alpha: isJetLag ? 0.45 : 0.28),
+              ),
+            ),
+            child: Icon(
+              icon,
+              size: 18,
+              color: isJetLag ? tileAccent : tileAccent,
+            ),
+          );
 
     return InkWell(
       onTap: onPressed,
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(12),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+        padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 2),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             iconWidget,
-            const SizedBox(height: 2),
+            const SizedBox(height: 3),
             FittedBox(
               fit: BoxFit.scaleDown,
               child: Text(
                 label,
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: foregroundColor,
-                    ),
+                style: theme.textTheme.labelSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 10.5,
+                  color: foregroundColor,
+                ),
                 maxLines: 1,
                 softWrap: false,
               ),

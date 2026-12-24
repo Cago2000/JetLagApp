@@ -10,6 +10,7 @@ import '../models/question_models.dart';
 import '../models/station_models.dart';
 import '../state/game_controller.dart';
 import 'station_sheet.dart';
+import 'ui_kit.dart';
 
 typedef MapOverlayBundle = ({
   List<Polygon> polygons,
@@ -65,7 +66,7 @@ Color? cityColorForPoint(GeoPoint point, List<SelectedRegion> regions) {
 
 /// Returns the single-region border color for the active theme.
 Color singleCityBorderColor({required bool isJetLagTheme}) =>
-    isJetLagTheme ? const Color(0xFF202F40) : Colors.teal.shade700;
+    isJetLagTheme ? JetLagPalette.navy : Colors.teal.shade700;
 
 /// Builds closed per-city border polylines when multiple cities are active.
 List<Polyline> buildMultiCityBorderPolylines(List<SelectedRegion> regions) {
