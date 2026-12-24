@@ -62,6 +62,7 @@ class LiveLobbyGpsTarget {
     required this.team,
     required this.playerName,
     this.playerId = '',
+    this.allowStationaryFallback = true,
   });
 
   final String roomCode;
@@ -69,13 +70,15 @@ class LiveLobbyGpsTarget {
   final String team;
   final String playerName;
   final String playerId;
+  final bool allowStationaryFallback;
 
-  Map<String, String> toMap() => {
+  Map<String, Object> toMap() => {
         'roomCode': roomCode,
         'relayBaseUrl': relayBaseUrl,
         'team': team,
         'playerName': playerName,
         'playerId': playerId,
+        'allowStationaryFallback': allowStationaryFallback,
       };
 }
 
@@ -145,6 +148,27 @@ class BackgroundLobbyService {
         'phaseLabel': phaseLabel,
         'trackGps': trackGps,
         'liveLobbies': liveLobbies.map((t) => t.toMap()).toList(),
+      });
+    } catch (_) {
+      // Safe no-op in headless/test environments without Android platform channels.
+    }
+  }
+
+  /// Informs [LobbySyncForegroundService] that Dart just published a fresh
+  /// GPS update so the native foreground watchdog stays in sync without
+  /// issuing duplicate PUT requests.
+  static Future<void> markDartLocationPublished({
+    required String roomCode,
+    required String team,
+    required GeoPoint location,
+  }) async {
+    if (!_isAndroid) return;
+    try {
+      await _channel.invokeMethod<void>('markDartLocationPublished', {
+        'roomCode': roomCode,
+        'team': team,
+        'lat': location.latitude,
+        'lng': location.longitude,
       });
     } catch (_) {
       // Safe no-op in headless/test environments without Android platform channels.

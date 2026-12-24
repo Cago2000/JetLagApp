@@ -1167,9 +1167,12 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
               game.questions.where((q) => q.isActive).length;
           final activeCurses = game.activeCurses.length;
           final isJetLagMode = themeMode == AppThemeMode.jetLag;
-          final roleBadgeColor = game.role == PlayerRole.hider
-              ? JetLagPalette.liveEmerald
-              : JetLagPalette.activeOrange;
+          final isDarkChrome =
+              isJetLagMode || themeMode == AppThemeMode.dark;
+          final roleBadgeColor = teamRoleColor(
+            game.role,
+            isDark: isDarkChrome,
+          );
 
           final playingScaffold = Scaffold(
             resizeToAvoidBottomInset: false,
@@ -1648,8 +1651,6 @@ class _AppLoadingScreenState extends State<_AppLoadingScreen>
                   },
                 ),
                 const SizedBox(height: 18),
-                const DispatchLabel('SIGNAL // TRANSIT DECK'),
-                const SizedBox(height: 4),
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   child: Text(

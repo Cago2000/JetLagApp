@@ -828,11 +828,10 @@ class LobbyTeamRosterSection extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
+        final isDark = Theme.of(context).brightness == Brightness.dark;
         final hiderBox = _TeamRosterBox(
           title: 'Hider Team',
-          color: Theme.of(context).brightness == Brightness.dark
-              ? JetLagPalette.liveEmerald
-              : Colors.green.shade700,
+          color: teamRoleColor(PlayerRole.hider, isDark: isDark),
           players: hiders,
           localPlayerId: myId,
           isMyTeam: myRole == PlayerRole.hider,
@@ -844,9 +843,7 @@ class LobbyTeamRosterSection extends StatelessWidget {
         );
         final seekerBox = _TeamRosterBox(
           title: 'Seeker Team',
-          color: Theme.of(context).brightness == Brightness.dark
-              ? JetLagPalette.railCyan
-              : Colors.blue.shade800,
+          color: teamRoleColor(PlayerRole.seeker, isDark: isDark),
           players: seekers,
           localPlayerId: myId,
           isMyTeam: myRole == PlayerRole.seeker,
@@ -1260,12 +1257,38 @@ class _TeamRosterBox extends StatelessWidget {
           ),
           const SizedBox(height: 7),
           if (isMyTeam)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: StatusPillBadge(
-                label: 'Your Team',
-                color: color,
-                icon: Icons.check,
+            SizedBox(
+              height: 30,
+              child: Container(
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: isDark ? 0.18 : 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: color.withValues(alpha: 0.55)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.check, size: 13, color: color),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          'Your Team',
+                          maxLines: 1,
+                          softWrap: false,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            color: color,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             )
           else if (onJoinTeam != null)

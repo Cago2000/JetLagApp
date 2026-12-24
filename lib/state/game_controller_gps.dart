@@ -162,25 +162,36 @@ mixin _GameControllerGps on _GameControllerBase {
         room,
         g.role,
         point,
+        lobbyOverride: g.lobby,
         relayBaseUrl: g.lobby.relayBaseUrl,
         currentPinSenderId: currentPin?.senderId,
       )) {
         continue;
       }
+      final fixAt = _lastLocationFetchedAt ?? DateTime.now();
+      final cacheKey =
+          '${LobbySyncService.normalizeRoomCode(room)}|${g.role.name}';
+      if (_inFlightGpsPublishKeys.contains(cacheKey)) continue;
+      _inFlightGpsPublishKeys.add(cacheKey);
       final senderId = g.lobby.localPlayerId.trim().isNotEmpty
           ? g.lobby.localPlayerId
           : _lobbyClientId;
-      final res = await _lobbySyncService.publishGroupLocation(
-        roomCode: room,
-        team: g.role,
-        location: point,
-        playerName: g.lobby.playerName,
-        senderId: senderId,
-        relayBaseUrl: g.lobby.relayBaseUrl,
-      );
+      final LobbyPublishResult res;
+      try {
+        res = await _lobbySyncService.publishGroupLocation(
+          roomCode: room,
+          team: g.role,
+          location: point,
+          playerName: g.lobby.playerName,
+          senderId: senderId,
+          relayBaseUrl: g.lobby.relayBaseUrl,
+        );
+      } finally {
+        _inFlightGpsPublishKeys.remove(cacheKey);
+      }
       if (_isDisposed) return;
       if (res.isSuccess) {
-        _recordPublishedLocation(room, g.role, point);
+        _recordPublishedLocation(room, g.role, point, fixAt: fixAt);
       }
     }
   }

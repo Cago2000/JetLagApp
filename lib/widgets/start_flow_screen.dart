@@ -300,23 +300,6 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
         scrolledUnderElevation: 0,
         shape: const Border(),
         foregroundColor: isJetLag ? Colors.white : theme.colorScheme.onSurface,
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 7,
-              height: 7,
-              decoration: const BoxDecoration(
-                shape: BoxShape.circle,
-                color: JetLagPalette.activeOrange,
-              ),
-            ),
-            const SizedBox(width: 7),
-            const Flexible(
-              child: DispatchLabel('SIGNAL // TRANSIT DECK'),
-            ),
-          ],
-        ),
         actions: _utilityActions(context),
       ),
       body: TransitGridBackdrop(
@@ -653,6 +636,13 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                                 ),
                                 const SizedBox(height: 12),
                                 SegmentedButton<PlayerRole>(
+                                  style: SegmentedButton.styleFrom(
+                                    selectedBackgroundColor: teamRoleColor(
+                                      _joinRole,
+                                      isDark: false,
+                                    ),
+                                    selectedForegroundColor: Colors.white,
+                                  ),
                                   segments: const [
                                     ButtonSegment<PlayerRole>(
                                       value: PlayerRole.seeker,
@@ -804,22 +794,14 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                               ),
                               const SizedBox(width: 12),
                               Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    const DispatchLabel('MISSION BRIEFING'),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      game.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style:
-                                          theme.textTheme.titleMedium?.copyWith(
-                                        fontWeight: FontWeight.w800,
-                                        letterSpacing: -0.2,
-                                      ),
-                                    ),
-                                  ],
+                                child: Text(
+                                  game.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: -0.2,
+                                  ),
                                 ),
                               ),
                               StatusPillBadge(
@@ -1043,7 +1025,13 @@ class _ActiveGameBoardingPass extends StatelessWidget {
                     child: TransitStatCell(
                       label: room.isNotEmpty ? 'ROOM' : 'ROLE',
                       value: room.isNotEmpty ? room : game.role.label,
-                      valueColor: room.isNotEmpty ? accent : null,
+                      valueColor: room.isNotEmpty
+                          ? accent
+                          : teamRoleColor(
+                              game.role,
+                              isDark: isJetLag ||
+                                  theme.brightness == Brightness.dark,
+                            ),
                       align: CrossAxisAlignment.end,
                     ),
                   ),

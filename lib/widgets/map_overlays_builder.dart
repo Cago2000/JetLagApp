@@ -117,6 +117,7 @@ MapOverlayBundle buildMapOverlays({
     required String title,
     required Color accent,
     DateTime? updatedAt,
+    DateTime? Function()? updatedAtProvider,
   }) onGpsPinTap,
   required void Function(String message) onShowMessage,
 }) {
@@ -1223,6 +1224,7 @@ void _addGpsAndTeamOverlays({
     required String title,
     required Color accent,
     DateTime? updatedAt,
+    DateTime? Function()? updatedAtProvider,
   }) onGpsPinTap,
 }) {
   String pinTitle(GroupGpsReading reading, PlayerRole role) {
@@ -1246,6 +1248,8 @@ void _addGpsAndTeamOverlays({
             title: pinTitle(seekerGps, PlayerRole.seeker),
             accent: seekerColor,
             updatedAt: seekerGps.updatedAt,
+            updatedAtProvider: () =>
+                controller.activeGame.lobby.seekerGroupGps?.updatedAt,
           ),
         ),
       );
@@ -1262,6 +1266,8 @@ void _addGpsAndTeamOverlays({
             title: pinTitle(hiderGps, PlayerRole.hider),
             accent: hiderColor,
             updatedAt: hiderGps.updatedAt,
+            updatedAtProvider: () =>
+                controller.activeGame.lobby.hiderGroupGps?.updatedAt,
           ),
         ),
       );
@@ -1285,6 +1291,7 @@ void _addGpsAndTeamOverlays({
             title: 'Your Position (${controller.activeGame.role.label})',
             accent: dotAccent,
             updatedAt: controller.lastLocationFetchedAt,
+            updatedAtProvider: () => controller.lastLocationFetchedAt,
           ),
           child: Center(
             child: Container(

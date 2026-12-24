@@ -796,7 +796,7 @@ mixin _GameControllerLobby on _GameControllerBase {
 
     final clean = JetLagGame.createDefault(
       id: _uuid.v4(),
-      name: 'Game 1 (Medium)',
+      name: 'Game 1',
       size: leavingGame.size,
       customHidingPeriodMinutes: leavingGame.customHidingPeriodMinutes,
       customHidingZoneRadiusMeters: leavingGame.customHidingZoneRadiusMeters,
@@ -942,27 +942,47 @@ mixin _GameControllerLobby on _GameControllerBase {
         retryAfterSeconds: secsLeft,
       );
     }
-    final res = await _lobbySyncService.publishGroupLocation(
-      roomCode: lobby.roomCode,
-      team: team,
-      location: location,
-      playerName: playerName,
-      senderId: senderId ??
-          (lobby.localPlayerId.trim().isNotEmpty
-              ? lobby.localPlayerId
-              : _lobbyClientId),
-      relayBaseUrl: lobby.relayBaseUrl,
-    );
-    if (_isDisposed) return res;
-    if (res.isSuccess) {
-      if (recordOwnPublish && team == _activeGame.role) {
-        _recordPublishedLocation(lobby.roomCode, team, location);
+    final fixAt = _lastLocationFetchedAt ?? DateTime.now();
+    final cacheKey = _publishCacheKey(lobby.roomCode, team);
+    final trackInFlight = recordOwnPublish && team == _activeGame.role;
+    if (trackInFlight) {
+      if (_inFlightGpsPublishKeys.contains(cacheKey)) {
+        return const LobbyPublishResult.success();
       }
-    } else if (res.isRateLimited) {
-      _applyLobbyRateLimit(res.retryAfterSeconds);
-      notifyListeners();
+      _inFlightGpsPublishKeys.add(cacheKey);
     }
-    return res;
+    try {
+      final res = await _lobbySyncService.publishGroupLocation(
+        roomCode: lobby.roomCode,
+        team: team,
+        location: location,
+        playerName: playerName,
+        senderId: senderId ??
+            (lobby.localPlayerId.trim().isNotEmpty
+                ? lobby.localPlayerId
+                : _lobbyClientId),
+        relayBaseUrl: lobby.relayBaseUrl,
+      );
+      if (_isDisposed) return res;
+      if (res.isSuccess) {
+        if (trackInFlight) {
+          _recordPublishedLocation(
+            lobby.roomCode,
+            team,
+            location,
+            fixAt: fixAt,
+          );
+        }
+      } else if (res.isRateLimited) {
+        _applyLobbyRateLimit(res.retryAfterSeconds);
+        notifyListeners();
+      }
+      return res;
+    } finally {
+      if (trackInFlight) {
+        _inFlightGpsPublishKeys.remove(cacheKey);
+      }
+    }
   }
 
   @override
@@ -1044,20 +1064,48 @@ mixin _GameControllerLobby on _GameControllerBase {
       '${LobbySyncService.normalizeRoomCode(roomCode)}|${team.name}';
 
   @override
+  bool _isTeamPinOwnedByOtherActiveTeammate(
+    GameLobbyState lobby,
+    PlayerRole team, {
+    String? senderIdOverride,
+  }) {
+    final pin = team == PlayerRole.seeker
+        ? lobby.seekerGroupGps
+        : lobby.hiderGroupGps;
+    final ownerId = senderIdOverride ?? pin?.senderId ?? '';
+    final myId = lobby.localPlayerId.trim().isNotEmpty
+        ? lobby.localPlayerId
+        : localPlayerId;
+    if (ownerId.isEmpty || ownerId == myId) return false;
+    final isSameTeamTeammate = lobby.players.any(
+      (p) => p.id == ownerId && p.id != myId && p.role == team,
+    );
+    if (!isSameTeamTeammate || pin == null) return false;
+    return DateTime.now().difference(pin.updatedAt) <=
+        const Duration(seconds: 15);
+  }
+
+  @override
   bool _shouldPublishLocation(
     String roomCode,
     PlayerRole team,
     GeoPoint point, {
+    GameLobbyState? lobbyOverride,
     String? relayBaseUrl,
     String? currentPinSenderId,
   }) {
+    final cacheKey = _publishCacheKey(roomCode, team);
+    if (_inFlightGpsPublishKeys.contains(cacheKey)) {
+      return false;
+    }
     final now = DateTime.now();
-    final prev = _lastPublishedByRoomKey[_publishCacheKey(roomCode, team)];
+    final prev = _lastPublishedByRoomKey[cacheKey];
     if (prev == null) {
       return true;
     }
+    final lobby = lobbyOverride ?? _activeGame.lobby;
     final isFirebase = LobbySyncService.isFirebaseUrl(
-      relayBaseUrl ?? _activeGame.lobby.relayBaseUrl,
+      relayBaseUrl ?? lobby.relayBaseUrl,
     );
     final elapsed = now.difference(prev.at);
     final distMeters = GeoMath.haversineMeters(prev.point, point);
@@ -1067,21 +1115,22 @@ mixin _GameControllerLobby on _GameControllerBase {
     if (distMeters >= 10.0) {
       return true;
     }
-    // Stationary timestamp refresh: only if a genuinely newer GPS fix arrived
-    // since the previous publish, and this device owns the team pin (so a
-    // stationary phone never overwrites a moving teammate or Debug Pick Map).
+    // Stationary timestamp refresh: publish every ~4s when a genuinely newer
+    // GPS fix arrived since the previous publish, unless another active
+    // teammate on the SAME team currently owns the team pin (within 15s).
+    // Non-teammate overrides (e.g. opposing team Pick Map) or stale session
+    // senderIds are reclaimed on the next 4s cycle so open-app GPS never stalls.
     if (isFirebase && elapsed >= const Duration(seconds: 4)) {
       final lastFix = _lastLocationFetchedAt;
       final hasFresherFix = lastFix != null &&
           lastFix.isAfter(prev.at) &&
           now.difference(lastFix) <= const Duration(seconds: 15);
-      final ownerId = currentPinSenderId ??
-          (team == PlayerRole.seeker
-              ? _activeGame.lobby.seekerGroupGps?.senderId
-              : _activeGame.lobby.hiderGroupGps?.senderId) ??
-          '';
-      final ownsTeamPin = ownerId.isEmpty || ownerId == localPlayerId;
-      if (hasFresherFix && ownsTeamPin) {
+      final ownedByOtherActiveTeammate = _isTeamPinOwnedByOtherActiveTeammate(
+        lobby,
+        team,
+        senderIdOverride: currentPinSenderId,
+      );
+      if (hasFresherFix && !ownedByOtherActiveTeammate) {
         return true;
       }
     }
@@ -1092,11 +1141,19 @@ mixin _GameControllerLobby on _GameControllerBase {
   void _recordPublishedLocation(
     String roomCode,
     PlayerRole team,
-    GeoPoint point,
-  ) {
+    GeoPoint point, {
+    DateTime? fixAt,
+  }) {
     _lastPublishedByRoomKey[_publishCacheKey(roomCode, team)] = (
       point: point,
-      at: DateTime.now(),
+      at: fixAt ?? DateTime.now(),
+    );
+    unawaited(
+      BackgroundLobbyService.markDartLocationPublished(
+        roomCode: roomCode,
+        team: team.name,
+        location: point,
+      ),
     );
   }
 
@@ -1170,27 +1227,29 @@ mixin _GameControllerLobby on _GameControllerBase {
       _notifyWithoutOverlayInvalidation();
     }
 
-    final flushFailure = await _flushPendingLobbyOutbound();
-    if (flushFailure != null) return flushFailure;
+    try {
+      final flushFailure = await _flushPendingLobbyOutbound();
+      if (flushFailure != null) return flushFailure;
 
-    if (fetchLocationFirst) {
-      final locFailure = await _republishLocationForSync();
-      if (locFailure != null) return locFailure;
+      if (fetchLocationFirst) {
+        final locFailure = await _republishLocationForSync();
+        if (locFailure != null) return locFailure;
+      }
+
+      final overlapSince = _lastPollUnixSeconds != null
+          ? (_lastPollUnixSeconds! > 10 ? _lastPollUnixSeconds! - 10 : 0)
+              .toString()
+          : '30m';
+      _pollStartedQuestionsEpoch = _localQuestionsMutationEpoch;
+      final poll = await _lobbySyncService.pollRoom(
+        roomCode: _activeGame.lobby.roomCode,
+        relayBaseUrl: _activeGame.lobby.relayBaseUrl,
+        since: since ?? overlapSince,
+      );
+      return poll;
+    } finally {
+      _isSyncingLobby = false;
     }
-
-    final overlapSince = _lastPollUnixSeconds != null
-        ? (_lastPollUnixSeconds! > 10 ? _lastPollUnixSeconds! - 10 : 0)
-            .toString()
-        : '30m';
-    _pollStartedQuestionsEpoch = _localQuestionsMutationEpoch;
-    final poll = await _lobbySyncService.pollRoom(
-      roomCode: _activeGame.lobby.roomCode,
-      relayBaseUrl: _activeGame.lobby.relayBaseUrl,
-      since: since ?? overlapSince,
-    );
-    if (_isDisposed) return poll;
-    _isSyncingLobby = false;
-    return poll;
   }
 
   @override
@@ -1351,32 +1410,50 @@ mixin _GameControllerLobby on _GameControllerBase {
     if (loc == null) return null;
 
     await _broadcastToSecondaryOpenLobbies(loc);
-    await _recordOwnGroupLocation(loc, publishIfLive: false);
     final currentPin = _activeGame.role == PlayerRole.seeker
         ? _activeGame.lobby.seekerGroupGps
         : _activeGame.lobby.hiderGroupGps;
-    if (!_shouldPublishLocation(
+    final shouldPublish = _shouldPublishLocation(
       _activeGame.lobby.roomCode,
       _activeGame.role,
       loc,
       currentPinSenderId: currentPin?.senderId,
-    )) {
+    );
+    await _recordOwnGroupLocation(
+      loc,
+      publishIfLive: false,
+      forceUpdateLocal: shouldPublish,
+    );
+    if (!shouldPublish) {
       return null;
     }
 
-    final pub = await _lobbySyncService.publishGroupLocation(
-      roomCode: _activeGame.lobby.roomCode,
-      team: _activeGame.role,
-      location: loc,
-      playerName: _activeGame.lobby.playerName,
-      senderId: localPlayerId,
-      relayBaseUrl: _activeGame.lobby.relayBaseUrl,
+    final fixAt = _lastLocationFetchedAt ?? DateTime.now();
+    final cacheKey = _publishCacheKey(
+      _activeGame.lobby.roomCode,
+      _activeGame.role,
     );
+    if (_inFlightGpsPublishKeys.contains(cacheKey)) return null;
+    _inFlightGpsPublishKeys.add(cacheKey);
+    final LobbyPublishResult pub;
+    try {
+      pub = await _lobbySyncService.publishGroupLocation(
+        roomCode: _activeGame.lobby.roomCode,
+        team: _activeGame.role,
+        location: loc,
+        playerName: _activeGame.lobby.playerName,
+        senderId: localPlayerId,
+        relayBaseUrl: _activeGame.lobby.relayBaseUrl,
+      );
+    } finally {
+      _inFlightGpsPublishKeys.remove(cacheKey);
+    }
     if (pub.isSuccess) {
       _recordPublishedLocation(
         _activeGame.lobby.roomCode,
         _activeGame.role,
         loc,
+        fixAt: fixAt,
       );
       return null;
     }

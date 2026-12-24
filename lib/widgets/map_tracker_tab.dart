@@ -167,6 +167,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     required String title,
     required Color accent,
     DateTime? updatedAt,
+    DateTime? Function()? updatedAtProvider,
   }) {
     if (widget.controller.activeTool != MapPlacementTool.none) {
       _onMapTap(_toLatLng(position));
@@ -179,6 +180,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
       title: title,
       accent: accent,
       updatedAt: updatedAt,
+      updatedAtProvider: updatedAtProvider,
     );
   }
 
@@ -547,13 +549,11 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                             ),
                           Row(
                             children: [
-                              for (final (type, icon, label, accent, onOpen)
-                                  in [
+                              for (final (type, icon, label, onOpen) in [
                                 (
                                   QuestionType.radar,
                                   Icons.radar,
                                   'Radar',
-                                  JetLagPalette.activeOrange,
                                   () => showRadarSheet(
                                         context,
                                         widget.controller,
@@ -565,7 +565,6 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                   QuestionType.thermometer,
                                   Icons.thermostat,
                                   'Thermo',
-                                  const Color(0xFFFF8C42),
                                   () => showThermometerSheet(
                                         context,
                                         widget.controller,
@@ -575,7 +574,6 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                   QuestionType.measuring,
                                   Icons.straighten,
                                   'Measure',
-                                  JetLagPalette.liveEmerald,
                                   () => showMeasuringSheet(
                                         context,
                                         widget.controller,
@@ -585,7 +583,6 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                   QuestionType.matching,
                                   Icons.compare_arrows,
                                   'Matching',
-                                  JetLagPalette.railCyan,
                                   () => showMatchingSheet(
                                         context,
                                         widget.controller,
@@ -595,7 +592,6 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                   QuestionType.tentacles,
                                   Icons.hub,
                                   'Tentacles',
-                                  const Color(0xFFA78BFA),
                                   () => showTentaclesSheet(
                                         context,
                                         widget.controller,
@@ -605,7 +601,6 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                   QuestionType.photo,
                                   Icons.photo_camera,
                                   'Photo',
-                                  JetLagPalette.gold,
                                   () => showPhotoSheet(
                                         context,
                                         widget.controller,
@@ -617,7 +612,12 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                     child: MapActionButton(
                                       icon: icon,
                                       label: label,
-                                      accentColor: accent,
+                                      accentColor: questionTypeAccentColor(
+                                        type,
+                                        isDark: isJetLagTheme ||
+                                            Theme.of(context).brightness ==
+                                                Brightness.dark,
+                                      ),
                                       foregroundColor: questionPanelInvert
                                           ? Colors.white
                                           : null,

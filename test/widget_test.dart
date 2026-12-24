@@ -6317,6 +6317,7 @@ void main() {
       '2 minutes ago',
     );
 
+    var liveUpdatedAt = DateTime.now().subtract(const Duration(seconds: 18));
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -6327,7 +6328,8 @@ void main() {
                 controller,
                 position: const GeoPoint(47.3769, 8.5417),
                 title: 'Alex (Seeker)',
-                updatedAt: DateTime.now().subtract(const Duration(seconds: 7)),
+                updatedAt: liveUpdatedAt,
+                updatedAtProvider: () => liveUpdatedAt,
               ),
               child: const Text('Open GPS Info'),
             ),
@@ -6341,6 +6343,21 @@ void main() {
     expect(find.text('Alex (Seeker)'), findsOneWidget);
     expect(find.text('Last updated'), findsOneWidget);
     expect(find.textContaining('seconds ago'), findsOneWidget);
+
+    // When controller notifies with a fresh GPS update, the open popup refreshes live.
+    liveUpdatedAt = DateTime.now();
+    await controller.setGroupGpsManual(
+      team: PlayerRole.seeker,
+      location: const GeoPoint(47.3769, 8.5417),
+      sender: 'Alex',
+      publishIfLive: false,
+    );
+    await tester.pump();
+    expect(
+      find.text('0 seconds ago').evaluate().isNotEmpty ||
+          find.text('1 second ago').evaluate().isNotEmpty,
+      isTrue,
+    );
 
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();

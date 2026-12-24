@@ -4538,6 +4538,102 @@ void main() {
 
       controller.dispose();
     });
+
+    test(
+        'open-app stationary GPS reclaims opposing-team Pick Map override after 4s but defers to active same-team teammate',
+        () async {
+      final putPayloads = <Map<String, dynamic>>[];
+      Map<String, dynamic> remoteRoom = <String, dynamic>{};
+      final client = MockClient((req) async {
+        if (req.method == 'PUT' && req.url.path.contains('/gps/seeker.json')) {
+          putPayloads.add(jsonDecode(req.body) as Map<String, dynamic>);
+          return http.Response('{}', 200);
+        }
+        if (req.method == 'GET' && req.url.path.endsWith('/jetlag-hs-fg01.json')) {
+          return http.Response(jsonEncode(remoteRoom), 200);
+        }
+        return http.Response('{}', 200);
+      });
+
+      final streamLoc = _HeadlessBgTestLocationService();
+      final controller = GameController(
+        storage: _MemoryStorageService(),
+        locationService: streamLoc,
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: _FakeNotificationService(),
+      );
+      await controller.initialize();
+      await controller.updateLobbyConfig(
+        relayBaseUrl: 'https://test-proj.firebasedatabase.app',
+      );
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        5000,
+      );
+      await controller.hostLobby(roomCode: 'FG01');
+      await controller.completeSetup();
+      await controller.setRole(PlayerRole.seeker, forceDebug: true);
+
+      // 1. Initial live fix publishes Seeker position.
+      const realPos = GeoPoint(47.3769, 8.5417);
+      streamLoc.streamController.add(realPos);
+      await pumpEventQueue(times: 20);
+      expect(putPayloads.length, 1);
+
+      // 2. Opposing-team device (e.g. Linux Hider) overrides Seeker pin with Pick Map.
+      await controller.setGroupGpsManual(
+        team: PlayerRole.seeker,
+        location: const GeoPoint(47.4100, 8.5900),
+        sender: 'Mock Debug',
+        publishIfLive: false,
+      );
+      await pumpEventQueue(times: 10);
+      expect(controller.lobby.seekerGroupGps!.location.latitude, closeTo(47.4100, 1e-4));
+
+      // After 4s, a fresh stationary live GPS fix from the Seeker phone reclaims the pin!
+      await Future<void>.delayed(const Duration(milliseconds: 4100));
+      streamLoc.streamController.add(realPos);
+      await pumpEventQueue(times: 20);
+      expect(putPayloads.length, 2);
+      expect(controller.lobby.seekerGroupGps!.location.latitude, closeTo(47.3769, 1e-4));
+
+      // 3. If a REAL teammate on the SAME team (Seeker) freshly updated the pin,
+      // a stationary Seeker defers and does NOT overwrite that teammate.
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      remoteRoom = {
+        'players': {
+          'teammate-seeker-2': {
+            'id': 'teammate-seeker-2',
+            'name': 'Sam',
+            'role': 'seeker',
+            'hasGps': true,
+            'updatedAtEpochMs': nowMs,
+          },
+        },
+        'gps': {
+          'seeker': {
+            'kind': 'group_gps',
+            'team': 'seeker',
+            'lat': 47.4200,
+            'lng': 8.6000,
+            'sender': 'Sam',
+            'senderId': 'teammate-seeker-2',
+            'ts': nowMs + 100,
+          },
+        },
+      };
+      await controller.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(controller.lobby.seekerGroupGps!.senderId, 'teammate-seeker-2');
+      expect(controller.lobby.seekerGroupGps!.location.latitude, closeTo(47.4200, 1e-4));
+
+      await Future<void>.delayed(const Duration(milliseconds: 4100));
+      streamLoc.streamController.add(realPos);
+      await pumpEventQueue(times: 20);
+      expect(putPayloads.length, 2);
+      expect(controller.lobby.seekerGroupGps!.location.latitude, closeTo(47.4200, 1e-4));
+
+      controller.dispose();
+    });
   });
 }
 

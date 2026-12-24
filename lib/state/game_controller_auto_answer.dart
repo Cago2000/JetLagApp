@@ -629,6 +629,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     GeoPoint point, {
     required bool publishIfLive,
     bool persist = true,
+    bool forceUpdateLocal = false,
   }) async {
     final currentPin = _activeGame.role == PlayerRole.seeker
         ? _activeGame.lobby.seekerGroupGps
@@ -646,7 +647,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
         currentPin.senderId.isEmpty ||
         currentPin.senderId == localPlayerId;
     var nextLobby = _activeGame.lobby;
-    if (ownsPin || willPublish || !nextLobby.liveSyncEnabled) {
+    if (ownsPin || willPublish || forceUpdateLocal || !nextLobby.liveSyncEnabled) {
       final reading = GroupGpsReading(
         location: point,
         updatedAt: DateTime.now(),

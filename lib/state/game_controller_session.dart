@@ -832,7 +832,7 @@ mixin _GameControllerSession on _GameControllerBase {
     if (_isDisposed) return;
     final endedId = _activeGame.id;
     await createGame(
-      name: 'Game 1 (Medium)',
+      name: 'Game 1',
       size: _activeGame.size,
       customHidingPeriodMinutes: _activeGame.customHidingPeriodMinutes,
       customHidingZoneRadiusMeters: _activeGame.customHidingZoneRadiusMeters,
@@ -926,7 +926,7 @@ mixin _GameControllerSession on _GameControllerBase {
     _lobbySessionEpoch++;
     final created = JetLagGame.createDefault(
       id: _uuid.v4(),
-      name: name.trim().isEmpty ? 'Hide & Seek (${size.label})' : name.trim(),
+      name: name.trim().isEmpty ? 'Hide & Seek' : name.trim(),
       size: size,
       customHidingPeriodMinutes: customHidingPeriodMinutes,
       customHidingZoneRadiusMeters: customHidingZoneRadiusMeters,

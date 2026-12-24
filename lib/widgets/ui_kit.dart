@@ -3,6 +3,8 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../models/game_models.dart';
+import '../models/question_models.dart';
 import '../services/background_lobby_service.dart';
 
 /// Shared palette tokens for the "Signal // Transit Deck" JetLag design system.
@@ -26,8 +28,32 @@ abstract final class JetLagPalette {
   static const Color gold = Color(0xFFFFBE3B);
   static const Color liveEmerald = Color(0xFF2EE6A6);
   static const Color railCyan = Color(0xFF38BDF8);
+  static const Color seekerBlue = Color(0xFF4BA3FF);
   static const Color curseViolet = Color(0xFF8B5CF6);
 }
+
+/// Consistent team role color across the entire app (Seeker = Blue, Hider = Green).
+Color teamRoleColor(PlayerRole role, {required bool isDark}) => switch (role) {
+      PlayerRole.seeker => isDark ? JetLagPalette.seekerBlue : Colors.blue.shade800,
+      PlayerRole.hider => isDark ? JetLagPalette.liveEmerald : Colors.green.shade700,
+    };
+
+/// Consistent question-type accent color shared by the Map question deck and Questions tab.
+Color questionTypeAccentColor(QuestionType type, {required bool isDark}) =>
+    switch (type) {
+      QuestionType.radar =>
+        isDark ? JetLagPalette.activeOrange : Colors.deepOrange.shade600,
+      QuestionType.thermometer =>
+        isDark ? const Color(0xFFFB7185) : Colors.red.shade600,
+      QuestionType.measuring =>
+        isDark ? JetLagPalette.liveEmerald : Colors.teal.shade700,
+      QuestionType.matching =>
+        isDark ? JetLagPalette.railCyan : Colors.blue.shade700,
+      QuestionType.tentacles =>
+        isDark ? const Color(0xFFA78BFA) : Colors.deepPurple.shade600,
+      QuestionType.photo =>
+        isDark ? JetLagPalette.gold : Colors.amber.shade800,
+    };
 
 const Color jetLagNavyColor = JetLagPalette.navy;
 const Color jetLagLightBlueTagColor = JetLagPalette.lightBlueTag;
@@ -222,7 +248,8 @@ class DispatchLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final isDark =
+        theme.brightness == Brightness.dark || isJetLagHudTheme(theme);
     return Text(
       text.toUpperCase(),
       maxLines: 1,
@@ -233,7 +260,7 @@ class DispatchLabel extends StatelessWidget {
         letterSpacing: 1.1,
         color: color ??
             (isDark
-                ? JetLagPalette.textMuted.withValues(alpha: 0.78)
+                ? JetLagPalette.textMuted.withValues(alpha: 0.85)
                 : theme.colorScheme.onSurfaceVariant),
       ),
     );
@@ -258,7 +285,8 @@ class TransitStatCell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final isDark =
+        theme.brightness == Brightness.dark || isJetLagHudTheme(theme);
     return Column(
       crossAxisAlignment: align,
       mainAxisSize: MainAxisSize.min,

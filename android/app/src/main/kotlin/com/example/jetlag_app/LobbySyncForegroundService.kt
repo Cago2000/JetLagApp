@@ -348,6 +348,7 @@ class LobbySyncForegroundService : Service() {
             val team: String,
             val playerName: String,
             val playerId: String,
+            val allowStationaryFallback: Boolean = true,
         )
 
         @Volatile
@@ -366,6 +367,9 @@ class LobbySyncForegroundService : Service() {
 
         @Volatile
         private var lastNativeFixTimeMs: Long = 0L
+
+        @Volatile
+        private var mainUiResumedAtMs: Long = 0L
 
         @Volatile
         private var cachedLiveLobbies: List<LiveLobbyTarget>? = null
@@ -389,6 +393,7 @@ class LobbySyncForegroundService : Service() {
 
         fun onMainUiResumed() {
             isMainUiForeground = true
+            mainUiResumedAtMs = System.currentTimeMillis()
         }
 
         fun onMainUiPaused() {
@@ -489,6 +494,22 @@ class LobbySyncForegroundService : Service() {
                     "openLocationSourceSettings" -> {
                         result.success(openLocationSourceSettings(context.applicationContext))
                     }
+                    "markDartLocationPublished" -> {
+                        val roomCode = normalizeRoomCode(call.argument<String>("roomCode") ?: "")
+                        val team = (call.argument<String>("team") ?: "").trim()
+                        val lat = call.argument<Double>("lat")
+                        val lng = call.argument<Double>("lng")
+                        if (roomCode.isNotEmpty() && team.isNotEmpty() && lat != null && lng != null) {
+                            val nowMs = System.currentTimeMillis()
+                            val loc = Location("dart").apply {
+                                latitude = lat
+                                longitude = lng
+                                time = nowMs
+                            }
+                            lastNativePublished["$roomCode|$team"] = Pair(loc, nowMs)
+                        }
+                        result.success(null)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -496,6 +517,7 @@ class LobbySyncForegroundService : Service() {
 
         fun onMainEngineAttached(context: Context) {
             isMainEngineAlive = true
+            mainUiResumedAtMs = System.currentTimeMillis()
             stopBackgroundEngine()
         }
 
@@ -666,8 +688,9 @@ class LobbySyncForegroundService : Service() {
                 val team = ((item["team"] as? String) ?: "").trim().ifEmpty { "seeker" }
                 val playerName = ((item["playerName"] as? String) ?: "").trim()
                 val playerId = ((item["playerId"] as? String) ?: "").trim()
+                val allowFallback = (item["allowStationaryFallback"] as? Boolean) ?: true
                 if (room.isNotEmpty() && relay.isNotEmpty()) {
-                    out.add(LiveLobbyTarget(room, relay, team, playerName, playerId))
+                    out.add(LiveLobbyTarget(room, relay, team, playerName, playerId, allowFallback))
                 }
             }
             return out
@@ -682,6 +705,7 @@ class LobbySyncForegroundService : Service() {
                 obj.put("team", t.team)
                 obj.put("playerName", t.playerName)
                 obj.put("playerId", t.playerId)
+                obj.put("allowStationaryFallback", t.allowStationaryFallback)
                 arr.put(obj)
             }
             return arr.toString()
@@ -701,8 +725,9 @@ class LobbySyncForegroundService : Service() {
                     val team = obj.optString("team", "seeker").trim().ifEmpty { "seeker" }
                     val player = obj.optString("playerName", "").trim()
                     val playerId = obj.optString("playerId", "").trim()
+                    val allowFallback = obj.optBoolean("allowStationaryFallback", true)
                     if (room.isNotEmpty() && relay.isNotEmpty()) {
-                        parsed.add(LiveLobbyTarget(room, relay, team, player, playerId))
+                        parsed.add(LiveLobbyTarget(room, relay, team, player, playerId, allowFallback))
                     }
                 }
                 cachedLiveLobbies = parsed
@@ -729,17 +754,26 @@ class LobbySyncForegroundService : Service() {
             }
 
             for (target in targets) {
-                // When Flutter UI is actively in the foreground, Dart handles the
-                // focused active room; native covers all other open rooms plus
-                // EVERY room as soon as the app is backgrounded or closed.
-                if (uiInForeground && target.roomCode == activeRoom) continue
-
                 val key = "${target.roomCode}|${target.team}"
                 if (inFlightPublishKeys.contains(key)) continue
                 val prev = lastNativePublished[key]
                 val isFirebase = isFirebaseUrl(target.relayBaseUrl)
                 val distMoved = prev?.let { location.distanceTo(it.first) } ?: Float.MAX_VALUE
                 val elapsedMs = prev?.let { nowMs - it.second } ?: Long.MAX_VALUE
+
+                // When Flutter UI is actively in the foreground, Dart normally handles
+                // the focused active room at 3-4s cadence and reports back via
+                // markDartLocationPublished. Keep a 9s native failsafe so open-app
+                // GPS can never stall even if Dart's stream or channel pauses.
+                if (uiInForeground && target.roomCode == activeRoom) {
+                    val sinceUiResumedMs = nowMs - mainUiResumedAtMs
+                    val effectiveIdleMs = minOf(elapsedMs, sinceUiResumedMs)
+                    val needsForegroundFailsafe = isFirebase &&
+                        target.allowStationaryFallback &&
+                        effectiveIdleMs >= 9_000L
+                    if (!needsForegroundFailsafe) continue
+                }
+
                 val shouldSend = if (isFirebase) {
                     prev == null ||
                         (distMoved >= 5.0f && elapsedMs >= 3_000L) ||
@@ -1100,6 +1134,7 @@ class LobbySyncForegroundService : Service() {
                 .remove(KEY_LIVE_LOBBIES_JSON)
                 .commit()
             latestNativeLocation = null
+            lastNativeFixTimeMs = 0L
             lastFgsHasLocation = false
             stopBackgroundEngine()
             try {

@@ -150,55 +150,38 @@ class QuestionHistoryTab extends StatelessWidget {
             showRadarRings: false,
             child: Column(
             children: [
-              if (canDebugEditQuestions || questions.isNotEmpty)
+              if (canDebugEditQuestions)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
                   child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
                     children: [
-                      if (questions.isNotEmpty) ...[
-                        StatusPillBadge(
-                          label: '${questions.length} ASKED',
-                          color: isJetLag
-                              ? JetLagPalette.railCyan
-                              : Theme.of(tabCtx).colorScheme.primary,
-                          icon: Icons.history_rounded,
+                      IconButton(
+                        tooltip: 'Undo last question',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 36,
+                          height: 36,
                         ),
-                        const SizedBox(width: 6),
-                        StatusPillBadge(
-                          label:
-                              '${questions.where((q) => q.isActive).length} ON MAP',
-                          color: JetLagPalette.liveEmerald,
+                        padding: EdgeInsets.zero,
+                        onPressed: controller.canUndoQuestion
+                            ? controller.undoLastQuestion
+                            : null,
+                        icon: const Icon(Icons.undo),
+                      ),
+                      IconButton(
+                        tooltip: 'Redo question',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 36,
+                          height: 36,
                         ),
-                      ],
-                      const Spacer(),
-                      if (canDebugEditQuestions) ...[
-                        IconButton(
-                          tooltip: 'Undo last question',
-                          visualDensity: VisualDensity.compact,
-                          constraints: const BoxConstraints.tightFor(
-                            width: 36,
-                            height: 36,
-                          ),
-                          padding: EdgeInsets.zero,
-                          onPressed: controller.canUndoQuestion
-                              ? controller.undoLastQuestion
-                              : null,
-                          icon: const Icon(Icons.undo),
-                        ),
-                        IconButton(
-                          tooltip: 'Redo question',
-                          visualDensity: VisualDensity.compact,
-                          constraints: const BoxConstraints.tightFor(
-                            width: 36,
-                            height: 36,
-                          ),
-                          padding: EdgeInsets.zero,
-                          onPressed: controller.canRedoQuestion
-                              ? controller.redoLastQuestion
-                              : null,
-                          icon: const Icon(Icons.redo),
-                        ),
-                      ],
+                        padding: EdgeInsets.zero,
+                        onPressed: controller.canRedoQuestion
+                            ? controller.redoLastQuestion
+                            : null,
+                        icon: const Icon(Icons.redo),
+                      ),
                     ],
                   ),
                 )
@@ -386,46 +369,22 @@ class _QuestionCard extends StatelessWidget {
     final answerBtnBg = (isJetLag || isDark)
         ? jetLagLightBlueTagColor
         : Colors.lightBlue.shade600;
-    final pendingAmber =
-        isDark ? Colors.amber.shade300 : Colors.amber.shade800;
-    final tealAccent = isDark ? Colors.teal.shade300 : Colors.teal;
-    final redAccent = isDark ? Colors.redAccent.shade100 : Colors.redAccent;
-    final blueAccent = isDark ? Colors.lightBlue.shade300 : Colors.blue;
-    final orangeAccent = isDark ? Colors.orange.shade300 : Colors.deepOrange;
-    final purpleAccent =
-        isDark ? Colors.deepPurple.shade200 : Colors.deepPurple;
-    final (icon, color) = question.isHeldForMissingGps
-        ? (Icons.gps_off, pendingAmber)
+    final color = questionTypeAccentColor(
+      question.type,
+      isDark: isJetLag || isDark,
+    );
+    final icon = question.isHeldForMissingGps
+        ? Icons.gps_off
         : isHiddenWait
-            ? (Icons.hourglass_top, pendingAmber)
+            ? Icons.hourglass_top
             : switch (question) {
-                        RadarQuestion r => (
-                            Icons.radar,
-                            r.isHit ? tealAccent : redAccent,
-                          ),
-                        ThermometerQuestion t => (
-                            Icons.thermostat,
-                            t.isHotter ? orangeAccent : blueAccent,
-                          ),
-                        MeasuringQuestion m => (
-                            Icons.straighten,
-                            m.isCloser ? tealAccent : purpleAccent,
-                          ),
-                        MatchingQuestion m => (
-                            Icons.compare_arrows,
-                            m.isSame ? tealAccent : purpleAccent,
-                          ),
-                        TentacleQuestion t => (
-                            Icons.hub,
-                            t.isInRange ? tealAccent : redAccent,
-                          ),
-                        PhotoQuestion p => (
-                            Icons.photo_camera,
-                            p.isAnswered
-                                ? tealAccent
-                                : (p.cannotSend ? orangeAccent : pendingAmber),
-                          ),
-                      };
+                RadarQuestion _ => Icons.radar,
+                ThermometerQuestion _ => Icons.thermostat,
+                MeasuringQuestion _ => Icons.straighten,
+                MatchingQuestion _ => Icons.compare_arrows,
+                TentacleQuestion _ => Icons.hub,
+                PhotoQuestion _ => Icons.photo_camera,
+              };
 
     final timeStr =
         '${question.createdAt.hour.toString().padLeft(2, '0')}:${question.createdAt.minute.toString().padLeft(2, '0')}';

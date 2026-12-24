@@ -211,6 +211,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   int? _lastPollUnixSeconds;
   final Map<String, ({GeoPoint point, DateTime at})> _lastPublishedByRoomKey =
       <String, ({GeoPoint point, DateTime at})>{};
+  final Set<String> _inFlightGpsPublishKeys = <String>{};
   int _lastSyncedQuestionsUpdatedAtMs = 0;
   final Set<String> _appliedQuestionsBatchIds = <String>{};
   bool _hasPendingQuestionsPublish = false;
@@ -1204,7 +1205,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
       if (loaded.games.isEmpty) {
         final starter = JetLagGame.createDefault(
           id: _uuid.v4(),
-          name: 'Game 1 (Medium)',
+          name: 'Game 1',
           size: GameSize.medium,
         ).copyWith(
           lobby: GameLobbyState(relayBaseUrl: _defaultRelayBaseUrl),
@@ -1218,18 +1219,26 @@ abstract class _GameControllerBase extends ChangeNotifier {
         }
       } else {
         // Migrate saved games that pointed at the legacy ntfy.sh relay ONLY when
-        // a custom/default Firebase relay URL is actually configured.
+        // a custom/default Firebase relay URL is actually configured, and strip
+        // legacy "(Small|Medium|Large|Custom)" suffixes from default "Game N" names.
         final shouldMigrateLegacyNtfy =
             savedRelay == null && _defaultRelayBaseUrl.trim().isNotEmpty;
+        final legacyNamePattern =
+            RegExp(r'^(Game \d+) \((Small|Medium|Large|Custom)\)$');
         _games = loaded.games.map((g) {
+          var next = g;
           if (shouldMigrateLegacyNtfy &&
-              g.lobby.relayBaseUrl.trim().replaceAll(RegExp(r'/+$'), '') ==
+              next.lobby.relayBaseUrl.trim().replaceAll(RegExp(r'/+$'), '') ==
                   GameLobbyState.legacyNtfyRelayBaseUrl) {
-            return g.copyWith(
-              lobby: g.lobby.copyWith(relayBaseUrl: _defaultRelayBaseUrl),
+            next = next.copyWith(
+              lobby: next.lobby.copyWith(relayBaseUrl: _defaultRelayBaseUrl),
             );
           }
-          return g;
+          final legacyNameMatch = legacyNamePattern.firstMatch(next.name.trim());
+          if (legacyNameMatch != null) {
+            next = next.copyWith(name: legacyNameMatch.group(1)!);
+          }
+          return next;
         }).toList();
         _activeGame = _games.firstWhere(
           (g) => g.id == loaded.activeGameId,
@@ -1240,7 +1249,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
       debugPrint('GameController.initialize recovery after error: $e');
       final fallback = JetLagGame.createDefault(
         id: _uuid.v4(),
-        name: 'Game 1 (Medium)',
+        name: 'Game 1',
         size: GameSize.medium,
       );
       _games = [fallback];
@@ -1334,6 +1343,12 @@ abstract class _GameControllerBase extends ChangeNotifier {
     _lastForegroundSyncSignature = null;
     _syncTicker();
     _syncLobbyTicker();
+    if (_shouldRunBackgroundLocationTracking &&
+        (_lastLocationFetchedAt == null ||
+            DateTime.now().difference(_lastLocationFetchedAt!) >=
+                const Duration(seconds: 8))) {
+      unawaited(fetchCurrentLocation(silent: true));
+    }
     _reconcilePendingQuestionNotifications(restoreMissingForHider: true);
     final l = _activeGame.lobby;
     if (l.enabled &&
@@ -1391,14 +1406,20 @@ abstract class _GameControllerBase extends ChangeNotifier {
     GeoPoint point, {
     required bool publishIfLive,
     bool persist = true,
+    bool forceUpdateLocal = false,
   });
   Future<void> _resolveAwaitingGpsQuestionsIfPossible({
     bool publishToLobby = true,
   });
+  bool _isTeamPinOwnedByOtherActiveTeammate(
+    GameLobbyState lobby,
+    PlayerRole team,
+  );
   bool _shouldPublishLocation(
     String roomCode,
     PlayerRole team,
     GeoPoint point, {
+    GameLobbyState? lobbyOverride,
     String? relayBaseUrl,
     String? currentPinSenderId,
   });
@@ -1410,8 +1431,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
   void _recordPublishedLocation(
     String roomCode,
     PlayerRole team,
-    GeoPoint point,
-  );
+    GeoPoint point, {
+    DateTime? fixAt,
+  });
   List<JetLagGame> get activeLobbyGames;
   void _syncBackgroundLocationTracking();
   void _turnOffLiveGpsForMock();
@@ -1743,6 +1765,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
             playerId: g.lobby.localPlayerId.trim().isNotEmpty
                 ? g.lobby.localPlayerId
                 : _lobbyClientId,
+            allowStationaryFallback:
+                !_isTeamPinOwnedByOtherActiveTeammate(g.lobby, g.role),
           ),
     ];
     final trackGps = liveTargets.isNotEmpty;
@@ -1750,7 +1774,10 @@ abstract class _GameControllerBase extends ChangeNotifier {
         ? (_locationStreamSub != null ? 'gps' : 'track')
         : (_fgsLocationPermSynced ? 'perm' : 'nogps');
     final targetsSig = liveTargets
-        .map((t) => '${t.roomCode}:${t.team}:${t.relayBaseUrl}')
+        .map(
+          (t) =>
+              '${t.roomCode}:${t.team}:${t.relayBaseUrl}:${t.playerId}:${t.playerName}:${t.allowStationaryFallback}',
+        )
         .join(',');
     final sig = '$room|$roleLabel|$phaseLabel|$gpsTrackFlag|$targetsSig';
     if (sig == _lastForegroundSyncSignature) return;
