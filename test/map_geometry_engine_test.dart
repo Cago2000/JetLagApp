@@ -662,5 +662,220 @@ void main() {
         isTrue,
       );
     });
+
+    test(
+        'Large multi-city region (Ruhrgebiet scale) handles dense Measuring questions and 300 station checks rapidly',
+        () {
+      // Simulate 15 constituent Ruhrgebiet cities (5 × 3 grid, ~8 km each)
+      final cityPolys = <List<GeoPoint>>[];
+      for (var row = 0; row < 3; row++) {
+        for (var col = 0; col < 5; col++) {
+          final lat0 = 51.38 + row * 0.075;
+          final lng0 = 6.75 + col * 0.12;
+          cityPolys.add(
+            GeoMath.circleRing(
+              GeoPoint(lat0 + 0.0375, lng0 + 0.06),
+              5200,
+              segments: 48,
+            ),
+          );
+        }
+      }
+
+      // 250 landmarks spread across the Ruhrgebiet
+      final landmarks = <GeoPoint>[];
+      for (var i = 0; i < 250; i++) {
+        final r = i % 15;
+        final c = i ~/ 15;
+        landmarks.add(GeoPoint(51.39 + r * 0.014, 6.77 + c * 0.035));
+      }
+
+      // 24 dense river/canal polylines (32 points each)
+      final waterLines = <List<GeoPoint>>[];
+      for (var w = 0; w < 24; w++) {
+        final baseLat = 51.39 + w * 0.009;
+        waterLines.add([
+          for (var s = 0; s < 32; s++)
+            GeoPoint(baseLat + (s.isEven ? 0.002 : -0.002), 6.76 + s * 0.018),
+        ]);
+      }
+
+      // 300 stations across the region
+      final stations = <GeoPoint>[
+        for (var i = 0; i < 300; i++)
+          GeoPoint(51.385 + (i % 20) * 0.011, 6.76 + (i ~/ 20) * 0.038),
+      ];
+
+      final seekerPos = const GeoPoint(51.455, 7.01);
+      final landmarkQ = MeasuringQuestion(
+        id: 'ruhr-m-landmarks',
+        createdAt: DateTime(2026, 12, 24),
+        isActive: true,
+        seekerPosition: seekerPos,
+        landmarks: landmarks,
+        category: MeasuringCategory.hospital,
+        isCloser: false,
+      );
+      final waterQ = MeasuringQuestion(
+        id: 'ruhr-m-water',
+        createdAt: DateTime(2026, 12, 24),
+        isActive: true,
+        seekerPosition: seekerPos,
+        landmarks: const [],
+        waterPolylines: waterLines,
+        category: MeasuringCategory.coastlineOrWater,
+        isCloser: true,
+      );
+      final borderQ = MeasuringQuestion(
+        id: 'ruhr-m-border',
+        createdAt: DateTime(2026, 12, 24),
+        isActive: true,
+        seekerPosition: seekerPos,
+        landmarks: const [],
+        borderPolygons: cityPolys,
+        category: MeasuringCategory.border,
+        isCloser: true,
+      );
+      final followUpRadar = RadarQuestion(
+        id: 'ruhr-r-followup',
+        createdAt: DateTime(2026, 12, 24),
+        isActive: true,
+        center: const GeoPoint(51.48, 7.12),
+        radiusMeters: 5000,
+        isHit: false,
+      );
+
+      final sw = Stopwatch()..start();
+      final resAfterMeasuring = MapGeometryEngine.analyze(
+        gameAreaOuter: cityPolys.first,
+        gameAreaPolygons: cityPolys,
+        questions: [landmarkQ, waterQ, borderQ],
+      );
+      final firstPassMs = sw.elapsedMilliseconds;
+
+      expect(resAfterMeasuring.totalAreaSqKm, greaterThan(500));
+      expect(resAfterMeasuring.remainingAreaSqKm, greaterThan(0));
+      expect(
+        resAfterMeasuring.remainingAreaSqKm,
+        lessThan(resAfterMeasuring.totalAreaSqKm),
+      );
+
+      // Incremental prefix cache: adding a follow-up question reuses the 3
+      // Measuring questions without recomputing them.
+      sw
+        ..reset()
+        ..start();
+      final resIncremental = MapGeometryEngine.analyze(
+        gameAreaOuter: cityPolys.first,
+        gameAreaPolygons: cityPolys,
+        questions: [landmarkQ, waterQ, borderQ, followUpRadar],
+      );
+      final incrementalMs = sw.elapsedMilliseconds;
+
+      // Exact cache hit is instantaneous; 300 station checks use bbox pruning.
+      sw
+        ..reset()
+        ..start();
+      var validStations = 0;
+      for (final st in stations) {
+        if (MapGeometryEngine.isCircleIntersectingValidRegion(
+          st,
+          500,
+          resIncremental,
+        )) {
+          validStations++;
+        }
+      }
+      final stationCheckMs = sw.elapsedMilliseconds;
+
+      expect(validStations, greaterThan(0));
+      expect(validStations, lessThan(stations.length));
+      // Generous upper bounds for debug Dart VM under parallel test contention
+      expect(firstPassMs, lessThan(12000));
+      expect(incrementalMs, lessThan(1500));
+      expect(stationCheckMs, lessThan(600));
+    });
+
+    test(
+        'unioning adjacent simplified cities removes tiny border slivers while preserving large intentional holes',
+        () {
+      // 4 adjacent squares surrounding a tiny 0.002° x 0.002° (~0.03 km²) border sliver
+      final tinySliverPolys = [
+        [
+          const GeoPoint(51.40, 7.00),
+          const GeoPoint(51.40, 7.10),
+          const GeoPoint(51.45, 7.10),
+          const GeoPoint(51.45, 7.00),
+        ],
+        [
+          const GeoPoint(51.45, 7.00),
+          const GeoPoint(51.45, 7.049),
+          const GeoPoint(51.50, 7.049),
+          const GeoPoint(51.50, 7.00),
+        ],
+        [
+          const GeoPoint(51.45, 7.051),
+          const GeoPoint(51.45, 7.10),
+          const GeoPoint(51.50, 7.10),
+          const GeoPoint(51.50, 7.051),
+        ],
+        [
+          const GeoPoint(51.452, 7.00),
+          const GeoPoint(51.452, 7.10),
+          const GeoPoint(51.50, 7.10),
+          const GeoPoint(51.50, 7.00),
+        ],
+      ];
+      final resSliver = MapGeometryEngine.analyze(
+        gameAreaOuter: tinySliverPolys.first,
+        gameAreaPolygons: tinySliverPolys,
+        questions: const [],
+      );
+      expect(resSliver.validPolygons.length, 1);
+      expect(resSliver.validPolygons.first.holes, isEmpty);
+      expect(resSliver.outsideMaskPolygons.length, 1);
+
+      // 4 large blocks surrounding a ~25 km² unselected city hole -> hole is preserved
+      final largeHolePolys = [
+        [
+          const GeoPoint(51.30, 7.00),
+          const GeoPoint(51.30, 7.30),
+          const GeoPoint(51.40, 7.30),
+          const GeoPoint(51.40, 7.00),
+        ],
+        [
+          const GeoPoint(51.46, 7.00),
+          const GeoPoint(51.46, 7.30),
+          const GeoPoint(51.56, 7.30),
+          const GeoPoint(51.56, 7.00),
+        ],
+        [
+          const GeoPoint(51.40, 7.00),
+          const GeoPoint(51.40, 7.10),
+          const GeoPoint(51.46, 7.10),
+          const GeoPoint(51.46, 7.00),
+        ],
+        [
+          const GeoPoint(51.40, 7.18),
+          const GeoPoint(51.40, 7.30),
+          const GeoPoint(51.46, 7.30),
+          const GeoPoint(51.46, 7.18),
+        ],
+      ];
+      final resLargeHole = MapGeometryEngine.analyze(
+        gameAreaOuter: largeHolePolys.first,
+        gameAreaPolygons: largeHolePolys,
+        questions: const [],
+      );
+      expect(resLargeHole.validPolygons.length, 1);
+      expect(resLargeHole.validPolygons.first.holes.length, 1);
+      expect(
+        MapGeometryEngine.isPointInValidRegion(
+          const GeoPoint(51.43, 7.14),
+          resLargeHole,
+        ),
+        isFalse,
+      );
+    });
   });
 }

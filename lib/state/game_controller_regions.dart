@@ -6,9 +6,7 @@ mixin _GameControllerRegions on _GameControllerBase {
   // ---------------------------------------------------------------------------
 
   void setActiveTool(MapPlacementTool tool) {
-    if (isSetupLocked &&
-        (tool == MapPlacementTool.drawGameArea ||
-            tool == MapPlacementTool.customStation)) {
+    if (isSetupLocked && tool == MapPlacementTool.drawGameArea) {
       return;
     }
     if (tool == MapPlacementTool.drawGameArea &&
@@ -111,11 +109,6 @@ mixin _GameControllerRegions on _GameControllerBase {
       case MapPlacementTool.hidingStation:
         setHidingStation(point);
         _activeTool = MapPlacementTool.none;
-      case MapPlacementTool.customStation:
-        addCustomStation(
-          name: 'Custom Station ${_activeGame.customStations.length + 1}',
-          location: point,
-        );
       case MapPlacementTool.mockGps:
         setMockGpsLocation(point);
         _activeTool = MapPlacementTool.none;
@@ -298,7 +291,13 @@ mixin _GameControllerRegions on _GameControllerBase {
     void Function(String status)? onProgress,
   }) async {
     if (isSetupLocked || _isFetchingDistricts) return _activeGame.districts;
-    final polys = _activeGame.effectiveRegionPolygons;
+    final selectedPolys = _activeGame.selectedRegions
+        .where((r) => r.points.length >= 3)
+        .map((r) => r.points)
+        .toList();
+    final polys = selectedPolys.isNotEmpty
+        ? selectedPolys
+        : _activeGame.effectiveRegionPolygons;
     if (polys.isEmpty) return const [];
 
     _isFetchingDistricts = true;
@@ -315,6 +314,8 @@ mixin _GameControllerRegions on _GameControllerBase {
             districts: fetched.districts,
             cities: fetched.cities,
           ),
+          recompute:
+              fetched.cities.isNotEmpty || _activeGame.cities.isNotEmpty,
         );
         await _syncActiveRegionsToCache();
       }
@@ -339,6 +340,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         districts: districts,
         cities: cities,
       ),
+      recompute: cities != null,
     );
     await _syncActiveRegionsToCache();
     notifyListeners();
@@ -487,6 +489,7 @@ mixin _GameControllerRegions on _GameControllerBase {
 
   Future<StationFetchResult> fetchStationsInRegion({
     bool? includeSubwayAndLightRail,
+    StationCategoryFilter? filter,
   }) async {
     if (isSetupLocked) {
       return const StationFetchResult.failure(
@@ -496,21 +499,62 @@ mixin _GameControllerRegions on _GameControllerBase {
     if (includeSubwayAndLightRail != null) {
       _includeSubwayAndLightRail = includeSubwayAndLightRail;
     }
+    final effectiveFilter = filter ??
+        (_includeSubwayAndLightRail
+            ? StationCategoryFilter.all
+            : StationCategoryFilter.railOnly);
     _isFetchingStations = true;
     _stationFetchError = null;
     notifyListeners();
 
     final result = await _stationService.fetchStationsInRegions(
       _activeGame.effectiveRegionPolygons,
-      includeSubwayAndLightRail: _includeSubwayAndLightRail,
+      includeSubwayAndLightRail:
+          effectiveFilter != StationCategoryFilter.railOnly,
+      filter: effectiveFilter,
     );
 
     _isFetchingStations = false;
     if (result.isSuccess) {
       _stationsNeedsReload = false;
+      final List<TrainStation> mergedStations;
+      switch (effectiveFilter) {
+        case StationCategoryFilter.railOnly:
+          mergedStations = [
+            ...result.stations,
+            ..._activeGame.apiStations.where((s) => s.isSubwayOrLightRail),
+          ];
+          if (result.stations.isEmpty) {
+            _loadedEmptyRegionAspects.add('Train Stations');
+          } else {
+            _loadedEmptyRegionAspects.remove('Train Stations');
+          }
+        case StationCategoryFilter.subwayAndLightRailOnly:
+          final existingRail = _activeGame.apiStations
+              .where((s) => !s.isSubwayOrLightRail)
+              .toList();
+          final existingIds = existingRail.map((s) => s.id).toSet();
+          mergedStations = [
+            ...existingRail,
+            ...result.stations.where((s) => !existingIds.contains(s.id)),
+          ];
+          if (result.stations.isEmpty) {
+            _loadedEmptyRegionAspects.add('Subway & Light Rail');
+          } else {
+            _loadedEmptyRegionAspects.remove('Subway & Light Rail');
+          }
+        case StationCategoryFilter.all:
+          mergedStations = result.stations;
+          if (result.stations.any((s) => !s.isSubwayOrLightRail)) {
+            _loadedEmptyRegionAspects.remove('Train Stations');
+          }
+          if (result.stations.any((s) => s.isSubwayOrLightRail)) {
+            _loadedEmptyRegionAspects.remove('Subway & Light Rail');
+          }
+      }
       await _updateActiveGame(
         _activeGame.copyWith(
-          apiStations: result.stations,
+          apiStations: mergedStations,
           stationsFetchedAt: DateTime.now(),
           showStationsOnMap: true,
         ),
@@ -522,6 +566,11 @@ mixin _GameControllerRegions on _GameControllerBase {
     notifyListeners();
     return result;
   }
+
+  Future<StationFetchResult> fetchSubwayAndLightRailInRegion() =>
+      fetchStationsInRegion(
+        filter: StationCategoryFilter.subwayAndLightRailOnly,
+      );
 
   Future<void> setStationSourceMode(StationSourceMode mode) async {
     if (isSetupLocked) return;
@@ -1121,12 +1170,15 @@ mixin _GameControllerRegions on _GameControllerBase {
   @override
   Future<RegionDataLoadResult> loadSelectedRegionData({
     bool includeStations = false,
+    bool includeSubwayAndLightRail = false,
     bool includeDistricts = false,
     List<MeasuringCategory> landmarkCategories = const [],
     bool onlyMissing = true,
   }) async {
     final needStations =
         includeStations && (!onlyMissing || !isTrainStationsLoadedForRegion);
+    final needSubwayLightRail = includeSubwayAndLightRail &&
+        (!onlyMissing || !isSubwayLightRailLoadedForRegion);
     final needDistricts =
         includeDistricts && (!onlyMissing || !isDistrictsLoadedForRegion);
     final neededLandmarks = onlyMissing
@@ -1136,6 +1188,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         : List<MeasuringCategory>.from(landmarkCategories);
 
     final total = (needStations ? 1 : 0) +
+        (needSubwayLightRail ? 1 : 0) +
         (needDistricts ? 1 : 0) +
         neededLandmarks.length;
     if (isSetupLocked || !_activeGame.hasGameArea || total == 0) {
@@ -1148,6 +1201,7 @@ mixin _GameControllerRegions on _GameControllerBase {
     notifyListeners();
 
     int? stationsFetched;
+    int? subwayLightRailFetched;
     int? districtsFetched;
     final landmarkResults = <MeasuringCategory, LandmarkFetchResult>{};
     final errors = <String>[];
@@ -1161,11 +1215,33 @@ mixin _GameControllerRegions on _GameControllerBase {
         _regionDataLoadStatus = 'Loading Train Stations ($stepIndex/$total)...';
         notifyListeners();
 
-        final res = await fetchStationsInRegion();
+        final res = await fetchStationsInRegion(
+          filter: StationCategoryFilter.railOnly,
+        );
         if (res.isSuccess) {
           stationsFetched = res.stations.length;
         } else if (res.errorMessage != null) {
           errors.add('Train Stations: ${res.errorMessage}');
+        }
+        lastWasOsmCall = true;
+        notifyListeners();
+      }
+
+      if (needSubwayLightRail) {
+        if (lastWasOsmCall) {
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+        }
+        stepIndex++;
+        _regionDataCurrentAspect = 'Subway & Light Rail';
+        _regionDataLoadStatus =
+            'Loading Subway & Light Rail ($stepIndex/$total)...';
+        notifyListeners();
+
+        final res = await fetchSubwayAndLightRailInRegion();
+        if (res.isSuccess) {
+          subwayLightRailFetched = res.stations.length;
+        } else if (res.errorMessage != null) {
+          errors.add('Subway & Light Rail: ${res.errorMessage}');
         }
         lastWasOsmCall = true;
         notifyListeners();
@@ -1279,10 +1355,12 @@ mixin _GameControllerRegions on _GameControllerBase {
               waterFeatures: nextWaterFeatures,
               elevationGrid: nextElevationGrid,
             ),
+            persist: false,
           );
-          await _syncActiveRegionsToCache();
           notifyListeners();
         }
+        await _persist();
+        await _syncActiveRegionsToCache();
         _isFetchingLandmarks = false;
         _landmarkFetchStatus = null;
       }
@@ -1300,6 +1378,7 @@ mixin _GameControllerRegions on _GameControllerBase {
 
     return RegionDataLoadResult(
       stationsFetched: stationsFetched,
+      subwayLightRailFetched: subwayLightRailFetched,
       districtsFetched: districtsFetched,
       landmarkResults: landmarkResults,
       errors: errors,
@@ -1312,6 +1391,7 @@ mixin _GameControllerRegions on _GameControllerBase {
     if (isSetupLocked) return;
     _stationsNeedsReload = false;
     _loadedEmptyRegionAspects.clear();
+    final hadCities = _activeGame.cities.isNotEmpty;
     await _updateActiveGame(
       _activeGame.copyWith(
         apiStations: const [],
@@ -1322,6 +1402,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         clearElevationGrid: true,
         clearStationsFetchedAt: true,
       ),
+      recompute: hadCities,
     );
     _regionDataLoadErrors = const [];
     notifyListeners();
@@ -1596,6 +1677,10 @@ mixin _GameControllerRegions on _GameControllerBase {
     if (!touchesActive) return;
 
     final restored = _restoreDataFromCachedRegions(updatedRegions);
+    final citiesChanged = restored.cities.length != _activeGame.cities.length ||
+        !restored.cities.every(
+          (c) => _activeGame.cities.any((prev) => prev.id == c.id),
+        );
     await _updateActiveGame(
       _activeGame.copyWith(
         selectedRegions: updatedRegions,
@@ -1607,6 +1692,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         elevationGrid: restored.elevationGrid,
         clearElevationGrid: restored.elevationGrid == null,
       ),
+      recompute: citiesChanged,
     );
   }
 
@@ -1653,6 +1739,7 @@ mixin _GameControllerRegions on _GameControllerBase {
           elevationGrid: restored.elevationGrid,
           clearElevationGrid: restored.elevationGrid == null,
         ),
+        recompute: _activeGame.cities.isNotEmpty || restored.cities.isNotEmpty,
       );
     }
     notifyListeners();
@@ -1665,6 +1752,7 @@ mixin _GameControllerRegions on _GameControllerBase {
     await _storage.saveCachedRegions(const []);
     await _apiCache.clearAll();
     if (!isSetupLocked && _activeGame.hasGameArea) {
+      final hadCities = _activeGame.cities.isNotEmpty;
       await _updateActiveGame(
         _activeGame.copyWith(
           apiStations: const [],
@@ -1675,6 +1763,7 @@ mixin _GameControllerRegions on _GameControllerBase {
           clearElevationGrid: true,
           clearStationsFetchedAt: true,
         ),
+        recompute: hadCities,
       );
       notifyListeners();
     }

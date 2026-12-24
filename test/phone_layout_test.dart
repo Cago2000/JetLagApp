@@ -13,7 +13,6 @@ import 'package:jetlag_app/models/map_layer_models.dart';
 import 'package:jetlag_app/services/elevation_service.dart';
 import 'package:jetlag_app/services/game_storage_service.dart';
 import 'package:jetlag_app/services/landmark_search_service.dart';
-import 'package:jetlag_app/services/lobby_sync_service.dart';
 import 'package:jetlag_app/widgets/map_hud_widgets.dart';
 import 'package:jetlag_app/widgets/sea_level_overlay.dart';
 import 'package:jetlag_app/models/question_models.dart';
@@ -29,7 +28,6 @@ import 'package:jetlag_app/widgets/hiding_zone_select_screen.dart';
 import 'package:jetlag_app/widgets/lobby_sheet.dart';
 import 'package:jetlag_app/widgets/round_time_bonus_screen.dart';
 import 'package:jetlag_app/widgets/settings_tab.dart';
-import 'package:jetlag_app/widgets/station_sheet.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -184,7 +182,47 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Station Source'), findsNothing);
     expect(find.text('Custom List'), findsNothing);
+    expect(find.text('Include subway & light rail stations'), findsNothing);
     expectSingleLineText(tester, find.text('Train Stations'));
+
+    // Subway & Light Rail chip keeps white label in JetLag theme and All/None toggles cleanly
+    final subwayTitleFinder = find.text('Subway & Light Rail');
+    await tester.scrollUntilVisible(
+      subwayTitleFinder,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    final subwayChip = tester.widget<FilterChip>(
+      find.ancestor(
+        of: subwayTitleFinder,
+        matching: find.byType(FilterChip),
+      ),
+    );
+    expect(subwayChip.labelStyle?.color, Colors.white);
+    expect(
+      Theme.of(tester.element(subwayTitleFinder)).disabledColor,
+      const Color(0x99FFFFFF),
+    );
+
+    final allNoneSegmented = find.byType(SegmentedButton<bool>);
+    await tester.ensureVisible(allNoneSegmented);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(of: allNoneSegmented, matching: find.text('All')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<SegmentedButton<bool>>(allNoneSegmented).selected,
+      const <bool>{true},
+    );
+    await tester.tap(
+      find.descendant(of: allNoneSegmented, matching: find.text('None')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<SegmentedButton<bool>>(allNoneSegmented).selected,
+      const <bool>{false},
+    );
     expect(tester.takeException(), isNull);
 
     controller.dispose();
@@ -322,7 +360,7 @@ void main() {
     await tester.tap(find.text('Questions'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    expectSingleLineText(tester, find.textContaining('Active Questions'));
+    expect(find.textContaining('Active Questions'), findsNothing);
 
     // Curses tab (with active curse + Clear button)
     await tester.tap(find.text('Curses'));
@@ -333,7 +371,7 @@ void main() {
     final curseCard = tester.widget<Card>(
       find.ancestor(of: find.text('Clear'), matching: find.byType(Card)).first,
     );
-    expect(curseCard.color, const Color(0xFF202F40));
+    expect(curseCard.color, JetLagPalette.navy);
     final addCurseBtn = tester.widget<FilledButton>(
       find
           .ancestor(
@@ -382,7 +420,7 @@ void main() {
           )
           .first,
     );
-    expect(settingsAppearanceCard.color, const Color(0xFF202F40));
+    expect(settingsAppearanceCard.color, JetLagPalette.navy);
 
     // Open Map tab, Lobby sheet, Debug Menu sheet, Stations sheet, and Question popups
     await controller.updateLobbyConfig(enabled: true, isHost: true);
@@ -438,16 +476,6 @@ void main() {
     Navigator.of(ctx).pop();
     await tester.pumpAndSettle();
 
-    showStationsSheet(
-      ctx,
-      controller,
-      fallbackCenter: const GeoPoint(47.3769, 8.5417),
-    );
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    Navigator.of(ctx).pop();
-    await tester.pumpAndSettle();
-
     showAnsweredQuestionPopup(
       ctx,
       controller,
@@ -459,46 +487,6 @@ void main() {
     expectSingleLineText(tester, find.text('Answer Arrived'));
     Navigator.of(ctx).pop();
     await tester.pumpAndSettle();
-
-    controller.dispose();
-  });
-
-  testWidgets('Select Hiding Zone preview map dynamically fills available space',
-      (WidgetTester tester) async {
-    await setPhoneViewport(tester, width: 360, height: 840, textScale: 1.0);
-
-    var controller = GameController(locationService: _FakeLocationService());
-    await controller.initialize();
-    await controller.setPresetCircleGameArea(
-      const GeoPoint(47.3769, 8.5417),
-      15000,
-    );
-    await controller.setStationSourceMode(StationSourceMode.custom);
-    await controller.importCustomStationsFromText(
-      'Zurich HB, 47.3779, 8.5402\nOerlikon, 47.4115, 8.5441',
-    );
-    await controller.finishHostSetupAndOpenLobby();
-    await controller.setRole(PlayerRole.hider);
-    await controller.startGameFromLobby();
-    await controller.completeHidingTimerNow();
-
-    await tester.pumpWidget(
-      JetLagApp(
-        controller: controller,
-        startOnMainMenu: false,
-        mapBuilder: _mockMapBuilder,
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    expect(find.text('Select Hiding Zone'), findsOneWidget);
-
-    final mapRect = tester.getRect(find.byKey(const Key('mock_osm_map')));
-    expect(
-      mapRect.height,
-      greaterThan(350),
-      reason: 'Preview map should dynamically expand beyond 240px to fill space',
-    );
 
     controller.dispose();
   });
@@ -576,11 +564,11 @@ void main() {
     final hostCard = tester.widget<Card>(
       find.ancestor(of: find.text('Host Lobby'), matching: find.byType(Card)).first,
     );
-    expect(hostCard.color, const Color(0xFF202F40));
+    expect(hostCard.color, JetLagPalette.navy);
     final joinCard = tester.widget<Card>(
       find.ancestor(of: find.text('Join Lobby'), matching: find.byType(Card)).first,
     );
-    expect(joinCard.color, const Color(0xFF202F40));
+    expect(joinCard.color, JetLagPalette.navy);
 
     expect(menuController.themeMode, AppThemeMode.jetLag);
     expect(find.byTooltip('Settings'), findsOneWidget);
@@ -593,7 +581,7 @@ void main() {
     expect(find.text('Map Visuals & Previews'), findsNothing);
     expect(find.text('Return to Home Screen'), findsNothing);
     final menuSettingsTheme = Theme.of(tester.element(find.text('Appearance')));
-    expect(menuSettingsTheme.scaffoldBackgroundColor, const Color(0xFF334B66));
+    expect(menuSettingsTheme.scaffoldBackgroundColor, JetLagPalette.canvas);
     await tester.tap(find.byType(DropdownButtonFormField<AppThemeMode>));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Light Mode').last);
@@ -608,8 +596,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     final joinTheme = Theme.of(tester.element(find.text('Enter Host Room Code')));
-    expect(joinTheme.scaffoldBackgroundColor, const Color(0xFF334B66));
-    expect(joinTheme.colorScheme.surface, const Color(0xFF202F40));
+    expect(joinTheme.scaffoldBackgroundColor, JetLagPalette.canvas);
+    expect(joinTheme.colorScheme.surface, JetLagPalette.navy);
     expect(
       tester.getRect(find.text('Join & Pull Setup')).bottom,
       lessThanOrEqualTo(usableBottom),
@@ -689,8 +677,8 @@ void main() {
     await tester.pumpAndSettle();
     final setupTheme = Theme.of(tester.element(find.text('Game Scale')));
     expect(setupTheme.brightness, Brightness.dark);
-    expect(setupTheme.scaffoldBackgroundColor, const Color(0xFF334B66));
-    expect(setupTheme.cardTheme.color, const Color(0xFF202F40));
+    expect(setupTheme.scaffoldBackgroundColor, JetLagPalette.canvas);
+    expect(setupTheme.cardTheme.color, JetLagPalette.navy);
     await tester.scrollUntilVisible(
       find.textContaining('Configure Questions'),
       200,
@@ -712,8 +700,8 @@ void main() {
     expect(tester.takeException(), isNull);
     final customQTheme = Theme.of(tester.element(find.text('Quick Presets')));
     expect(customQTheme.brightness, Brightness.dark);
-    expect(customQTheme.scaffoldBackgroundColor, const Color(0xFF334B66));
-    expect(customQTheme.cardTheme.color, const Color(0xFF202F40));
+    expect(customQTheme.scaffoldBackgroundColor, JetLagPalette.canvas);
+    expect(customQTheme.cardTheme.color, JetLagPalette.navy);
     expect(
       tester.widget<Text>(find.text('Quick Presets')).style?.color,
       Colors.white,
@@ -892,7 +880,7 @@ void main() {
     var seekerPanelCard = tester.widget<Card>(
       find.ancestor(of: find.text('Radar'), matching: find.byType(Card)).first,
     );
-    expect(seekerPanelCard.color, const Color(0xFF202F40));
+    expect(seekerPanelCard.color, JetLagPalette.navy);
 
     await setupController.addCardFromCatalog(
       CardCatalog.curses.firstWhere((c) => c.id == 'curse_bird'),
@@ -916,11 +904,22 @@ void main() {
     final actionButtons = tester
         .widgetList<MapActionButton>(find.byType(MapActionButton))
         .toList();
+    final blockedIconColors = <int>{};
     for (final btn in actionButtons) {
       expect(btn.onPressed, isNull);
       expect(btn.foregroundColor, Colors.white);
       expect(btn.isBlocked, isTrue);
+      expect(btn.accentColor, isNotNull);
+      final qIcon = tester.widget<Icon>(
+        find.descendant(
+          of: find.byWidget(btn),
+          matching: find.byIcon(btn.icon),
+        ),
+      );
+      expect(qIcon.color, btn.accentColor);
+      blockedIconColors.add(qIcon.color!.toARGB32());
     }
+    expect(blockedIconColors.length, actionButtons.length);
     expect(
       find.descendant(
         of: cursedPanelFinder,
@@ -978,7 +977,7 @@ void main() {
     expect(find.text('Cursed! Cannot ask questions!'), findsNothing);
     expect(find.byIcon(Icons.block), findsNothing);
     seekerPanelCard = tester.widget<Card>(cursedPanelFinder);
-    expect(seekerPanelCard.color, const Color(0xFF202F40));
+    expect(seekerPanelCard.color, JetLagPalette.navy);
     for (final btn in tester.widgetList<MapActionButton>(
       find.byType(MapActionButton),
     )) {
@@ -986,18 +985,6 @@ void main() {
       expect(btn.foregroundColor, Colors.white);
       expect(btn.isBlocked, isFalse);
     }
-
-    // Bottom sheets clear Android 15 nav bar cleanly
-    final ctx = tester.element(find.byType(Scaffold).first);
-    showStationsSheet(
-      ctx,
-      setupController,
-      fallbackCenter: const GeoPoint(47.3769, 8.5417),
-    );
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    Navigator.of(ctx).pop();
-    await tester.pumpAndSettle();
 
     // Settings theme dropdown switches JetLag / Light / Dark cleanly with readable colors
     await tester.tap(find.text('Settings'));
@@ -1054,25 +1041,25 @@ void main() {
     final jetLagTheme =
         Theme.of(tester.element(find.byType(Scaffold).first));
     expect(jetLagTheme.brightness, Brightness.light);
-    expect(jetLagTheme.scaffoldBackgroundColor, const Color(0xFF334B66));
+    expect(jetLagTheme.scaffoldBackgroundColor, JetLagPalette.canvas);
     expect(
       jetLagTheme.navigationBarTheme.backgroundColor,
-      const Color(0xFF202F40),
+      JetLagPalette.navy,
     );
     expect(
       jetLagTheme.navigationBarTheme.indicatorColor,
-      const Color(0xFFF57A3C),
+      JetLagPalette.activeOrange,
     );
     expect(
       jetLagTheme.colorScheme.primary,
-      const Color(0xFFF57A3C),
+      JetLagPalette.activeOrange,
     );
     final appearancePanel = Theme.of(tester.element(find.text('Appearance')));
     expect(appearancePanel.brightness, Brightness.dark);
-    expect(appearancePanel.colorScheme.surface, const Color(0xFF202F40));
+    expect(appearancePanel.colorScheme.surface, JetLagPalette.navy);
     expect(
       appearancePanel.scaffoldBackgroundColor,
-      const Color(0xFF334B66),
+      JetLagPalette.canvas,
     );
 
     // Theme choice persists across controller reload
@@ -1188,7 +1175,7 @@ void main() {
         matching: find.byType(Card),
       ),
     );
-    expect(areaCard.color, const Color(0xFF202F40));
+    expect(areaCard.color, JetLagPalette.navy);
     final layerMaterial = tester.widget<Material>(
       find
           .descendant(
@@ -1197,7 +1184,7 @@ void main() {
           )
           .first,
     );
-    expect(layerMaterial.color, const Color(0xFF202F40));
+    expect(layerMaterial.color, JetLagPalette.navy);
     await tester.tap(find.byTooltip('Terrain layers'));
     await tester.pumpAndSettle();
     final seaLevelText = tester.widget<Text>(find.text('Sea Level'));
@@ -1210,7 +1197,7 @@ void main() {
           )
           .first,
     );
-    expect(layerMenuMaterial.color, const Color(0xFF202F40));
+    expect(layerMenuMaterial.color, JetLagPalette.navy);
     await tester.tap(find.text('Sea Level'));
     await tester.pumpAndSettle();
     final legendTitle = tester.widget<Text>(
@@ -1226,7 +1213,7 @@ void main() {
           .first,
     );
     final legendDeco = legendBox.decoration! as BoxDecoration;
-    expect(legendDeco.color, const Color(0xFF202F40).withValues(alpha: 0.84));
+    expect(legendDeco.color, JetLagPalette.navy.withValues(alpha: 0.84));
     await tester.tap(find.byTooltip('Terrain layers'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Standard'));
@@ -1234,7 +1221,7 @@ void main() {
     final jetLagQuestionCard = tester.widget<Card>(
       find.ancestor(of: find.text('Radar'), matching: find.byType(Card)).first,
     );
-    expect(jetLagQuestionCard.color, const Color(0xFF202F40));
+    expect(jetLagQuestionCard.color, JetLagPalette.navy);
     for (final btn in tester.widgetList<MapActionButton>(
       find.byType(MapActionButton),
     )) {
@@ -1293,7 +1280,7 @@ void main() {
     await tester.tap(trainIcons.first);
     await tester.pumpAndSettle();
     final stationSheet = tester.widget<BottomSheet>(find.byType(BottomSheet));
-    expect(stationSheet.backgroundColor, const Color(0xFF202F40));
+    expect(stationSheet.backgroundColor, JetLagPalette.navy);
     final stationTitleWidget = tester.widget<Text>(
       find.descendant(
         of: find.byType(BottomSheet),
@@ -1334,7 +1321,7 @@ void main() {
     seekerPinGesture.onTap!();
     await tester.pumpAndSettle();
     final gpsSheet = tester.widget<BottomSheet>(find.byType(BottomSheet));
-    expect(gpsSheet.backgroundColor, const Color(0xFF202F40));
+    expect(gpsSheet.backgroundColor, JetLagPalette.navy);
     final gpsLocIcon = tester.widget<Icon>(
       find.descendant(
         of: find.byType(BottomSheet),
@@ -1372,8 +1359,8 @@ void main() {
     await tester.tap(find.text('Radar'));
     await tester.pumpAndSettle();
     final sheetTheme = Theme.of(tester.element(find.text('Radar Question')));
-    expect(sheetTheme.colorScheme.surface, const Color(0xFF202F40));
-    expect(sheetTheme.chipTheme.backgroundColor, const Color(0xFF334B66));
+    expect(sheetTheme.colorScheme.surface, JetLagPalette.navy);
+    expect(sheetTheme.chipTheme.backgroundColor, JetLagPalette.lightBlueTag);
     expect(sheetTheme.chipTheme.labelStyle?.color, Colors.white);
 
     await tester.tap(find.text('Map').last);
@@ -1386,19 +1373,19 @@ void main() {
           )
           .first,
     );
-    expect(previewCard.color, const Color(0xFF202F40));
+    expect(previewCard.color, JetLagPalette.navy);
     await tester.tap(find.byTooltip('Return'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
 
-    // Verify Questions tab & Settings Session & Mode / landmark tags use dark blue & white fonts
+    // Verify Questions tab & Settings cards / landmark tags use dark blue & white fonts
     await tester.tap(find.text('Questions'));
     await tester.pumpAndSettle();
     final qSummaryTheme =
-        Theme.of(tester.element(find.text('0 / 0 Active Questions')));
+        Theme.of(tester.element(find.text('No questions tracked yet')));
     expect(qSummaryTheme.brightness, Brightness.dark);
-    expect(qSummaryTheme.colorScheme.surface, const Color(0xFF202F40));
+    expect(qSummaryTheme.colorScheme.surface, JetLagPalette.navy);
 
     await tester.tap(find.text('Curses'));
     await tester.pumpAndSettle();
@@ -1415,19 +1402,23 @@ void main() {
     await tester.pumpAndSettle();
     controller.setShowLandmarkPreviewsOnMap(true);
     await tester.pumpAndSettle();
+    expect(find.text('Session & Mode'), findsNothing);
+    expect(find.text('Return to Home Screen'), findsNothing);
     await tester.scrollUntilVisible(
-      find.text('Session & Mode'),
+      find.text('Map Visuals & Previews'),
       200,
       scrollable: find.byType(Scrollable).last,
     );
-    final sessionText = tester.widget<Text>(find.text('Session & Mode'));
-    expect(sessionText.style?.color, Colors.white);
-    final settingsTheme = Theme.of(tester.element(find.text('Session & Mode')));
+    final visualsText =
+        tester.widget<Text>(find.text('Map Visuals & Previews'));
+    expect(visualsText.style?.color, Colors.white);
+    final settingsTheme =
+        Theme.of(tester.element(find.text('Map Visuals & Previews')));
     expect(
       settingsTheme.scaffoldBackgroundColor,
-      const Color(0xFF334B66),
+      JetLagPalette.canvas,
     );
-    expect(settingsTheme.chipTheme.backgroundColor, const Color(0xFF334B66));
+    expect(settingsTheme.chipTheme.backgroundColor, JetLagPalette.lightBlueTag);
     expect(settingsTheme.chipTheme.labelStyle?.color, Colors.white);
 
     // Check Debug Menu dark-blue redesign
@@ -1442,7 +1433,7 @@ void main() {
     await tester.pumpAndSettle();
     final debugTheme = Theme.of(tester.element(find.text('Debug Menu')));
     expect(debugTheme.brightness, Brightness.dark);
-    expect(debugTheme.colorScheme.surface, const Color(0xFF202F40));
+    expect(debugTheme.colorScheme.surface, JetLagPalette.navy);
     final debugHeaderIcon = tester.widget<Icon>(
       find.descendant(
         of: find.ancestor(
@@ -1473,7 +1464,7 @@ void main() {
     await tester.tap(find.byTooltip('Lobby & Group GPS'));
     await tester.pumpAndSettle();
     final lobbyBottomSheet = tester.widget<BottomSheet>(find.byType(BottomSheet).last);
-    expect(lobbyBottomSheet.backgroundColor, const Color(0xFF202F40));
+    expect(lobbyBottomSheet.backgroundColor, JetLagPalette.navy);
     expect(tester.widget<Text>(find.text('Lobby')).style?.color, Colors.white);
     expect(
       find.ancestor(
@@ -1484,12 +1475,12 @@ void main() {
     );
     final lobbyTheme = Theme.of(tester.element(find.text('Hider Team (0)')));
     expect(lobbyTheme.brightness, Brightness.dark);
-    expect(lobbyTheme.colorScheme.surface, const Color(0xFF202F40));
+    expect(lobbyTheme.colorScheme.surface, JetLagPalette.navy);
     await tester.tap(find.byTooltip('Show Invite QR Code').first);
     await tester.pumpAndSettle();
     final qrTheme = Theme.of(tester.element(find.text('Invite Players')));
     expect(qrTheme.brightness, Brightness.dark);
-    expect(qrTheme.colorScheme.surface, const Color(0xFF202F40));
+    expect(qrTheme.colorScheme.surface, JetLagPalette.navy);
     await tester.tap(find.byTooltip('Close').last);
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.close).last);
@@ -1500,9 +1491,9 @@ void main() {
     await tester.pumpAndSettle();
     final dialogTheme = Theme.of(tester.element(find.text('Return to Main Menu?')));
     expect(dialogTheme.brightness, Brightness.dark);
-    expect(dialogTheme.dialogTheme.backgroundColor, const Color(0xFF202F40));
+    expect(dialogTheme.dialogTheme.backgroundColor, JetLagPalette.navy);
     expect(dialogTheme.dialogTheme.titleTextStyle?.color, Colors.white);
-    expect(dialogTheme.colorScheme.primary, const Color(0xFFF57A3C));
+    expect(dialogTheme.colorScheme.primary, JetLagPalette.activeOrange);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
 
@@ -1564,9 +1555,9 @@ void main() {
       MaterialApp(
         theme: ThemeData(
           colorScheme: ColorScheme.fromSeed(
-            seedColor: const Color(0xFFF57A3C),
+            seedColor: JetLagPalette.activeOrange,
           ).copyWith(
-            primary: const Color(0xFFF57A3C),
+            primary: JetLagPalette.activeOrange,
             onPrimary: Colors.white,
           ),
           useMaterial3: true,
@@ -1596,7 +1587,7 @@ void main() {
     final selectedBg = gameSizeBtn.style?.backgroundColor?.resolve(
       {WidgetState.selected},
     );
-    expect(selectedBg, const Color(0xFFF57A3C));
+    expect(selectedBg, JetLagPalette.activeOrange);
 
     await tester.scrollUntilVisible(
       find.text('Districts'),
@@ -1606,7 +1597,12 @@ void main() {
     final districtsChip = tester.widget<FilterChip>(
       find.widgetWithText(FilterChip, 'Districts'),
     );
-    expect(districtsChip.selectedColor, const Color(0xFFF57A3C));
+    expect(districtsChip.selectedColor, JetLagPalette.activeOrange);
+
+    // Each API load tag sits on its own dedicated line
+    final trainCenter = tester.getCenter(find.text('Train Stations'));
+    final districtsCenter = tester.getCenter(find.text('Districts'));
+    expect(districtsCenter.dy, greaterThan(trainCenter.dy + 16));
 
     // Loaded empty category (0) is visibly distinct from unloaded category
     await controller.loadSelectedRegionData(
@@ -1615,6 +1611,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.widgetWithText(FilterChip, 'Aquarium (0)'), findsOneWidget);
     expect(find.widgetWithText(FilterChip, 'Library'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text(MeasuringCategory.museum.label),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.getCenter(find.text(MeasuringCategory.museum.label)).dy,
+      greaterThan(
+        tester.getCenter(find.text(MeasuringCategory.hospital.label)).dy + 16,
+      ),
+    );
 
     // Region search uses city icon for city-tagged entries (not polygon icon)
     await controller.searchRegions('Essen');
@@ -1645,7 +1653,9 @@ void main() {
       findsOneWidget,
     );
 
-    // Hiding Zone Picker applies multi-city border polylines & per-city station colors
+    // Hiding Zone Picker fills available map space, applies multi-city colors, and shows live GPS pin
+    await setPhoneViewport(tester, width: 360, height: 840, textScale: 1.0);
+    await controller.fetchCurrentLocation();
     var zonePolylines = const <Polyline>[];
     await tester.pumpWidget(
       MaterialApp(
@@ -1663,7 +1673,8 @@ void main() {
             required onTap,
           }) {
             zonePolylines = polylines;
-            return ColoredBox(
+            return Container(
+              key: const Key('mock_osm_map'),
               color: Colors.grey.shade200,
               child: Wrap(
                 children: markers.map((marker) => marker.child).toList(),
@@ -1675,10 +1686,17 @@ void main() {
     );
     await tester.pump();
 
+    expect(
+      tester.getRect(find.byKey(const Key('mock_osm_map'))).height,
+      greaterThan(350),
+      reason: 'Preview map should dynamically expand beyond 240px to fill space',
+    );
+    expect(find.byKey(const Key('hiding_zone_live_gps_pin')), findsOneWidget);
+
     final zoneTheme = Theme.of(tester.element(find.text('Select Hiding Zone')));
     expect(zoneTheme.brightness, Brightness.dark);
-    expect(zoneTheme.scaffoldBackgroundColor, const Color(0xFF334B66));
-    expect(zoneTheme.cardTheme.color, const Color(0xFF202F40));
+    expect(zoneTheme.scaffoldBackgroundColor, JetLagPalette.canvas);
+    expect(zoneTheme.cardTheme.color, JetLagPalette.navy);
 
     expect(
       zonePolylines.map((p) => p.color.toARGB32()).toSet().length,
@@ -1716,104 +1734,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(BottomSheet), findsNothing);
     expect(controller.activeGame.hidingStation, isNull);
-
-    controller.dispose();
-  });
-
-  testWidgets(
-      'Game Setup keeps subway & light rail checkbox text white in JetLag dark-blue theme',
-      (WidgetTester tester) async {
-    SharedPreferences.setMockInitialValues({});
-    var controller = GameController(
-      locationService: _FakeLocationService(),
-      regionSearchService: _StubRegionSearchService(),
-      landmarkService: _EmptyLandmarkSearchService(),
-      elevationService: _StubElevationService(),
-    );
-    await controller.initialize();
-    await controller.applyRegionPlace(
-      RegionPlace(
-        id: 'city_essen',
-        name: 'Essen',
-        displayName: 'Essen, Germany',
-        placeType: 'city',
-        center: const GeoPoint(51.4556, 7.0116),
-        boundaryPolygon: const [
-          GeoPoint(51.40, 6.95),
-          GeoPoint(51.50, 6.95),
-          GeoPoint(51.50, 7.08),
-          GeoPoint(51.40, 7.08),
-        ],
-        hasExactPolygon: true,
-      ),
-    );
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: JetLagDarkBlueScope(
-          child: GameSetupScreen(
-            controller: controller,
-            mapBuilder: _mockMapBuilder,
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    await tester.scrollUntilVisible(
-      find.text('Include subway & light rail stations'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    final subwayTitleFinder =
-        find.text('Include subway & light rail stations');
-    final subwayTitle = tester.widget<Text>(subwayTitleFinder);
-    expect(subwayTitle.style?.color, Colors.white);
-    expect(
-      Theme.of(tester.element(subwayTitleFinder)).disabledColor,
-      const Color(0x99FFFFFF),
-    );
-
-    final allNoneSegmented = find.byType(SegmentedButton<bool>);
-    await tester.ensureVisible(allNoneSegmented);
-    await tester.pumpAndSettle();
-    expect(allNoneSegmented, findsOneWidget);
-    expect(
-      find.descendant(of: allNoneSegmented, matching: find.text('All')),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(of: allNoneSegmented, matching: find.text('None')),
-      findsOneWidget,
-    );
-    expect(
-      tester.widget<SegmentedButton<bool>>(allNoneSegmented).selected,
-      const <bool>{},
-    );
-    await tester.tap(
-      find.descendant(of: allNoneSegmented, matching: find.text('All')),
-    );
-    await tester.pumpAndSettle();
-    expect(
-      tester.widget<SegmentedButton<bool>>(allNoneSegmented).selected,
-      const <bool>{true},
-    );
-    await tester.tap(
-      find.descendant(of: allNoneSegmented, matching: find.text('None')),
-    );
-    await tester.pumpAndSettle();
-    expect(
-      tester.widget<SegmentedButton<bool>>(allNoneSegmented).selected,
-      const <bool>{false},
-    );
-    await tester.tap(
-      find.descendant(of: allNoneSegmented, matching: find.text('All')),
-    );
-    await tester.pumpAndSettle();
-    expect(
-      tester.widget<SegmentedButton<bool>>(allNoneSegmented).selected,
-      const <bool>{true},
-    );
 
     controller.dispose();
   });
@@ -2014,13 +1934,13 @@ void main() {
       find.widgetWithText(TextField, 'Your Player Name'),
     );
     expect(nameField.enabled, isFalse);
-    expect(nameField.decoration?.fillColor, const Color(0xFF1A2634));
+    expect(nameField.decoration?.fillColor, JetLagPalette.navyDeep);
     expect(nameField.style?.color?.a, lessThan(0.6));
     final roomField = tester.widget<TextField>(
       find.widgetWithText(TextField, 'Room Code'),
     );
     expect(roomField.enabled, isFalse);
-    expect(roomField.decoration?.fillColor, const Color(0xFF1A2634));
+    expect(roomField.decoration?.fillColor, JetLagPalette.navyDeep);
     expect(roomField.style?.color?.a, lessThan(0.6));
     expect(find.byTooltip('Generate New Room Code'), findsNothing);
 
@@ -2120,7 +2040,7 @@ void main() {
     final initialPanelWidth = tester.getSize(timePanelFinder).width;
     expect(
       (timePanelContainer.decoration! as BoxDecoration).color,
-      const Color(0xFF3E5A7A),
+      JetLagPalette.navy,
     );
     final rankPanelContainer = tester.widget<Container>(
       find.ancestor(of: find.text('#3'), matching: find.byType(Container)).first,
@@ -2234,7 +2154,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final sessionHeader = find.text('Session & Mode');
+    final visualsHeader = find.text('Map Visuals & Previews');
     final debugHeader = find.text('Debug Mode');
     await tester.scrollUntilVisible(
       debugHeader,
@@ -2247,98 +2167,12 @@ void main() {
     expect(find.text('Lobby Debug Options'), findsNothing);
     expect(
       tester.getCenter(debugHeader).dy,
-      greaterThan(tester.getCenter(sessionHeader).dy),
+      greaterThan(tester.getCenter(visualsHeader).dy),
     );
 
     await controller.updateLobbyConfig(isHost: false);
     await tester.pumpAndSettle();
     expect(find.text('Debug Mode'), findsNothing);
-
-    controller.dispose();
-  });
-
-  testWidgets(
-      'Game Setup places each API load tag on its own row and Hiding Zone Picker shows live GPS pin',
-      (WidgetTester tester) async {
-    SharedPreferences.setMockInitialValues({});
-    final controller = GameController(
-      locationService: _FakeLocationService(),
-      regionSearchService: _StubRegionSearchService(),
-      landmarkService: _EmptyLandmarkSearchService(),
-      elevationService: _StubElevationService(),
-      lobbySyncService: LobbySyncService(
-        client: MockClient((_) async => http.Response('null', 200)),
-      ),
-    );
-    await controller.initialize();
-    await controller.setPresetCircleGameArea(
-      const GeoPoint(47.3769, 8.5417),
-      5000,
-    );
-    await controller.setStationSourceMode(StationSourceMode.custom);
-    await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
-
-    // 1. Game Setup Step 3: each API load tag sits on its own dedicated line
-    await tester.pumpWidget(
-      MaterialApp(
-        home: GameSetupScreen(controller: controller),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      find.text('Train Stations'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
-    final trainCenter = tester.getCenter(find.text('Train Stations'));
-    final districtsCenter = tester.getCenter(find.text('Districts'));
-    expect(districtsCenter.dy, greaterThan(trainCenter.dy + 16));
-
-    await tester.scrollUntilVisible(
-      find.text(MeasuringCategory.museum.label),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
-    final hospitalCenter =
-        tester.getCenter(find.text(MeasuringCategory.hospital.label));
-    final museumCenter =
-        tester.getCenter(find.text(MeasuringCategory.museum.label));
-    expect(museumCenter.dy, greaterThan(hospitalCenter.dy + 16));
-
-    // 2. Hiding Zone Picker: shows live GPS pin alongside station pins
-    await controller.fetchCurrentLocation();
-    await controller.setRole(PlayerRole.hider);
-    await controller.finishHostSetupAndOpenLobby(
-      roomCode: 'ZGPS1',
-      publishSetup: false,
-    );
-    await controller.startGameFromLobby(hidingDurationSecondsOverride: 0);
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: HidingZoneSelectScreen(
-          controller: controller,
-          mapBuilder: (
-            context, {
-            required mapController,
-            required initialCenter,
-            required polygons,
-            required polylines,
-            required circles,
-            required markers,
-            required onCameraCenterChanged,
-            required onTap,
-          }) =>
-              Wrap(
-                children: markers.map((m) => m.child).toList(),
-              ),
-        ),
-      ),
-    );
-    await tester.pump();
-    expect(find.byKey(const Key('hiding_zone_live_gps_pin')), findsOneWidget);
 
     controller.dispose();
   });

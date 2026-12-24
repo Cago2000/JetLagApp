@@ -48,10 +48,14 @@ class _TentaclesSheetState extends State<_TentaclesSheet> {
       text: widget.controller.draftQuestionNotes(QuestionType.tentacles),
     )..addListener(_syncNotesDraft);
     final enabled =
+        widget.controller.activeGame.enabledTentacleCategories;
+    final available =
         widget.controller.activeGame.availableTentacleCategories;
     final savedCat = widget.controller.draftPreviewTentacleCategory;
     if (savedCat != null && enabled.contains(savedCat)) {
       _category = savedCat;
+    } else if (available.isNotEmpty && !available.contains(_category)) {
+      _category = available.first;
     } else if (enabled.isNotEmpty && !enabled.contains(_category)) {
       _category = enabled.first;
     }
@@ -81,7 +85,7 @@ class _TentaclesSheetState extends State<_TentaclesSheet> {
       listenable: widget.controller,
       builder: (context, _) {
         final game = widget.controller.activeGame;
-        final enabledCategories = game.availableTentacleCategories;
+        final enabledCategories = game.enabledTentacleCategories;
         if (enabledCategories.isNotEmpty &&
             !enabledCategories.contains(_category)) {
           _category = enabledCategories.first;
@@ -89,6 +93,29 @@ class _TentaclesSheetState extends State<_TentaclesSheet> {
         final seeker = widget.controller.draftMeasuringSeeker ??
             widget.controller.effectiveSeekerGroupLocation ??
             widget.controller.currentLocation;
+        bool isCategoryValid(TentacleCategory c) {
+          final loaded = game.landmarksForCategory(c.landmarkCategory);
+          if (loaded.isEmpty) return false;
+          if (seeker == null) return true;
+          return widget.controller
+              .tentacleCandidatesInRange(
+                seekerPosition: seeker,
+                category: c,
+              )
+              .isNotEmpty;
+        }
+        final validCategories = [
+          for (final c in enabledCategories)
+            if (isCategoryValid(c)) c,
+        ];
+        if (validCategories.isNotEmpty && !validCategories.contains(_category)) {
+          _category = validCategories.first;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              widget.controller.setDraftTentacleCategory(_category);
+            }
+          });
+        }
         final visibleHider = widget.controller.shouldShowHiderGroupPinOnMap
             ? widget.controller.effectiveHiderGroupLocation
             : null;
@@ -144,24 +171,31 @@ class _TentaclesSheetState extends State<_TentaclesSheet> {
                 ),
                 items: [
                   for (final c in enabledCategories)
-                    DropdownMenuItem(
-                      value: c,
-                      child: Text(
-                        () {
-                          final m = widget.controller.nextQuestionCostMultiplier(
-                            TrackedQuestion.tentacleCostKey(c),
-                          );
-                          final base =
-                              '${c.label} (${GeoMath.formatMeters(c.radiusMeters)})';
-                          return m > 1 ? '$base (${m}x)' : base;
-                        }(),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
+                    () {
+                      final isValid = isCategoryValid(c);
+                      final m = widget.controller.nextQuestionCostMultiplier(
+                        TrackedQuestion.tentacleCostKey(c),
+                      );
+                      final base =
+                          '${c.label} (${GeoMath.formatMeters(c.radiusMeters)})';
+                      final label = m > 1 ? '$base (${m}x)' : base;
+                      final disabledColor = Theme.of(context).disabledColor;
+                      return DropdownMenuItem<TentacleCategory>(
+                        value: c,
+                        enabled: isValid,
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: isValid
+                              ? null
+                              : TextStyle(color: disabledColor),
+                        ),
+                      );
+                    }(),
                 ],
                 onChanged: (val) {
-                  if (val != null) {
+                  if (val != null && isCategoryValid(val)) {
                     setState(() => _category = val);
                     widget.controller.setDraftTentacleCategory(val);
                   }

@@ -1,0 +1,937 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:dart_earcut/dart_earcut.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart' hide Path;
+import 'package:material_ui/material_ui.dart';
+
+import '../models/geo_models.dart';
+import '../models/station_models.dart';
+import 'map_overlays_builder.dart';
+
+/// Shared map-rotation transformer matching `flutter_map`'s internal layer
+/// transform so custom canvas layers stay pixel-aligned under map rotation.
+class _MapLayerTransform extends StatelessWidget {
+  const _MapLayerTransform({required this.camera, required this.child});
+
+  final MapCamera camera;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => OverflowBox(
+        minWidth: camera.size.width,
+        maxWidth: camera.size.width,
+        minHeight: camera.size.height,
+        maxHeight: camera.size.height,
+        child: Transform.rotate(angle: camera.rotationRad, child: child),
+      );
+}
+
+// =============================================================================
+// 1. GPU-Accelerated Polygon + Batched Border Layer
+// =============================================================================
+
+class _FillBatch {
+  _FillBatch({required this.vertices, required this.paint});
+
+  final ui.Vertices vertices;
+  final Paint paint;
+}
+
+class _BorderBatch {
+  _BorderBatch({
+    required this.path,
+    required this.paint,
+    required this.screenStrokeWidth,
+  });
+
+  final Path path;
+  final Paint paint;
+  final double screenStrokeWidth;
+}
+
+class _VertexBatchAccumulator {
+  _VertexBatchAccumulator(this.color);
+
+  final Color color;
+  final List<double> _positions = <double>[];
+  final List<int> _indices = <int>[];
+  final List<_FillBatch> _flushed = <_FillBatch>[];
+  int _vertexCount = 0;
+
+  static const int _maxVerticesPerBatch = 60000;
+
+  void addTriangulated(Float64List coords, List<int> triIndices) {
+    final numVerts = coords.length ~/ 2;
+    if (numVerts < 3 || triIndices.isEmpty) return;
+    if (_vertexCount > 0 && _vertexCount + numVerts > _maxVerticesPerBatch) {
+      _flush();
+    }
+    final base = _vertexCount;
+    for (var i = 0; i < coords.length; i++) {
+      _positions.add(coords[i]);
+    }
+    for (var i = 0; i < triIndices.length; i++) {
+      _indices.add(base + triIndices[i]);
+    }
+    _vertexCount += numVerts;
+  }
+
+  void _flush() {
+    if (_vertexCount == 0 || _indices.isEmpty) return;
+    final pos = Float32List(_positions.length);
+    for (var i = 0; i < _positions.length; i++) {
+      pos[i] = _positions[i];
+    }
+    final idx = Uint16List.fromList(_indices);
+    final verts = ui.Vertices.raw(
+      ui.VertexMode.triangles,
+      pos,
+      indices: idx,
+    );
+    final paint = Paint()
+      ..style = PaintingStyle.fill
+      ..color = color
+      // Avoid faint diagonal hairline seams along shared interior triangle edges
+      // when rendering translucent fills; outer crispness comes from borders.
+      ..isAntiAlias = false;
+    _flushed.add(_FillBatch(vertices: verts, paint: paint));
+    _positions.clear();
+    _indices.clear();
+    _vertexCount = 0;
+  }
+
+  List<_FillBatch> finish() {
+    _flush();
+    return _flushed;
+  }
+}
+
+/// Pre-triangulated GPU fill batches and world-space border paths cached in
+/// local zoom-12 Web Mercator units around ([refWx], [refWy]).
+class FastRegionScene {
+  FastRegionScene._(
+    this._fillBatches,
+    this._borderBatches, {
+    required this.crs,
+    required this.refWx,
+    required this.refWy,
+    required this.totalTriangles,
+  });
+
+  static const double refScale = 1048576.0; // 256 * 2^12 (zoom-12 pixel units)
+
+  final Crs crs;
+  final double refWx;
+  final double refWy;
+  final List<_FillBatch> _fillBatches;
+  final List<_BorderBatch> _borderBatches;
+  final int totalTriangles;
+
+  int get fillBatchCount => _fillBatches.length;
+  int get borderBatchCount => _borderBatches.length;
+
+  bool _disposed = false;
+  bool get isEmpty => _fillBatches.isEmpty && _borderBatches.isEmpty;
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    for (final b in _fillBatches) {
+      b.vertices.dispose();
+    }
+  }
+
+  static int _effectiveRingLength(List<GeoPoint> ring) {
+    var len = ring.length;
+    while (len >= 2 && ring[0] == ring[len - 1]) {
+      len--;
+    }
+    return len;
+  }
+
+  static ({double refWx, double refWy}) _computeAnchor(
+    Crs crs,
+    List<List<GeoPoint>> primaryRings,
+    List<GeoPolygon> fallbackPolys,
+  ) {
+    var minX = double.infinity;
+    var maxX = double.negativeInfinity;
+    var minY = double.infinity;
+    var maxY = double.negativeInfinity;
+
+    void scanRing(List<GeoPoint> ring) {
+      for (final p in ring) {
+        final (wx, wy) = crs.latLngToXY(LatLng(p.latitude, p.longitude), 1.0);
+        if (wx < minX) minX = wx;
+        if (wx > maxX) maxX = wx;
+        if (wy < minY) minY = wy;
+        if (wy > maxY) maxY = wy;
+      }
+    }
+
+    for (final ring in primaryRings) {
+      if (ring.length >= 3) scanRing(ring);
+    }
+    if (!minX.isFinite) {
+      for (final poly in fallbackPolys) {
+        scanRing(poly.outer);
+      }
+    }
+    if (!minX.isFinite) {
+      return (refWx: 0.5, refWy: 0.5);
+    }
+    return (refWx: (minX + maxX) * 0.5, refWy: (minY + maxY) * 0.5);
+  }
+
+  static void _addPolygonToAccumulator(
+    _VertexBatchAccumulator acc,
+    List<GeoPoint> outer,
+    List<List<GeoPoint>> holes,
+    Crs crs,
+    double refWx,
+    double refWy,
+    void Function(int triangles) onTriangles,
+  ) {
+    final outerLen = _effectiveRingLength(outer);
+    if (outerLen < 3) return;
+
+    final validHoleLens = <int>[];
+    var totalVerts = outerLen;
+    for (final h in holes) {
+      final hLen = _effectiveRingLength(h);
+      if (hLen >= 3) {
+        validHoleLens.add(hLen);
+        totalVerts += hLen;
+      }
+    }
+
+    final coords = Float64List(totalVerts * 2);
+    var offset = 0;
+    for (var i = 0; i < outerLen; i++) {
+      final p = outer[i];
+      final (wx, wy) = crs.latLngToXY(LatLng(p.latitude, p.longitude), 1.0);
+      coords[offset++] = (wx - refWx) * refScale;
+      coords[offset++] = (wy - refWy) * refScale;
+    }
+
+    List<int>? holeIndices;
+    if (validHoleLens.isNotEmpty) {
+      holeIndices = List<int>.filled(validHoleLens.length, 0);
+      var hIdx = 0;
+      var cursor = outerLen;
+      for (final h in holes) {
+        final hLen = _effectiveRingLength(h);
+        if (hLen < 3) continue;
+        holeIndices[hIdx++] = cursor;
+        cursor += hLen;
+        for (var i = 0; i < hLen; i++) {
+          final p = h[i];
+          final (wx, wy) =
+              crs.latLngToXY(LatLng(p.latitude, p.longitude), 1.0);
+          coords[offset++] = (wx - refWx) * refScale;
+          coords[offset++] = (wy - refWy) * refScale;
+        }
+      }
+    }
+
+    final triIndices = Earcut.triangulateRaw(coords, holeIndices: holeIndices);
+    if (triIndices.isEmpty) return;
+    acc.addTriangulated(coords, triIndices);
+    onTriangles(triIndices.length ~/ 3);
+  }
+
+  static void _addRingToPath(
+    Path path,
+    List<GeoPoint> ring,
+    Crs crs,
+    double refWx,
+    double refWy,
+  ) {
+    final len = _effectiveRingLength(ring);
+    if (len < 3) return;
+    final p0 = ring[0];
+    final (wx0, wy0) = crs.latLngToXY(LatLng(p0.latitude, p0.longitude), 1.0);
+    path.moveTo((wx0 - refWx) * refScale, (wy0 - refWy) * refScale);
+    for (var i = 1; i < len; i++) {
+      final p = ring[i];
+      final (wx, wy) = crs.latLngToXY(LatLng(p.latitude, p.longitude), 1.0);
+      path.lineTo((wx - refWx) * refScale, (wy - refWy) * refScale);
+    }
+    path.close();
+  }
+
+  /// Builds a cached GPU scene for multi-city fills, outside mask, eliminated
+  /// areas, and batched borders.
+  static FastRegionScene build({
+    required Crs crs,
+    required List<SelectedRegion> cityRegions,
+    required List<List<GeoPoint>> fallbackPolygons,
+    required RegionAnalysis? analysis,
+    required bool isJetLagTheme,
+    required double multiCityFillAlpha,
+    required double singleCityFillAlpha,
+    required double singleCityBorderWidth,
+  }) {
+    final hasMultipleCities = cityRegions.length > 1;
+    final anchorRings = <List<GeoPoint>>[
+      for (final r in cityRegions)
+        if (r.points.length >= 3) r.points,
+      if (cityRegions.isEmpty) ...fallbackPolygons,
+    ];
+    final fallbackAnchorPolys = <GeoPolygon>[
+      if (analysis != null) ...analysis.validPolygons,
+      if (analysis != null) ...analysis.eliminatedPolygons,
+      if (analysis != null) ...analysis.outsideMaskPolygons,
+    ];
+    final (:refWx, :refWy) = _computeAnchor(
+      crs,
+      anchorRings,
+      fallbackAnchorPolys,
+    );
+
+    final fillBatches = <_FillBatch>[];
+    final borderBatches = <_BorderBatch>[];
+    var totalTriangles = 0;
+
+    // 1. Multi-city tinted fills (grouped by palette color -> <= 8 draw calls)
+    final cityColors =
+        hasMultipleCities ? cityColorsForRegions(cityRegions) : const <Color>[];
+    if (hasMultipleCities) {
+      final cityFillGroups = <int, _VertexBatchAccumulator>{};
+      for (var i = 0; i < cityRegions.length; i++) {
+        final ring = cityRegions[i].points;
+        if (ring.length < 3) continue;
+        final color = cityColors[i].withValues(alpha: multiCityFillAlpha);
+        final acc = cityFillGroups.putIfAbsent(
+          color.toARGB32(),
+          () => _VertexBatchAccumulator(color),
+        );
+        _addPolygonToAccumulator(
+          acc,
+          ring,
+          const [],
+          crs,
+          refWx,
+          refWy,
+          (t) => totalTriangles += t,
+        );
+      }
+      for (final acc in cityFillGroups.values) {
+        fillBatches.addAll(acc.finish());
+      }
+    }
+
+    // 2. Outside mask & eliminated polygons (from MapGeometryEngine analysis)
+    if (analysis != null) {
+      if (analysis.outsideMaskPolygons.isNotEmpty) {
+        final acc = _VertexBatchAccumulator(
+          Colors.black.withValues(alpha: 0.40),
+        );
+        for (final poly in analysis.outsideMaskPolygons) {
+          _addPolygonToAccumulator(
+            acc,
+            poly.outer,
+            poly.holes,
+            crs,
+            refWx,
+            refWy,
+            (t) => totalTriangles += t,
+          );
+        }
+        fillBatches.addAll(acc.finish());
+      }
+
+      if (analysis.eliminatedPolygons.isNotEmpty) {
+        final elimFillAcc = _VertexBatchAccumulator(
+          Colors.red.withValues(alpha: 0.32),
+        );
+        final elimBorderPath = Path();
+        for (final poly in analysis.eliminatedPolygons) {
+          _addPolygonToAccumulator(
+            elimFillAcc,
+            poly.outer,
+            poly.holes,
+            crs,
+            refWx,
+            refWy,
+            (t) => totalTriangles += t,
+          );
+          _addRingToPath(elimBorderPath, poly.outer, crs, refWx, refWy);
+          for (final hole in poly.holes) {
+            _addRingToPath(elimBorderPath, hole, crs, refWx, refWy);
+          }
+        }
+        fillBatches.addAll(elimFillAcc.finish());
+        borderBatches.add(
+          _BorderBatch(
+            path: elimBorderPath,
+            screenStrokeWidth: 1.2,
+            paint: Paint()
+              ..style = PaintingStyle.stroke
+              ..color = Colors.red.shade700.withValues(alpha: 0.75)
+              ..strokeJoin = StrokeJoin.round
+              ..strokeCap = StrokeCap.round
+              ..isAntiAlias = true,
+          ),
+        );
+      }
+    }
+
+    // 3. Single-city fill & border (or multi-city borders grouped by color)
+    if (!hasMultipleCities) {
+      final singlePolys = analysis != null
+          ? analysis.validPolygons
+          : [
+              for (final p in fallbackPolygons)
+                if (p.length >= 3) GeoPolygon(outer: p),
+            ];
+      if (singlePolys.isNotEmpty) {
+        final fillAcc = _VertexBatchAccumulator(
+          Colors.teal.withValues(alpha: singleCityFillAlpha),
+        );
+        final borderPath = Path();
+        for (final poly in singlePolys) {
+          _addPolygonToAccumulator(
+            fillAcc,
+            poly.outer,
+            poly.holes,
+            crs,
+            refWx,
+            refWy,
+            (t) => totalTriangles += t,
+          );
+          _addRingToPath(borderPath, poly.outer, crs, refWx, refWy);
+          for (final hole in poly.holes) {
+            _addRingToPath(borderPath, hole, crs, refWx, refWy);
+          }
+        }
+        fillBatches.addAll(fillAcc.finish());
+        borderBatches.add(
+          _BorderBatch(
+            path: borderPath,
+            screenStrokeWidth: singleCityBorderWidth,
+            paint: Paint()
+              ..style = PaintingStyle.stroke
+              ..color = singleCityBorderColor(isJetLagTheme: isJetLagTheme)
+              ..strokeJoin = StrokeJoin.round
+              ..strokeCap = StrokeCap.round
+              ..isAntiAlias = true,
+          ),
+        );
+      }
+    } else {
+      final borderGroups = <int, ({Color color, Path path})>{};
+      for (var i = 0; i < cityRegions.length; i++) {
+        final ring = cityRegions[i].points;
+        if (ring.length < 3) continue;
+        final color = cityColors[i].withValues(alpha: 0.92);
+        final group = borderGroups.putIfAbsent(
+          color.toARGB32(),
+          () => (color: color, path: Path()),
+        );
+        _addRingToPath(group.path, ring, crs, refWx, refWy);
+      }
+      for (final group in borderGroups.values) {
+        borderBatches.add(
+          _BorderBatch(
+            path: group.path,
+            screenStrokeWidth: 2.8,
+            paint: Paint()
+              ..style = PaintingStyle.stroke
+              ..color = group.color
+              ..strokeJoin = StrokeJoin.round
+              ..strokeCap = StrokeCap.round
+              ..isAntiAlias = true,
+          ),
+        );
+      }
+    }
+
+    return FastRegionScene._(
+      fillBatches,
+      borderBatches,
+      crs: crs,
+      refWx: refWx,
+      refWy: refWy,
+      totalTriangles: totalTriangles,
+    );
+  }
+}
+
+/// High-performance `FlutterMap` layer that pre-triangulates all region,
+/// outside-mask, and eliminated polygons once into GPU [ui.Vertices] and
+/// batches all solid borders by color, rendering pan/zoom frames with a single
+/// canvas transform and zero per-frame `Path.combine` or tessellation work.
+class FastRegionOverlayLayer extends StatefulWidget {
+  const FastRegionOverlayLayer({
+    super.key,
+    required this.cityRegions,
+    this.fallbackPolygons = const [],
+    this.analysis,
+    required this.isJetLagTheme,
+    this.multiCityFillAlpha = 0.08,
+    this.singleCityFillAlpha = 0.06,
+    this.singleCityBorderWidth = 3.0,
+  });
+
+  final List<SelectedRegion> cityRegions;
+  final List<List<GeoPoint>> fallbackPolygons;
+  final RegionAnalysis? analysis;
+  final bool isJetLagTheme;
+  final double multiCityFillAlpha;
+  final double singleCityFillAlpha;
+  final double singleCityBorderWidth;
+
+  @override
+  State<FastRegionOverlayLayer> createState() => _FastRegionOverlayLayerState();
+}
+
+class _FastRegionOverlayLayerState extends State<FastRegionOverlayLayer> {
+  FastRegionScene? _scene;
+
+  static bool _sameRegions(List<SelectedRegion> a, List<SelectedRegion> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final ra = a[i];
+      final rb = b[i];
+      if (ra.id != rb.id) return false;
+      if (identical(ra.points, rb.points)) continue;
+      if (ra.points.length != rb.points.length) return false;
+      if (ra.points.isNotEmpty &&
+          (ra.points.first != rb.points.first ||
+              ra.points.last != rb.points.last)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _samePolygons(List<List<GeoPoint>> a, List<List<GeoPoint>> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (identical(a[i], b[i])) continue;
+      if (a[i].length != b[i].length) return false;
+      if (a[i].isNotEmpty &&
+          (a[i].first != b[i].first || a[i].last != b[i].last)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  @override
+  void didUpdateWidget(covariant FastRegionOverlayLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final changed = !identical(oldWidget.analysis, widget.analysis) ||
+        oldWidget.isJetLagTheme != widget.isJetLagTheme ||
+        oldWidget.multiCityFillAlpha != widget.multiCityFillAlpha ||
+        oldWidget.singleCityFillAlpha != widget.singleCityFillAlpha ||
+        oldWidget.singleCityBorderWidth != widget.singleCityBorderWidth ||
+        !_sameRegions(oldWidget.cityRegions, widget.cityRegions) ||
+        !_samePolygons(oldWidget.fallbackPolygons, widget.fallbackPolygons);
+    if (changed) {
+      _scene?.dispose();
+      _scene = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _scene?.dispose();
+    _scene = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final camera = MapCamera.of(context);
+    var scene = _scene;
+    if (scene == null || scene.crs != camera.crs) {
+      scene?.dispose();
+      scene = FastRegionScene.build(
+        crs: camera.crs,
+        cityRegions: widget.cityRegions,
+        fallbackPolygons: widget.fallbackPolygons,
+        analysis: widget.analysis,
+        isJetLagTheme: widget.isJetLagTheme,
+        multiCityFillAlpha: widget.multiCityFillAlpha,
+        singleCityFillAlpha: widget.singleCityFillAlpha,
+        singleCityBorderWidth: widget.singleCityBorderWidth,
+      );
+      _scene = scene;
+    }
+    if (scene.isEmpty) return const SizedBox.shrink();
+
+    return _MapLayerTransform(
+      camera: camera,
+      child: CustomPaint(
+        size: camera.size,
+        isComplex: true,
+        painter: _FastRegionPainter(scene: scene, camera: camera),
+      ),
+    );
+  }
+}
+
+class _FastRegionPainter extends CustomPainter {
+  _FastRegionPainter({required this.scene, required this.camera});
+
+  final FastRegionScene scene;
+  final MapCamera camera;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final zoomScale = camera.crs.scale(camera.zoom);
+    final k = zoomScale / FastRegionScene.refScale;
+    if (k <= 0 || !k.isFinite) return;
+
+    var refScreenX = scene.refWx * zoomScale - camera.pixelOrigin.dx;
+    final refScreenY = scene.refWy * zoomScale - camera.pixelOrigin.dy;
+
+    // Keep aligned with nearest world copy if user pans across ±180° longitude.
+    if (camera.crs.replicatesWorldLongitude) {
+      final worldWidth = camera.getWorldWidthAtZoom();
+      if (worldWidth > 0) {
+        final halfW = size.width * 0.5;
+        while (refScreenX - halfW > worldWidth * 0.5) {
+          refScreenX -= worldWidth;
+        }
+        while (refScreenX - halfW < -worldWidth * 0.5) {
+          refScreenX += worldWidth;
+        }
+      }
+    }
+
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    canvas.translate(refScreenX, refScreenY);
+    canvas.scale(k, k);
+
+    for (final batch in scene._fillBatches) {
+      canvas.drawVertices(batch.vertices, BlendMode.src, batch.paint);
+    }
+    for (final batch in scene._borderBatches) {
+      batch.paint.strokeWidth = batch.screenStrokeWidth / k;
+      canvas.drawPath(batch.path, batch.paint);
+    }
+
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _FastRegionPainter oldDelegate) =>
+      !identical(oldDelegate.scene, scene) || oldDelegate.camera != camera;
+}
+
+// =============================================================================
+// 2. Single-Canvas Station Pins + Hiding Zone Layer (replaces 300+ Markers)
+// =============================================================================
+
+/// Styling & geometry specification for one canvas-painted train station pin.
+@immutable
+class FastStationPin {
+  const FastStationPin({
+    required this.station,
+    required this.fillColor,
+    required this.borderColor,
+    required this.borderWidth,
+    required this.radiusPx,
+    required this.iconSizePx,
+    this.showHidingZone = false,
+    this.hidingZoneFillColor,
+    this.hidingZoneBorderColor,
+    this.hidingZoneRadiusMeters = 0,
+    this.drawShadow = false,
+    this.priority = 0,
+  });
+
+  final TrainStation station;
+  final Color fillColor;
+  final Color borderColor;
+  final double borderWidth;
+  final double radiusPx;
+  final double iconSizePx;
+  final bool showHidingZone;
+  final Color? hidingZoneFillColor;
+  final Color? hidingZoneBorderColor;
+  final double hidingZoneRadiusMeters;
+  final bool drawShadow;
+
+  /// Higher priority pins paint on top and win tap hit-testing ties.
+  final int priority;
+}
+
+/// Returns the closest [TrainStation] whose pin is hit by [tapLatLng] within
+/// [minHitRadiusPx] screen pixels, preferring higher-priority pins on overlap.
+TrainStation? hitTestFastStation({
+  required MapCamera camera,
+  required LatLng tapLatLng,
+  required List<FastStationPin> pins,
+  double minHitRadiusPx = 22.0,
+}) {
+  if (pins.isEmpty) return null;
+  final zoomScale = camera.crs.scale(camera.zoom);
+  final (tapX, tapY) = camera.crs.latLngToXY(tapLatLng, zoomScale);
+
+  TrainStation? best;
+  var bestPriority = -1;
+  var bestDistSq = double.infinity;
+
+  for (final pin in pins) {
+    final loc = pin.station.location;
+    final (px, py) = camera.crs.latLngToXY(
+      LatLng(loc.latitude, loc.longitude),
+      zoomScale,
+    );
+    final hitR = math.max(minHitRadiusPx, pin.radiusPx + 6.0);
+    final dx = px - tapX;
+    final dy = py - tapY;
+    final dSq = dx * dx + dy * dy;
+    if (dSq > hitR * hitR) continue;
+    if (best == null ||
+        pin.priority > bestPriority ||
+        (pin.priority == bestPriority && dSq < bestDistSq)) {
+      best = pin.station;
+      bestPriority = pin.priority;
+      bestDistSq = dSq;
+    }
+  }
+  return best;
+}
+
+class _ProjectedStationPin {
+  const _ProjectedStationPin({
+    required this.pin,
+    required this.wx,
+    required this.wy,
+  });
+
+  final FastStationPin pin;
+  final double wx;
+  final double wy;
+}
+
+/// High-performance `FlutterMap` layer that paints hundreds of station pins
+/// (and optional hiding-zone circles) in a single `CustomPaint` pass instead of
+/// mounting thousands of Flutter `Marker` widgets inside a `Stack`.
+class FastStationsLayer extends StatefulWidget {
+  const FastStationsLayer({
+    super.key,
+    required this.pins,
+  });
+
+  final List<FastStationPin> pins;
+
+  @override
+  State<FastStationsLayer> createState() => _FastStationsLayerState();
+}
+
+class _FastStationsLayerState extends State<FastStationsLayer> {
+  List<_ProjectedStationPin>? _projected;
+  bool _hasAnyHidingZone = false;
+  Crs? _projectedCrs;
+
+  static bool _samePins(List<FastStationPin> a, List<FastStationPin> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final pa = a[i];
+      final pb = b[i];
+      if (pa.station.id != pb.station.id ||
+          pa.station.location != pb.station.location ||
+          pa.fillColor != pb.fillColor ||
+          pa.borderColor != pb.borderColor ||
+          pa.borderWidth != pb.borderWidth ||
+          pa.radiusPx != pb.radiusPx ||
+          pa.showHidingZone != pb.showHidingZone ||
+          pa.hidingZoneRadiusMeters != pb.hidingZoneRadiusMeters ||
+          pa.priority != pb.priority) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  @override
+  void didUpdateWidget(covariant FastStationsLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_samePins(oldWidget.pins, widget.pins)) {
+      _projected = null;
+    }
+  }
+
+  void _ensureProjected(Crs crs) {
+    if (_projected != null && _projectedCrs == crs) return;
+    _projectedCrs = crs;
+    var anyZone = false;
+    final list = <_ProjectedStationPin>[];
+    for (final pin in widget.pins) {
+      if (pin.showHidingZone && pin.hidingZoneRadiusMeters > 0) {
+        anyZone = true;
+      }
+      final loc = pin.station.location;
+      final (wx, wy) = crs.latLngToXY(
+        LatLng(loc.latitude, loc.longitude),
+        1.0,
+      );
+      list.add(_ProjectedStationPin(pin: pin, wx: wx, wy: wy));
+    }
+    // Draw normal pins first so highlighted hiding/endgame/selected pins sit on top.
+    list.sort((a, b) => a.pin.priority.compareTo(b.pin.priority));
+    _projected = list;
+    _hasAnyHidingZone = anyZone;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.pins.isEmpty) return const SizedBox.shrink();
+    final camera = MapCamera.of(context);
+    _ensureProjected(camera.crs);
+    return _MapLayerTransform(
+      camera: camera,
+      child: CustomPaint(
+        size: camera.size,
+        isComplex: true,
+        painter: _FastStationsPainter(
+          pins: _projected!,
+          hasAnyHidingZone: _hasAnyHidingZone,
+          camera: camera,
+        ),
+      ),
+    );
+  }
+}
+
+class _FastStationsPainter extends CustomPainter {
+  _FastStationsPainter({
+    required this.pins,
+    required this.hasAnyHidingZone,
+    required this.camera,
+  });
+
+  final List<_ProjectedStationPin> pins;
+  final bool hasAnyHidingZone;
+  final MapCamera camera;
+
+  static final Map<double, TextPainter> _trainIconPainters = {};
+  static const Distance _distance = Distance();
+
+  static TextPainter _trainIconPainter(double fontSize) =>
+      _trainIconPainters.putIfAbsent(fontSize, () {
+        final tp = TextPainter(
+          text: TextSpan(
+            text: String.fromCharCode(Icons.train.codePoint),
+            style: TextStyle(
+              fontSize: fontSize,
+              fontFamily: Icons.train.fontFamily,
+              package: Icons.train.fontPackage,
+              color: Colors.white,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        return tp;
+      });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (pins.isEmpty) return;
+    final zoomScale = camera.crs.scale(camera.zoom);
+    final ox = camera.pixelOrigin.dx;
+    final oy = camera.pixelOrigin.dy;
+    final width = size.width;
+    final height = size.height;
+
+    final fillPaint = Paint()
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+    final borderPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..isAntiAlias = true;
+
+    // Pass 1: Optional per-station hiding-zone circles (single pixelsPerMeter calc)
+    if (hasAnyHidingZone) {
+      final center = camera.center;
+      final eastPt = _distance.offset(center, 1000.0, 90);
+      final p0 = camera.projectAtZoom(center);
+      final p1 = camera.projectAtZoom(eastPt);
+      final pxPerMeter = (p1 - p0).distance / 1000.0;
+      if (pxPerMeter > 0 && pxPerMeter.isFinite) {
+        borderPaint.strokeWidth = 1.0;
+        for (final entry in pins) {
+          final pin = entry.pin;
+          if (!pin.showHidingZone || pin.hidingZoneRadiusMeters <= 0) continue;
+          final rPx = pin.hidingZoneRadiusMeters * pxPerMeter;
+          final sx = entry.wx * zoomScale - ox;
+          final sy = entry.wy * zoomScale - oy;
+          if (sx + rPx < 0 ||
+              sx - rPx > width ||
+              sy + rPx < 0 ||
+              sy - rPx > height) {
+            continue;
+          }
+          final c = Offset(sx, sy);
+          if (pin.hidingZoneFillColor != null) {
+            fillPaint.color = pin.hidingZoneFillColor!;
+            canvas.drawCircle(c, rPx, fillPaint);
+          }
+          if (pin.hidingZoneBorderColor != null) {
+            borderPaint.color = pin.hidingZoneBorderColor!;
+            canvas.drawCircle(c, rPx, borderPaint);
+          }
+        }
+      }
+    }
+
+    // Pass 2: Station pins (shadow + colored disk + border ring + train glyph)
+    final shadowPaint = Paint()
+      ..style = PaintingStyle.fill
+      ..color = Colors.black.withValues(alpha: 0.22)
+      ..isAntiAlias = true;
+
+    for (final entry in pins) {
+      final pin = entry.pin;
+      final r = pin.radiusPx;
+      final sx = entry.wx * zoomScale - ox;
+      final sy = entry.wy * zoomScale - oy;
+      if (sx + r < -4 ||
+          sx - r > width + 4 ||
+          sy + r < -4 ||
+          sy - r > height + 4) {
+        continue;
+      }
+
+      final center = Offset(sx, sy);
+      if (pin.drawShadow) {
+        canvas.drawCircle(Offset(sx, sy + 1.2), r + 0.5, shadowPaint);
+      }
+
+      final bw = pin.borderWidth;
+      final innerR = r - bw * 0.5;
+      fillPaint.color = pin.fillColor;
+      canvas.drawCircle(center, innerR, fillPaint);
+
+      if (bw > 0) {
+        borderPaint
+          ..color = pin.borderColor
+          ..strokeWidth = bw;
+        canvas.drawCircle(center, innerR, borderPaint);
+      }
+
+      final tp = _trainIconPainter(pin.iconSizePx);
+      tp.paint(
+        canvas,
+        Offset(sx - tp.width * 0.5, sy - tp.height * 0.5),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _FastStationsPainter oldDelegate) =>
+      !identical(oldDelegate.pins, pins) || oldDelegate.camera != camera;
+}

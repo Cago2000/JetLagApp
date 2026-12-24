@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../services/region_search_service.dart';
 import '../state/game_controller.dart';
+import 'ui_kit.dart';
 
 /// Reusable multi-city/region search & quick-pick panel backed by OpenStreetMap Nominatim.
 class CityRegionSearchPanel extends StatefulWidget {
@@ -101,7 +102,7 @@ class _CityRegionSearchPanelState extends State<CityRegionSearchPanel> {
                       hintText: 'Search city, town, canton, or state...',
                       prefixIcon: const Icon(Icons.search),
                       filled: isDark,
-                      fillColor: isDark ? const Color(0xFF283A4E) : null,
+                      fillColor: isDark ? JetLagPalette.navyElevated : null,
                       suffixIcon: _searchController.text.isEmpty
                           ? null
                           : IconButton(
@@ -217,9 +218,9 @@ class _RegionSearchResultTile extends StatelessWidget {
     return Card(
       color: isAdded
           ? (isDark
-              ? const Color(0xFF334B66)
+              ? JetLagPalette.lightBlueTag
               : Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.45))
-          : (isDark ? const Color(0xFF283A4E) : null),
+          : (isDark ? JetLagPalette.navyElevated : null),
       margin: const EdgeInsets.only(bottom: 6),
       child: ListTile(
         dense: true,

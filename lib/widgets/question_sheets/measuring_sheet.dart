@@ -36,6 +36,19 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
   late final TextEditingController _notesController;
   bool _isSubmittingSeaLevel = false;
 
+  // Cached distance calculations so typing/UI rebuilds don't re-scan hundreds
+  // of water polylines, city borders, or landmarks on every frame.
+  GeoPoint? _cachedSeeker;
+  MeasuringCategory? _cachedCategory;
+  List<WaterFeature>? _cachedWaterSrc;
+  List<({WaterFeature wf, double? distanceMeters})> _cachedWaterEntries =
+      const [];
+  int _cachedLandmarkHash = 0;
+  List<({String name, double? distanceMeters})> _cachedLandmarkEntries =
+      const [];
+  List<List<GeoPoint>>? _cachedBorderSrc;
+  double? _cachedBorderNearestMeters;
+
   void _syncNotesDraft() {
     widget.controller.setDraftQuestionNotes(
       QuestionType.measuring,
@@ -167,48 +180,86 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
         double? nearestMeters;
         String? nearestWaterName;
         double? seekerElevationMeters;
-        final waterEntries = [
-          for (final wf in waterFeatures)
-            (
-              wf: wf,
-              distanceMeters: seeker == null
-                  ? null
-                  : GeoMath.nearestPointOnPolylines(
+
+        if (_cachedSeeker != seeker ||
+            _cachedCategory != _category ||
+            !identical(_cachedWaterSrc, waterFeatures)) {
+          final entries = [
+            for (final wf in waterFeatures)
+              (
+                wf: wf,
+                distanceMeters: seeker == null
+                    ? null
+                    : GeoMath.nearestPointOnPolylines(
+                        seeker,
+                        wf.polylines,
+                        closed: false,
+                      )?.distanceMeters,
+              ),
+          ];
+          if (seeker != null && entries.isNotEmpty) {
+            entries.sort((a, b) => (a.distanceMeters ?? double.infinity)
+                .compareTo(b.distanceMeters ?? double.infinity));
+          }
+          _cachedWaterEntries = entries;
+          _cachedWaterSrc = waterFeatures;
+        }
+        final waterEntries = _cachedWaterEntries;
+
+        final landmarkHash = Object.hash(
+          seeker,
+          _category,
+          landmarks.length,
+          landmarks.isEmpty ? null : landmarks.first,
+          landmarks.isEmpty ? null : landmarks.last,
+          landmarkNames.length,
+        );
+        if (_cachedSeeker != seeker ||
+            _cachedCategory != _category ||
+            _cachedLandmarkHash != landmarkHash) {
+          final entries = [
+            for (var i = 0; i < landmarks.length; i++)
+              (
+                name: i < landmarkNames.length
+                    ? landmarkNames[i]
+                    : 'Pin ${i + 1}',
+                distanceMeters: seeker == null
+                    ? null
+                    : GeoMath.haversineMeters(seeker, landmarks[i]),
+              ),
+          ];
+          if (seeker != null && entries.isNotEmpty) {
+            entries.sort((a, b) => (a.distanceMeters ?? double.infinity)
+                .compareTo(b.distanceMeters ?? double.infinity));
+          }
+          _cachedLandmarkEntries = entries;
+          _cachedLandmarkHash = landmarkHash;
+        }
+        final landmarkEntries = _cachedLandmarkEntries;
+
+        if (isBorder &&
+            (_cachedSeeker != seeker ||
+                _cachedCategory != _category ||
+                !identical(_cachedBorderSrc, borderPolygons))) {
+          _cachedBorderNearestMeters =
+              (seeker != null && borderPolygons.isNotEmpty)
+                  ? GeoMath.nearestPointOnPolygonsBoundary(
                       seeker,
-                      wf.polylines,
-                      closed: false,
-                    )?.distanceMeters,
-            ),
-        ];
-        if (seeker != null && waterEntries.isNotEmpty) {
-          waterEntries.sort((a, b) => (a.distanceMeters ?? double.infinity)
-              .compareTo(b.distanceMeters ?? double.infinity));
+                      borderPolygons,
+                    )?.distanceMeters
+                  : null;
+          _cachedBorderSrc = borderPolygons;
         }
-        final landmarkEntries = [
-          for (var i = 0; i < landmarks.length; i++)
-            (
-              name: i < landmarkNames.length
-                  ? landmarkNames[i]
-                  : 'Pin ${i + 1}',
-              distanceMeters: seeker == null
-                  ? null
-                  : GeoMath.haversineMeters(seeker, landmarks[i]),
-            ),
-        ];
-        if (seeker != null && landmarkEntries.isNotEmpty) {
-          landmarkEntries.sort((a, b) => (a.distanceMeters ?? double.infinity)
-              .compareTo(b.distanceMeters ?? double.infinity));
-        }
+        _cachedSeeker = seeker;
+        _cachedCategory = _category;
+
         if (seeker != null && isSeaLevel) {
           seekerElevationMeters = elevationGrid?.sampleMeters(seeker);
           if (seekerElevationMeters != null) {
             nearestMeters = seekerElevationMeters.abs();
           }
         } else if (seeker != null && isBorder && borderPolygons.isNotEmpty) {
-          nearestMeters = GeoMath.nearestPointOnPolygonsBoundary(
-            seeker,
-            borderPolygons,
-          )?.distanceMeters;
+          nearestMeters = _cachedBorderNearestMeters;
         } else if (seeker != null && isWater && waterEntries.isNotEmpty) {
           final nearestWater = waterEntries.first;
           if (nearestWater.distanceMeters != null) {
@@ -301,13 +352,18 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                           ? 'No city or play region border loaded during Game Setup.'
                           : () {
                               final regions = widget
-                                  .controller.activeGame.selectedRegions;
+                                  .controller.activeGame.effectiveCityRegions;
                               if (regions.isNotEmpty) {
-                                final names =
-                                    regions.map((r) => r.name).join(', ');
-                                return 'Loaded City Border (${regions.length}): $names';
+                                final shown = regions
+                                    .take(4)
+                                    .map((r) => r.name)
+                                    .join(', ');
+                                final extra = regions.length > 4
+                                    ? ' +${regions.length - 4} more'
+                                    : '';
+                                return 'Loaded City Borders (${regions.length}): $shown$extra';
                               }
-                              return 'Loaded City Border (${borderPolygons.length})';
+                              return 'Loaded City Borders (${borderPolygons.length})';
                             }(),
                       style: borderPolygons.isEmpty
                           ? Theme.of(context).textTheme.bodySmall

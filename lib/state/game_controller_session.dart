@@ -222,6 +222,13 @@ mixin _GameControllerSession on _GameControllerBase {
         'Add or load at least 1 train station before opening the lobby.',
       );
     }
+    final activeRelay = _activeGame.lobby.relayBaseUrl.trim();
+    final effectiveRelay =
+        (activeRelay.isEmpty || activeRelay == GameLobbyState.defaultRelayBaseUrl) &&
+                _defaultRelayBaseUrl.trim().isNotEmpty
+            ? _defaultRelayBaseUrl.trim()
+            : activeRelay;
+    final hasRemoteRelay = effectiveRelay.isNotEmpty;
     final existingCode =
         LobbySyncService.normalizeRoomCode(_activeGame.lobby.roomCode);
     final requestedCode = LobbySyncService.normalizeRoomCode(roomCode ?? '');
@@ -235,7 +242,8 @@ mixin _GameControllerSession on _GameControllerBase {
         enabled: true,
         isHost: true,
         roomCode: chosenCode,
-        liveSyncEnabled: true,
+        relayBaseUrl: effectiveRelay,
+        liveSyncEnabled: hasRemoteRelay,
       ),
     );
     _stashedRunningGameId = null;
@@ -250,7 +258,7 @@ mixin _GameControllerSession on _GameControllerBase {
     _activeTool = MapPlacementTool.none;
     _resetLobbySyncStateForNewSession();
     _syncLobbyTicker();
-    if (publishSetup) {
+    if (publishSetup && hasRemoteRelay) {
       _hasPendingSetupPublish = true;
       _hasPendingPresencePublish = true;
       unawaited(
@@ -598,7 +606,10 @@ mixin _GameControllerSession on _GameControllerBase {
     final rotatedPlayers = GameLobbyState.rotateTeamsRoundRobin(
       currentLobby.players,
     ).map((p) => p.copyWith(updatedAtEpochMs: nowMs)).toList();
-    final nextLobby = currentLobby.copyWith(players: rotatedPlayers);
+    final nextLobby = currentLobby.copyWith(
+      players: rotatedPlayers,
+      joinedMidRound: false,
+    );
     final selfEntry = rotatedPlayers
         .where((p) => p.id == localPlayerId)
         .firstOrNull;
@@ -723,7 +734,8 @@ mixin _GameControllerSession on _GameControllerBase {
     final relayBaseUrl = currentLobby.relayBaseUrl;
     final wasLiveLobby = currentLobby.enabled &&
         currentLobby.liveSyncEnabled &&
-        roomCode.trim().isNotEmpty;
+        roomCode.trim().isNotEmpty &&
+        relayBaseUrl.trim().isNotEmpty;
     final shouldDeleteFirebase = currentLobby.enabled &&
         LobbySyncService.isFirebaseUrl(relayBaseUrl) &&
         roomCode.trim().isNotEmpty;
@@ -820,7 +832,7 @@ mixin _GameControllerSession on _GameControllerBase {
     if (_isDisposed) return;
     final endedId = _activeGame.id;
     await createGame(
-      name: 'Game 1 (Medium)',
+      name: 'Game 1',
       size: _activeGame.size,
       customHidingPeriodMinutes: _activeGame.customHidingPeriodMinutes,
       customHidingZoneRadiusMeters: _activeGame.customHidingZoneRadiusMeters,
@@ -914,7 +926,7 @@ mixin _GameControllerSession on _GameControllerBase {
     _lobbySessionEpoch++;
     final created = JetLagGame.createDefault(
       id: _uuid.v4(),
-      name: name.trim().isEmpty ? 'Hide & Seek (${size.label})' : name.trim(),
+      name: name.trim().isEmpty ? 'Hide & Seek' : name.trim(),
       size: size,
       customHidingPeriodMinutes: customHidingPeriodMinutes,
       customHidingZoneRadiusMeters: customHidingZoneRadiusMeters,
@@ -988,23 +1000,6 @@ mixin _GameControllerSession on _GameControllerBase {
     );
   }
 
-  Future<GameExportResult> exportGameToFile({
-    JetLagGame? game,
-    bool settingsAndStationsOnly = false,
-    GameExportOptions? options,
-    String? customDirectoryOrPath,
-  }) {
-    return _transferService.exportGameToFile(
-      game ?? _activeGame,
-      settingsAndStationsOnly: settingsAndStationsOnly,
-      options: options,
-      customDirectoryOrPath: customDirectoryOrPath,
-    );
-  }
-
-  GameTransferPreview inspectImportJson(String rawJson) =>
-      _transferService.inspectJson(rawJson);
-
   Future<GameImportResult> importGamesFromJson(
     String rawJson, {
     bool openInSetup = false,
@@ -1014,26 +1009,6 @@ mixin _GameControllerSession on _GameControllerBase {
   }) async {
     final result = _transferService.decodeGames(
       rawJson,
-      idGenerator: _uuid.v4,
-    );
-    return _commitImportedGames(
-      result,
-      openInSetup: openInSetup,
-      stripRunProgress: stripRunProgress,
-      preserveHostLobbyMode: preserveHostLobbyMode,
-      replaceActiveSetup: replaceActiveSetup,
-    );
-  }
-
-  Future<GameImportResult> importGamesFromFile(
-    String filePath, {
-    bool openInSetup = false,
-    bool stripRunProgress = false,
-    bool preserveHostLobbyMode = false,
-    bool replaceActiveSetup = false,
-  }) async {
-    final result = await _transferService.importGamesFromFile(
-      filePath,
       idGenerator: _uuid.v4,
     );
     return _commitImportedGames(

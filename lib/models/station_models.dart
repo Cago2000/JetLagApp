@@ -28,6 +28,7 @@ class TrainStation {
     required this.location,
     required this.source,
     this.operatorName,
+    this.isSubwayOrLightRail = false,
   });
 
   final String id;
@@ -35,6 +36,7 @@ class TrainStation {
   final GeoPoint location;
   final StationSource source;
   final String? operatorName;
+  final bool isSubwayOrLightRail;
 
   TrainStation copyWith({
     String? id,
@@ -42,6 +44,7 @@ class TrainStation {
     GeoPoint? location,
     StationSource? source,
     String? operatorName,
+    bool? isSubwayOrLightRail,
   }) =>
       TrainStation(
         id: id ?? this.id,
@@ -49,6 +52,7 @@ class TrainStation {
         location: location ?? this.location,
         source: source ?? this.source,
         operatorName: operatorName ?? this.operatorName,
+        isSubwayOrLightRail: isSubwayOrLightRail ?? this.isSubwayOrLightRail,
       );
 
   Map<String, dynamic> toJson() => {
@@ -57,6 +61,7 @@ class TrainStation {
         'location': location.toJson(),
         'source': source.name,
         'operatorName': operatorName,
+        if (isSubwayOrLightRail) 'isSubwayOrLightRail': true,
       };
 
   factory TrainStation.fromJson(Map<String, dynamic> json) => TrainStation(
@@ -68,6 +73,7 @@ class TrainStation {
           orElse: () => StationSource.api,
         ),
         operatorName: json['operatorName'] as String?,
+        isSubwayOrLightRail: json['isSubwayOrLightRail'] as bool? ?? false,
       );
 
   @override

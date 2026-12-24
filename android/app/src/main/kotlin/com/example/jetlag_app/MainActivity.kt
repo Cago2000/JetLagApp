@@ -28,6 +28,16 @@ class MainActivity : FlutterActivity() {
         LobbySyncForegroundService.registerMethodChannel(applicationContext, flutterEngine)
     }
 
+    override fun onResume() {
+        super.onResume()
+        LobbySyncForegroundService.onMainUiResumed()
+    }
+
+    override fun onPause() {
+        LobbySyncForegroundService.onMainUiPaused()
+        super.onPause()
+    }
+
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         val changingConfig = isChangingConfigurations
         super.cleanUpFlutterEngine(flutterEngine)

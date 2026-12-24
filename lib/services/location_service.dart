@@ -18,8 +18,12 @@ class LocationResult {
 /// Thin wrapper around [Geolocator] for permission checks, one-shot GPS readings,
 /// and live background/foreground game-session GPS streams on Android & iOS.
 class LocationService {
-  /// Minimum movement before the live GPS stream reports a new position.
+  /// Minimum movement before publishing a coordinate change over the relay.
   static const int liveDistanceFilterMeters = 5;
+
+  /// Stream distance filter (0 m) so fresh GPS updates refresh local/remote
+  /// timestamps every [liveUpdateInterval] regardless of position change.
+  static const int streamDistanceFilterMeters = 0;
 
   /// Minimum time between live GPS updates on Android.
   static const Duration liveUpdateInterval = Duration(seconds: 3);
@@ -89,19 +93,17 @@ class LocationService {
   }
 
   /// Reads GPS without prompting for permissions (safe for closed-app /
-  /// headless background sync), falling back to Android's native foreground
-  /// service LocationManager if Geolocator fails without an attached Activity.
+  /// headless background sync), checking Android's continuous native foreground
+  /// service LocationManager first before falling back to Geolocator.
   Future<LocationResult> getBackgroundLocation() async {
     if (!await hasLocationPermission()) {
       return const LocationResult.failure('Location permission denied.');
     }
-    final res = await getCurrentLocation();
-    if (res.isSuccess) return res;
     final nativePoint = await BackgroundLobbyService.getBackgroundLocation();
     if (nativePoint != null) {
       return LocationResult.success(nativePoint);
     }
-    return res;
+    return getCurrentLocation();
   }
 
   /// Starts a continuous GPS stream during an active live game.
@@ -121,7 +123,7 @@ class LocationService {
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         settings = AndroidSettings(
           accuracy: LocationAccuracy.high,
-          distanceFilter: liveDistanceFilterMeters,
+          distanceFilter: streamDistanceFilterMeters,
           intervalDuration: liveUpdateInterval,
         );
       } else if (!kIsWeb &&
@@ -130,7 +132,7 @@ class LocationService {
         settings = AppleSettings(
           accuracy: LocationAccuracy.high,
           activityType: ActivityType.otherNavigation,
-          distanceFilter: liveDistanceFilterMeters,
+          distanceFilter: streamDistanceFilterMeters,
           pauseLocationUpdatesAutomatically: false,
           showBackgroundLocationIndicator: enableBackground,
           allowBackgroundLocationUpdates: enableBackground,
@@ -138,13 +140,25 @@ class LocationService {
       } else {
         settings = const LocationSettings(
           accuracy: LocationAccuracy.high,
-          distanceFilter: liveDistanceFilterMeters,
+          distanceFilter: streamDistanceFilterMeters,
         );
       }
 
-      return Geolocator.getPositionStream(locationSettings: settings).map(
-        (pos) => GeoPoint(pos.latitude, pos.longitude),
-      );
+      DateTime? lastFixAt;
+      return Geolocator.getPositionStream(locationSettings: settings)
+          .where((pos) {
+            final ts = pos.timestamp;
+            final now = DateTime.now();
+            if (now.difference(ts) > const Duration(seconds: 15)) {
+              return false;
+            }
+            if (lastFixAt != null && !ts.isAfter(lastFixAt!)) {
+              return false;
+            }
+            lastFixAt = ts;
+            return true;
+          })
+          .map((pos) => GeoPoint(pos.latitude, pos.longitude));
     } catch (_) {
       return null;
     }

@@ -304,10 +304,102 @@ class JetLagGame {
     return 'Draw ${effectiveBaseDrawCount(type) * m}, Keep ${effectiveBaseKeepCount(type) * m}';
   }
 
+  static final Expando<List<SelectedRegion>> _effectiveCityRegionsCache =
+      Expando<List<SelectedRegion>>('effectiveCityRegions');
+  static final Expando<List<List<GeoPoint>>> _effectiveRegionPolygonsCache =
+      Expando<List<List<GeoPoint>>>('effectiveRegionPolygons');
+
+  static GeoPoint _ringCentroid(List<GeoPoint> ring) {
+    var sumLat = 0.0;
+    var sumLng = 0.0;
+    for (final p in ring) {
+      sumLat += p.latitude;
+      sumLng += p.longitude;
+    }
+    return GeoPoint(sumLat / ring.length, sumLng / ring.length);
+  }
+
+  static bool _isPointInRing(GeoPoint point, List<GeoPoint> ring) {
+    if (ring.length < 3) return false;
+    var inside = false;
+    final x = point.longitude;
+    final y = point.latitude;
+    for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      final xi = ring[i].longitude;
+      final yi = ring[i].latitude;
+      final xj = ring[j].longitude;
+      final yj = ring[j].latitude;
+      final intersect = ((yi > y) != (yj > y)) &&
+          (x <
+              (xj - xi) * (y - yi) / ((yj - yi) == 0 ? 1e-12 : (yj - yi)) +
+                  xi);
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  /// Resolves the active play region into constituent city regions whenever an
+  /// aggregate non-city region (such as Ruhrgebiet) has 2+ constituent cities
+  /// loaded in [cities]. Single cities and manually selected multiple cities
+  /// remain intact; mixed selections expand only aggregate regions.
+  List<SelectedRegion> get effectiveCityRegions {
+    final cached = _effectiveCityRegionsCache[this];
+    if (cached != null) return cached;
+    if (selectedRegions.isEmpty) {
+      _effectiveCityRegionsCache[this] = const [];
+      return const [];
+    }
+    final validCities = [
+      for (final c in cities)
+        if (c.points.length >= 3) c,
+    ];
+    if (validCities.length < 2) {
+      final result = List<SelectedRegion>.unmodifiable(selectedRegions);
+      _effectiveCityRegionsCache[this] = result;
+      return result;
+    }
+    final expanded = <SelectedRegion>[];
+    final seenIds = <String>{};
+    for (final r in selectedRegions) {
+      if (r.isCityPlace || r.points.length < 3) {
+        if (seenIds.add(r.id)) expanded.add(r);
+        continue;
+      }
+      final inside = <DistrictBoundary>[];
+      for (final c in validCities) {
+        if (_isPointInRing(_ringCentroid(c.points), r.points)) {
+          inside.add(c);
+        }
+      }
+      if (inside.length >= 2) {
+        for (final c in inside) {
+          if (seenIds.add(c.id)) {
+            expanded.add(
+              SelectedRegion(
+                id: c.id,
+                name: c.name,
+                placeType: 'city',
+                points: c.points,
+              ),
+            );
+          }
+        }
+      } else {
+        if (seenIds.add(r.id)) expanded.add(r);
+      }
+    }
+    final result = List<SelectedRegion>.unmodifiable(
+      expanded.isNotEmpty ? expanded : selectedRegions,
+    );
+    _effectiveCityRegionsCache[this] = result;
+    return result;
+  }
+
   /// `true` when only a single city boundary is selected (so `Matching -> City`
   /// is not meaningful and stays hidden from Custom Questions & Question sheet).
   bool get isSingleCityRegion =>
-      selectedRegions.length == 1 && selectedRegions.first.isCityPlace;
+      effectiveCityRegions.length == 1 &&
+      effectiveCityRegions.first.isCityPlace;
 
   /// `true` when the active play region can support the `Matching -> City`
   /// question (multiple cities or an aggregate non-city region).
@@ -567,17 +659,27 @@ class JetLagGame {
       };
 
   /// All outer polygon rings that form the active play region.
+  /// When an aggregate region (e.g. Ruhrgebiet) has constituent city polygons
+  /// loaded in [cities], uses those constituent city polygons instead of a
+  /// single outer region polygon.
   List<List<GeoPoint>> get effectiveRegionPolygons {
-    if (selectedRegions.isNotEmpty) {
-      return selectedRegions
-          .where((r) => r.points.length >= 3)
-          .map((r) => r.points)
-          .toList();
+    final cached = _effectiveRegionPolygonsCache[this];
+    if (cached != null) return cached;
+    final cityRegions = effectiveCityRegions;
+    final List<List<GeoPoint>> result;
+    if (cityRegions.isNotEmpty) {
+      result = List<List<GeoPoint>>.unmodifiable(
+        cityRegions
+            .where((r) => r.points.length >= 3)
+            .map((r) => r.points),
+      );
+    } else if (gameAreaPoints.length >= 3) {
+      result = List<List<GeoPoint>>.unmodifiable([gameAreaPoints]);
+    } else {
+      result = const [];
     }
-    if (gameAreaPoints.length >= 3) {
-      return [gameAreaPoints];
-    }
-    return const [];
+    _effectiveRegionPolygonsCache[this] = result;
+    return result;
   }
 
   bool get hasGameArea => effectiveRegionPolygons.isNotEmpty;

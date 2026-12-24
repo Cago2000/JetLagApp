@@ -102,11 +102,14 @@ class _RoundTimeBonusScreenState extends State<RoundTimeBonusScreen> {
     );
 
     return Scaffold(
-      backgroundColor: isJetLag ? jetLagLightBlueTagColor : null,
+      extendBodyBehindAppBar: true,
+      backgroundColor: isJetLag ? JetLagPalette.canvas : null,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         foregroundColor: fgColor,
         elevation: 0,
+        scrolledUnderElevation: 0,
+        shape: const Border(),
         leading: widget.onReturnToMainMenu != null
             ? IconButton(
                 tooltip: 'Main Menu',
@@ -115,170 +118,227 @@ class _RoundTimeBonusScreenState extends State<RoundTimeBonusScreen> {
               )
             : null,
       ),
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 360),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      'Add time bonus',
-                      maxLines: 1,
-                      style: theme.textTheme.headlineLarge?.copyWith(
-                        fontWeight: FontWeight.w800,
-                        color: fgColor,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  SizedBox(
-                    width: 200,
-                    child: TextField(
-                      controller: _bonusCtrl,
-                      keyboardType: TextInputType.number,
-                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.titleLarge?.copyWith(
-                        color: fgColor,
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                      decoration: InputDecoration(
-                        hintText: '0',
-                        hintStyle: TextStyle(
-                          color: fgColor.withValues(alpha: 0.45),
-                        ),
-                        suffixText: 'min',
-                        suffixStyle: TextStyle(
-                          color: mutedColor,
-                          fontWeight: FontWeight.w600,
-                        ),
-                        filled: true,
-                        fillColor: isJetLag
-                            ? jetLagNavyColor
-                            : theme.colorScheme.surfaceContainerHighest
-                                .withValues(alpha: 0.5),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide(
-                            color: isJetLag
-                                ? const Color(0xFF4E6D92)
-                                : theme.colorScheme.outlineVariant,
-                          ),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide(
-                            color: isJetLag
-                                ? const Color(0xFFF57A3C)
-                                : theme.colorScheme.primary,
-                            width: 2,
-                          ),
-                        ),
-                      ),
-                      onChanged: (_) => setState(() {}),
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 28,
-                      vertical: 20,
-                    ),
-                    decoration: BoxDecoration(
+      body: TransitGridBackdrop(
+        accentColor: rankColor,
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 380),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    StatusPillBadge(
+                      label: 'ROUND COMPLETE',
                       color: isJetLag
-                          ? const Color(0xFF3E5A7A)
-                          : Colors.lightBlue.shade100,
-                      borderRadius: BorderRadius.circular(22),
-                      border: Border.all(
-                        color: isJetLag
-                            ? const Color(0xFF6080A4)
-                            : Colors.lightBlue.shade300,
-                        width: 1.5,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.16),
-                          blurRadius: 16,
-                          offset: const Offset(0, 6),
+                          ? JetLagPalette.gold
+                          : theme.colorScheme.primary,
+                      icon: Icons.flag_rounded,
+                    ),
+                    const SizedBox(height: 10),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        'Add time bonus',
+                        maxLines: 1,
+                        style: theme.textTheme.headlineLarge?.copyWith(
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -0.4,
+                          color: fgColor,
                         ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: 200,
+                      child: TextField(
+                        controller: _bonusCtrl,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                        ],
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          color: fgColor,
+                          fontWeight: FontWeight.w800,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                        decoration: InputDecoration(
+                          hintText: '0',
+                          hintStyle: TextStyle(
+                            color: fgColor.withValues(alpha: 0.45),
+                          ),
+                          suffixText: 'min',
+                          suffixStyle: TextStyle(
+                            color: mutedColor,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          filled: true,
+                          fillColor: isJetLag
+                              ? JetLagPalette.navy
+                              : theme.colorScheme.surfaceContainerHighest
+                                  .withValues(alpha: 0.5),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: BorderSide(
+                              color: isJetLag
+                                  ? JetLagPalette.borderStrong
+                                  : theme.colorScheme.outlineVariant,
+                            ),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: BorderSide(
+                              color: isJetLag
+                                  ? JetLagPalette.activeOrange
+                                  : theme.colorScheme.primary,
+                              width: 2,
+                            ),
+                          ),
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        for (final delta in const [5, 10, 15, 30])
+                          ActionChip(
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            backgroundColor: isJetLag
+                                ? JetLagPalette.navyElevated
+                                : null,
+                            side: BorderSide(
+                              color: isJetLag
+                                  ? JetLagPalette.borderStrong
+                                  : theme.colorScheme.outlineVariant,
+                            ),
+                            label: Text(
+                              '+$delta',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                color: fgColor,
+                              ),
+                            ),
+                            onPressed: () {
+                              final next = _bonusMinutes + delta;
+                              _bonusCtrl.text = '$next';
+                              setState(() {});
+                            },
+                          ),
                       ],
                     ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            JetLagGame.formatRoundDuration(
-                              totalSeconds,
-                              alwaysIncludeHours: true,
-                            ),
-                            maxLines: 1,
-                            style: theme.textTheme.displayLarge?.copyWith(
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: -0.5,
-                              color: isJetLag
-                                  ? Colors.white
-                                  : Colors.lightBlue.shade900,
-                              fontFeatures: const [FontFeature.tabularFigures()],
-                            ),
-                          ),
+                    const SizedBox(height: 20),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 24,
+                        vertical: 20,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isJetLag
+                            ? JetLagPalette.navy
+                            : Colors.lightBlue.shade100,
+                        borderRadius: BorderRadius.circular(22),
+                        border: Border.all(
+                          color: isJetLag
+                              ? rankColor.withValues(alpha: 0.55)
+                              : Colors.lightBlue.shade300,
+                          width: 1.5,
                         ),
-                        const SizedBox(height: 10),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(rankIcon, size: 19, color: rankColor),
-                            const SizedBox(width: 6),
-                            Text(
-                              '#$place',
-                              style: TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 16,
-                                color: rankColor,
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.24),
+                            blurRadius: 18,
+                            offset: const Offset(0, 8),
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const DispatchLabel('PROJECTED TOTAL'),
+                          const SizedBox(height: 6),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              JetLagGame.formatRoundDuration(
+                                totalSeconds,
+                                alwaysIncludeHours: true,
+                              ),
+                              maxLines: 1,
+                              style: theme.textTheme.displayLarge?.copyWith(
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: -0.5,
+                                color: isJetLag
+                                    ? Colors.white
+                                    : Colors.lightBlue.shade900,
                                 fontFeatures: const [
                                   FontFeature.tabularFigures(),
                                 ],
                               ),
                             ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 32),
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: Colors.red.shade700,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 24,
-                        vertical: 14,
+                          ),
+                          const DashedTicketDivider(height: 20),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(rankIcon, size: 19, color: rankColor),
+                              const SizedBox(width: 6),
+                              Text(
+                                '#$place',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 17,
+                                  color: rankColor,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
                     ),
-                    onPressed: _isSubmitting ? null : _confirmAndEndRound,
-                    icon: _isSubmitting
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.white,
-                            ),
-                          )
-                        : const Icon(Icons.flag),
-                    label: Text(_isSubmitting ? 'Saving...' : 'Finish Round'),
-                  ),
-                ],
+                    const SizedBox(height: 26),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.red.shade700,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 24,
+                            vertical: 14,
+                          ),
+                        ),
+                        onPressed: _isSubmitting ? null : _confirmAndEndRound,
+                        icon: _isSubmitting
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.flag),
+                        label:
+                            Text(_isSubmitting ? 'Saving...' : 'Finish Round'),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -313,11 +373,13 @@ class RoundBonusWaitingScreen extends StatelessWidget {
         final mutedColor =
             isJetLag ? Colors.white70 : theme.colorScheme.onSurfaceVariant;
         return Scaffold(
-          backgroundColor: isJetLag ? jetLagLightBlueTagColor : null,
+          backgroundColor: isJetLag ? JetLagPalette.canvas : null,
           appBar: AppBar(
             backgroundColor: Colors.transparent,
             foregroundColor: fgColor,
             elevation: 0,
+            scrolledUnderElevation: 0,
+            shape: const Border(),
             leading: onReturnToMainMenu != null
                 ? IconButton(
                     tooltip: 'Main Menu',
@@ -329,13 +391,14 @@ class RoundBonusWaitingScreen extends StatelessWidget {
               if (controller.lobby.enabled)
                 IconButton(
                   tooltip: 'Sync Lobby',
-                  onPressed: controller.isSyncingLobby
+                  onPressed: controller.isManualSyncingLobby
                       ? null
                       : () => controller.syncLobbyNow(
                             fetchLocationFirst: false,
                             forcePoll: true,
+                            manual: true,
                           ),
-                  icon: controller.isSyncingLobby
+                  icon: controller.isManualSyncingLobby
                       ? const SizedBox(
                           width: 18,
                           height: 18,

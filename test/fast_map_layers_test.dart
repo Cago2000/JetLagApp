@@ -1,0 +1,273 @@
+import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:jetlag_app/geometry/map_geometry_engine.dart';
+import 'package:jetlag_app/models/geo_models.dart';
+import 'package:jetlag_app/models/question_models.dart';
+import 'package:jetlag_app/models/station_models.dart';
+import 'package:jetlag_app/widgets/fast_map_layers.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  group('FastRegionScene & FastStationsLayer', () {
+    List<SelectedRegion> buildGridCities(int rows, int cols) {
+      final list = <SelectedRegion>[];
+      const baseLat = 51.38;
+      const baseLng = 6.70;
+      const dLat = 0.04;
+      const dLng = 0.06;
+      for (var r = 0; r < rows; r++) {
+        for (var c = 0; c < cols; c++) {
+          final lat0 = baseLat + r * dLat;
+          final lng0 = baseLng + c * dLng;
+          list.add(
+            SelectedRegion(
+              id: 'c_${r}_$c',
+              name: 'City_${r}_$c',
+              placeType: 'city',
+              points: [
+                GeoPoint(lat0, lng0),
+                GeoPoint(lat0, lng0 + dLng),
+                GeoPoint(lat0 + dLat, lng0 + dLng),
+                GeoPoint(lat0 + dLat, lng0),
+              ],
+            ),
+          );
+        }
+      }
+      return list;
+    }
+
+    test(
+        'FastRegionScene pre-triangulates 24-city grid, outside mask, and eliminated holes into compact GPU batches',
+        () {
+      final cities = buildGridCities(3, 8);
+      final cityPolys = [for (final c in cities) c.points];
+      final radar = RadarQuestion(
+        id: 'r1',
+        createdAt: DateTime(2026, 12, 24),
+        isActive: true,
+        center: const GeoPoint(51.44, 6.94),
+        radiusMeters: 4000,
+        isHit: false,
+      );
+      final analysis = MapGeometryEngine.analyze(
+        gameAreaOuter: cityPolys.first,
+        gameAreaPolygons: cityPolys,
+        questions: [radar],
+      );
+
+      final scene = FastRegionScene.build(
+        crs: const Epsg3857(),
+        cityRegions: cities,
+        fallbackPolygons: cityPolys,
+        analysis: analysis,
+        isJetLagTheme: true,
+        multiCityFillAlpha: 0.08,
+        singleCityFillAlpha: 0.06,
+        singleCityBorderWidth: 3.0,
+      );
+      addTearDown(scene.dispose);
+
+      expect(scene.isEmpty, isFalse);
+      expect(scene.totalTriangles, greaterThan(40));
+      // 24 cities grouped by <= 8 palette colors + 1 outside mask + 1 eliminated fill <= 10 batches
+      expect(scene.fillBatchCount, lessThanOrEqualTo(10));
+      // <= 8 city border color paths + 1 red eliminated border path <= 9 paths
+      expect(scene.borderBatchCount, lessThanOrEqualTo(9));
+    });
+
+    test('hitTestFastStation picks closest pin and respects priority', () {
+      final camera = MapCamera(
+        crs: const Epsg3857(),
+        center: const LatLng(51.45, 7.01),
+        zoom: 13.0,
+        rotation: 0.0,
+        nonRotatedSize: const Size(400, 700),
+      );
+
+      const stNormal = TrainStation(
+        id: 'st1',
+        name: 'Essen Hbf',
+        location: GeoPoint(51.4510, 7.0140),
+        source: StationSource.api,
+      );
+      const stHighlight = TrainStation(
+        id: 'st2',
+        name: 'Essen West',
+        location: GeoPoint(51.4512, 7.0142),
+        source: StationSource.api,
+      );
+      const stFar = TrainStation(
+        id: 'st3',
+        name: 'Dortmund Hbf',
+        location: GeoPoint(51.5179, 7.4593),
+        source: StationSource.api,
+      );
+
+      final pins = [
+        FastStationPin(
+          station: stNormal,
+          fillColor: Colors.teal,
+          borderColor: Colors.white,
+          borderWidth: 1.8,
+          radiusPx: 14,
+          iconSizePx: 15,
+          priority: 1,
+        ),
+        FastStationPin(
+          station: stHighlight,
+          fillColor: Colors.teal,
+          borderColor: Colors.blue,
+          borderWidth: 3.2,
+          radiusPx: 16,
+          iconSizePx: 15,
+          priority: 2,
+        ),
+        FastStationPin(
+          station: stFar,
+          fillColor: Colors.orange,
+          borderColor: Colors.white,
+          borderWidth: 1.8,
+          radiusPx: 14,
+          iconSizePx: 15,
+          priority: 1,
+        ),
+      ];
+
+      // Overlapping tap right on stNormal prefers higher-priority stHighlight.
+      final hitOverlap = hitTestFastStation(
+        camera: camera,
+        tapLatLng: const LatLng(51.4510, 7.0140),
+        pins: pins,
+      );
+      expect(hitOverlap?.id, 'st2');
+
+      // Tap far away returns null.
+      final miss = hitTestFastStation(
+        camera: camera,
+        tapLatLng: const LatLng(51.30, 6.80),
+        pins: pins,
+      );
+      expect(miss, isNull);
+
+      // Tap right on stFar returns stFar.
+      final hitFar = hitTestFastStation(
+        camera: camera,
+        tapLatLng: const LatLng(51.5179, 7.4593),
+        pins: pins,
+      );
+      expect(hitFar?.id, 'st3');
+    });
+
+    testWidgets(
+        'FastRegionOverlayLayer and FastStationsLayer render inside FlutterMap with rotation and taps',
+        (tester) async {
+      final cities = buildGridCities(2, 5);
+      final cityPolys = [for (final c in cities) c.points];
+      final analysis = MapGeometryEngine.analyze(
+        gameAreaOuter: cityPolys.first,
+        gameAreaPolygons: cityPolys,
+        questions: const [],
+      );
+      final stations = [
+        for (var i = 0; i < 60; i++)
+          TrainStation(
+            id: 's_$i',
+            name: 'Station $i',
+            location: GeoPoint(
+              51.39 + (i % 6) * 0.01,
+              6.72 + (i ~/ 6) * 0.02,
+            ),
+            source: StationSource.api,
+          ),
+      ];
+      final pins = [
+        for (final s in stations)
+          FastStationPin(
+            station: s,
+            fillColor: Colors.teal,
+            borderColor: Colors.white,
+            borderWidth: 1.8,
+            radiusPx: 14,
+            iconSizePx: 15,
+            showHidingZone: true,
+            hidingZoneFillColor: Colors.teal.withValues(alpha: 0.07),
+            hidingZoneBorderColor: Colors.teal.withValues(alpha: 0.45),
+            hidingZoneRadiusMeters: 500,
+            drawShadow: true,
+            priority: 1,
+          ),
+      ];
+
+      final mapController = MapController();
+      TrainStation? tapped;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 600,
+              child: FlutterMap(
+                mapController: mapController,
+                options: MapOptions(
+                  initialCenter: const LatLng(51.42, 6.82),
+                  initialZoom: 11.5,
+                  initialRotation: 25.0,
+                  onTap: (_, latLng) {
+                    tapped = hitTestFastStation(
+                      camera: mapController.camera,
+                      tapLatLng: latLng,
+                      pins: pins,
+                    );
+                  },
+                ),
+                children: [
+                  FastRegionOverlayLayer(
+                    cityRegions: cities,
+                    fallbackPolygons: cityPolys,
+                    analysis: analysis,
+                    isJetLagTheme: true,
+                  ),
+                  FastStationsLayer(pins: pins),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byType(FastRegionOverlayLayer), findsOneWidget);
+      expect(find.byType(FastStationsLayer), findsOneWidget);
+      // Zero Marker widgets mounted for all 60 stations!
+      expect(find.byType(MarkerLayer), findsNothing);
+
+      // Pan & rotate map repeatedly to verify zero painter errors.
+      mapController.move(const LatLng(51.43, 6.85), 12.5);
+      await tester.pump();
+      mapController.rotate(45.0);
+      await tester.pump();
+
+      // Tap directly on a visible station's screen offset (even while rotated 45 deg!).
+      final targetStation = stations.firstWhere(
+        (s) =>
+            (s.location.latitude - 51.43).abs() < 0.015 &&
+            (s.location.longitude - 6.84).abs() < 0.015,
+      );
+      final screenPt = mapController.camera.latLngToScreenOffset(
+        LatLng(
+          targetStation.location.latitude,
+          targetStation.location.longitude,
+        ),
+      );
+      final mapTopLeft = tester.getTopLeft(find.byType(FlutterMap));
+      await tester.tapAt(mapTopLeft + screenPt);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(tapped?.id, targetStation.id);
+
+      mapController.dispose();
+    });
+  });
+}

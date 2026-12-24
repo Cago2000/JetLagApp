@@ -305,10 +305,10 @@ class _LobbyPanelState extends State<LobbyPanel> {
         filled: true,
         fillColor: enabled
             ? (isDark
-                ? const Color(0xFF283A4E)
+                ? JetLagPalette.navyElevated
                 : Theme.of(context).colorScheme.surface)
             : (isDark
-                ? const Color(0xFF1A2634)
+                ? JetLagPalette.navyDeep
                 : Theme.of(context)
                     .colorScheme
                     .surfaceContainerHighest
@@ -395,7 +395,7 @@ class _LobbyPanelState extends State<LobbyPanel> {
                           height: 36,
                         ),
                         padding: EdgeInsets.zero,
-                        onPressed: controller.isSyncingLobby
+                        onPressed: controller.isManualSyncingLobby
                             ? null
                             : () async {
                                 final res =
@@ -453,7 +453,7 @@ class _LobbyPanelState extends State<LobbyPanel> {
                             vertical: 10,
                           ),
                         ),
-                        onPressed: controller.isSyncingLobby
+                        onPressed: controller.isManualSyncingLobby
                             ? null
                             : () => _joinFromInput(_roomController.text),
                         icon: const Icon(Icons.login, size: 16),
@@ -531,59 +531,149 @@ class _LobbyPanelState extends State<LobbyPanel> {
                     color: Theme.of(context).colorScheme.outlineVariant,
                   ),
                 ),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Icon(
-                      myTeamGps != null
-                          ? Icons.gps_fixed
-                          : Icons.gps_not_fixed,
-                      color: (controller.gpsSharingEnabled || myTeamGps != null)
-                          ? const Color(0xFFF57A3C)
-                          : Theme.of(context).colorScheme.outline,
-                      size: 20,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'GPS',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 13,
-                              color: Theme.of(context).colorScheme.onSurface,
+                    Row(
+                      children: [
+                        Icon(
+                          myTeamGps != null
+                              ? Icons.gps_fixed
+                              : Icons.gps_not_fixed,
+                          color: (controller.gpsSharingEnabled ||
+                                  myTeamGps != null)
+                              ? JetLagPalette.activeOrange
+                              : Theme.of(context).colorScheme.outline,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'GPS',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 13,
+                                  color:
+                                      Theme.of(context).colorScheme.onSurface,
+                                ),
+                              ),
+                              Text(
+                                myTeamGps != null
+                                    ? '${myTeamGps.location.latitude.toStringAsFixed(5)}, ${myTeamGps.location.longitude.toStringAsFixed(5)}'
+                                    : 'Share your location with the ${role.label} team.',
+                                maxLines: myTeamGps != null ? 1 : 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        if (controller.isLocating)
+                          const Padding(
+                            padding: EdgeInsets.only(right: 8),
+                            child: SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
                             ),
                           ),
-                          Text(
-                            myTeamGps != null
-                                ? '${myTeamGps.location.latitude.toStringAsFixed(5)}, ${myTeamGps.location.longitude.toStringAsFixed(5)}'
-                                : 'Share your location with the ${role.label} team.',
-                            maxLines: myTeamGps != null ? 1 : 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    if (controller.isLocating)
-                      const Padding(
-                        padding: EdgeInsets.only(right: 8),
-                        child: SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                        Switch(
+                          value: controller.gpsSharingEnabled,
+                          onChanged: controller.isLocating
+                              ? null
+                              : (v) => _toggleMyGps(v, role),
                         ),
-                      ),
-                    Switch(
-                      value: controller.gpsSharingEnabled,
-                      onChanged: controller.isLocating
-                          ? null
-                          : (v) => _toggleMyGps(v, role),
+                      ],
                     ),
+                    const SizedBox(height: 8),
+                    Divider(
+                      height: 1,
+                      thickness: 1,
+                      color: Theme.of(context)
+                          .colorScheme
+                          .outlineVariant
+                          .withValues(alpha: 0.55),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'For background & closed-app updates, enable in App Info:',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSurfaceVariant,
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                    const SizedBox(height: 5),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 5,
+                      children: [
+                        for (final hint in const [
+                          (Icons.battery_charging_full, 'Unrestricted battery'),
+                          (
+                            Icons.pause_circle_outline,
+                            'Don\'t pause activity if unused',
+                          ),
+                          (Icons.autorenew, 'Background autostart'),
+                        ])
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? JetLagPalette.navyElevated
+                                  : Theme.of(context).colorScheme.surface,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .outlineVariant,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  hint.$1,
+                                  size: 12,
+                                  color: JetLagPalette.activeOrange,
+                                ),
+                                const SizedBox(width: 4),
+                                Flexible(
+                                  child: Text(
+                                    hint.$2,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelSmall
+                                        ?.copyWith(
+                                          fontWeight: FontWeight.w600,
+                                          color: isDark
+                                              ? Colors.white
+                                              : Theme.of(context)
+                                                  .colorScheme
+                                                  .onSurface,
+                                        ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (controller.gpsSharingEnabled ||
+                        controller.isBackgroundTrackingActive) ...[
+                      const SizedBox(height: 8),
+                      const BackgroundReadinessBanner(inCard: false),
+                    ],
                   ],
                 ),
               ),
@@ -736,14 +826,12 @@ class LobbyTeamRosterSection extends StatelessWidget {
     final myRole = controller.activeGame.role;
     final myId = controller.localPlayerId;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _TeamRosterBox(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final hiderBox = _TeamRosterBox(
           title: 'Hider Team',
-          color: Theme.of(context).brightness == Brightness.dark
-              ? Colors.green.shade300
-              : Colors.green.shade700,
+          color: teamRoleColor(PlayerRole.hider, isDark: isDark),
           players: hiders,
           localPlayerId: myId,
           isMyTeam: myRole == PlayerRole.hider,
@@ -752,13 +840,10 @@ class LobbyTeamRosterSection extends StatelessWidget {
               ? () => controller.setRole(PlayerRole.hider)
               : null,
           joinLabel: 'Join Hiders',
-        ),
-        const SizedBox(height: 8),
-        _TeamRosterBox(
+        );
+        final seekerBox = _TeamRosterBox(
           title: 'Seeker Team',
-          color: Theme.of(context).brightness == Brightness.dark
-              ? Colors.blue.shade300
-              : Colors.blue.shade800,
+          color: teamRoleColor(PlayerRole.seeker, isDark: isDark),
           players: seekers,
           localPlayerId: myId,
           isMyTeam: myRole == PlayerRole.seeker,
@@ -767,8 +852,28 @@ class LobbyTeamRosterSection extends StatelessWidget {
               ? () => controller.setRole(PlayerRole.seeker)
               : null,
           joinLabel: 'Join Seekers',
-        ),
-      ],
+        );
+        if (constraints.maxWidth >= 300) {
+          return IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: hiderBox),
+                const SizedBox(width: 8),
+                Expanded(child: seekerBox),
+              ],
+            ),
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            hiderBox,
+            const SizedBox(height: 8),
+            seekerBox,
+          ],
+        );
+      },
     );
   }
 }
@@ -830,7 +935,7 @@ class LobbyRoundHistorySection extends StatelessWidget {
             : a.roundNumber.compareTo(b.roundNumber);
       });
     final totalRoundsCount = rankedEntries.length;
-    final accentColor = isDark ? const Color(0xFFF57A3C) : colorScheme.primary;
+    final accentColor = isDark ? JetLagPalette.activeOrange : colorScheme.primary;
     final borderColor = isDark
         ? Colors.white.withValues(alpha: 0.20)
         : colorScheme.outlineVariant;
@@ -1102,14 +1207,20 @@ class _TeamRosterBox extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: isMyTeam ? 0.10 : 0.04),
-        borderRadius: BorderRadius.circular(10),
+        color: isDark
+            ? Color.alphaBlend(
+                color.withValues(alpha: isMyTeam ? 0.14 : 0.05),
+                JetLagPalette.navyDeep,
+              )
+            : color.withValues(alpha: isMyTeam ? 0.10 : 0.04),
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: color.withValues(alpha: isMyTeam ? 0.6 : 0.25),
-          width: isMyTeam ? 1.6 : 1.0,
+          color: color.withValues(alpha: isMyTeam ? 0.7 : 0.28),
+          width: isMyTeam ? 1.5 : 1.0,
         ),
       ),
       child: Column(
@@ -1117,57 +1228,99 @@ class _TeamRosterBox extends StatelessWidget {
         children: [
           Row(
             children: [
-              Expanded(
-                child: Text(
-                  '$title (${players.length})',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
-                    color: color,
-                  ),
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: color,
                 ),
               ),
-              if (isMyTeam)
-                Chip(
-                  avatar: Icon(Icons.check, size: 14, color: color),
-                  label: Text(
-                    'Your Team',
+              const SizedBox(width: 6),
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    '$title (${players.length})',
                     maxLines: 1,
                     softWrap: false,
                     style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12.5,
                       color: color,
                     ),
                   ),
-                  visualDensity: VisualDensity.compact,
-                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  backgroundColor: color.withValues(alpha: 0.12),
-                  side: BorderSide(color: color.withValues(alpha: 0.35)),
-                )
-              else if (onJoinTeam != null)
-                OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          if (isMyTeam)
+            SizedBox(
+              height: 30,
+              child: Container(
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: isDark ? 0.18 : 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: color.withValues(alpha: 0.55)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.check, size: 13, color: color),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          'Your Team',
+                          maxLines: 1,
+                          softWrap: false,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            color: color,
+                          ),
+                        ),
+                      ),
                     ),
-                    minimumSize: const Size(0, 30),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ],
+                ),
+              ),
+            )
+          else if (onJoinTeam != null)
+            SizedBox(
+              height: 30,
+              child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: color,
+                  side: BorderSide(color: color.withValues(alpha: 0.55)),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
                   ),
-                  onPressed: onJoinTeam,
+                  minimumSize: const Size(0, 28),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: onJoinTeam,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
                   child: Text(
                     joinLabel,
                     maxLines: 1,
                     softWrap: false,
-                    style: const TextStyle(fontSize: 11),
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
-            ],
-          ),
-          const SizedBox(height: 6),
+              ),
+            ),
+          const DashedTicketDivider(height: 14),
           if (players.isEmpty)
             Text(
               'No players yet',
@@ -1179,73 +1332,87 @@ class _TeamRosterBox extends StatelessWidget {
             for (var i = 0; i < players.length; i++)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 3),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(
-                      players[i].hasGps
-                          ? Icons.gps_fixed
-                          : Icons.gps_not_fixed,
-                      size: 14,
-                      color: players[i].hasGps
-                          ? color
-                          : Theme.of(context).colorScheme.outline,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        players[i].id == localPlayerId
-                            ? '${players[i].displayName} (You)'
-                            : players[i].displayName,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: players[i].id == localPlayerId
-                              ? FontWeight.w700
-                              : FontWeight.w500,
+                    Row(
+                      children: [
+                        Icon(
+                          players[i].hasGps
+                              ? Icons.gps_fixed
+                              : Icons.gps_not_fixed,
+                          size: 13,
+                          color: players[i].hasGps
+                              ? color
+                              : Theme.of(context).colorScheme.outline,
                         ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    if (players[i].isHost) ...[
-                      const SizedBox(width: 4),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.teal.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: const Text(
-                          'Host',
-                          maxLines: 1,
-                          softWrap: false,
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            players[i].id == localPlayerId
+                                ? '${players[i].displayName} (You)'
+                                : players[i].displayName,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: players[i].id == localPlayerId
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                            ),
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                      ),
-                    ],
-                    if (highlightLeadHider && i == 0) ...[
-                      const SizedBox(width: 4),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.amber.withValues(alpha: 0.22),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: const Text(
-                          'Zone Picker',
-                          maxLines: 1,
-                          softWrap: false,
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                          ),
+                      ],
+                    ),
+                    if (players[i].isHost || (highlightLeadHider && i == 0)) ...[
+                      const SizedBox(height: 3),
+                      Padding(
+                        padding: const EdgeInsets.only(left: 18),
+                        child: Wrap(
+                          spacing: 4,
+                          runSpacing: 3,
+                          children: [
+                            if (players[i].isHost)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.teal.withValues(alpha: 0.16),
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                                child: const Text(
+                                  'Host',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  style: TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            if (highlightLeadHider && i == 0)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.amber.withValues(alpha: 0.22),
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                                child: const Text(
+                                  'Zone Picker',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  style: TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
                     ],

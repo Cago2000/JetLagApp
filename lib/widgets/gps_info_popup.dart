@@ -7,6 +7,22 @@ import '../models/location_info_models.dart';
 import '../state/game_controller.dart';
 import 'ui_kit.dart';
 
+/// Formats [updatedAt] relative to [now] as e.g. `12 seconds ago`.
+String formatGpsUpdatedAgo(DateTime updatedAt, {DateTime? now}) {
+  final ref = now ?? DateTime.now();
+  final rawSeconds = ref.difference(updatedAt).inSeconds;
+  final secs = rawSeconds < 0 ? 0 : rawSeconds;
+  if (secs < 60) {
+    return '$secs ${secs == 1 ? 'second' : 'seconds'} ago';
+  }
+  final mins = secs ~/ 60;
+  if (mins < 60) {
+    return '$mins ${mins == 1 ? 'minute' : 'minutes'} ago';
+  }
+  final hours = mins ~/ 60;
+  return '$hours ${hours == 1 ? 'hour' : 'hours'} ago';
+}
+
 /// Shows a small slide-up info sheet about a GPS pin at [position] (place and sea
 /// level; unavailable values are left out). [title] names whose pin it is,
 /// e.g. `Your Position (Seeker)` or `Alex (Hider)`.
@@ -16,6 +32,8 @@ Future<void> showGpsInfoPopup(
   required GeoPoint position,
   required String title,
   Color? accent,
+  DateTime? updatedAt,
+  DateTime? Function()? updatedAtProvider,
 }) =>
     showThemedBottomSheet<void>(
       context: context,
@@ -25,6 +43,8 @@ Future<void> showGpsInfoPopup(
         position: position,
         title: title,
         accent: accent,
+        updatedAt: updatedAt,
+        updatedAtProvider: updatedAtProvider,
       ),
     );
 
@@ -34,12 +54,16 @@ class _GpsInfoDialog extends StatefulWidget {
     required this.position,
     required this.title,
     this.accent,
+    this.updatedAt,
+    this.updatedAtProvider,
   });
 
   final GameController controller;
   final GeoPoint position;
   final String title;
   final Color? accent;
+  final DateTime? updatedAt;
+  final DateTime? Function()? updatedAtProvider;
 
   @override
   State<_GpsInfoDialog> createState() => _GpsInfoDialogState();
@@ -47,6 +71,23 @@ class _GpsInfoDialog extends StatefulWidget {
 
 class _GpsInfoDialogState extends State<_GpsInfoDialog> {
   bool _resolving = true;
+  Timer? _ageTicker;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.updatedAt != null || widget.updatedAtProvider != null) {
+      _ageTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _ageTicker?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -55,48 +96,63 @@ class _GpsInfoDialogState extends State<_GpsInfoDialog> {
     final accent = widget.accent ?? Colors.blue.shade700;
     final mq = MediaQuery.of(context);
     final systemBottom = mq.viewInsets.bottom > 0 ? 0.0 : mq.viewPadding.bottom;
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        16,
-        10,
-        12,
-        mq.viewInsets.bottom + systemBottom + 20,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const SheetDragHandle(),
-          SheetHeaderRow(
-            icon: Icons.my_location,
-            iconColor: isJetLag ? Colors.white : accent,
-            title: widget.title,
-            compactClose: true,
-            trailing: _resolving
-                ? Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: isJetLag ? Colors.white : null,
-                      ),
-                    ),
-                  )
-                : null,
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final effectiveUpdatedAt =
+            widget.updatedAtProvider?.call() ?? widget.updatedAt;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(
+            16,
+            10,
+            12,
+            mq.viewInsets.bottom + systemBottom + 20,
           ),
-          const SizedBox(height: 12),
-          LocationInfoRows(
-            controller: widget.controller,
-            position: widget.position,
-            emptyText: 'No details available for this position.',
-            onResolved: () {
-              if (mounted) setState(() => _resolving = false);
-            },
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const SheetDragHandle(),
+              SheetHeaderRow(
+                icon: Icons.my_location,
+                iconColor: isJetLag ? Colors.white : accent,
+                title: widget.title,
+                compactClose: true,
+                trailing: _resolving
+                    ? Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: isJetLag ? Colors.white : null,
+                          ),
+                        ),
+                      )
+                    : null,
+              ),
+              const SizedBox(height: 12),
+              if (effectiveUpdatedAt != null)
+                _InfoRow(
+                  icon: Icons.schedule,
+                  label: 'Last updated',
+                  value: formatGpsUpdatedAgo(effectiveUpdatedAt),
+                ),
+              LocationInfoRows(
+                controller: widget.controller,
+                position: widget.position,
+                emptyText: effectiveUpdatedAt == null
+                    ? 'No details available for this position.'
+                    : null,
+                onResolved: () {
+                  if (mounted) setState(() => _resolving = false);
+                },
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

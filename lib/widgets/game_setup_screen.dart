@@ -10,6 +10,7 @@ import '../services/landmark_search_service.dart';
 import '../state/game_controller.dart';
 import 'custom_questions_screen.dart';
 import 'debug_menu_sheet.dart';
+import 'fast_map_layers.dart';
 import 'map_hud_widgets.dart';
 import 'map_overlays_builder.dart';
 import 'map_tracker_tab.dart';
@@ -45,46 +46,59 @@ class SetupSectionCard extends StatelessWidget {
             Row(
               children: [
                 Container(
-                  width: 28,
-                  height: 28,
+                  width: 30,
+                  height: 24,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
                     color: badgeAccent.withValues(alpha: isDark ? 0.22 : 0.14),
-                    borderRadius: BorderRadius.circular(9),
+                    borderRadius: BorderRadius.circular(7),
                     border: Border.all(
-                      color: badgeAccent.withValues(alpha: 0.5),
+                      color: badgeAccent.withValues(alpha: 0.55),
                     ),
                   ),
-                  child: Text(
-                    stepNumber,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w800,
-                      color: isDark ? Colors.white : cs.primary,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '0$stepNumber',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.4,
+                        color: isDark ? Colors.white : cs.primary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.2,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -0.25,
                         ),
                   ),
                 ),
-                ?trailing,
+                if (trailing != null) ...[
+                  const SizedBox(width: 6),
+                  Flexible(
+                    flex: 0,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 136),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: trailing!,
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
-            Divider(
-              height: 22,
-              thickness: 1,
-              color: theme.colorScheme.outlineVariant.withValues(alpha: 0.45),
-            ),
+            const DashedTicketDivider(height: 22),
             child,
           ],
         ),
@@ -122,20 +136,23 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
   String _trackedGameId = '';
   bool _previewMapReady = false;
   late bool _loadTrainStations;
+  bool _loadSubwayLightRail = false;
   bool _loadDistricts = true;
   final Set<MeasuringCategory> _selectedLandmarkCategories = {
     MeasuringCategory.hospital,
     MeasuringCategory.museum,
     MeasuringCategory.library,
   };
-  List<List<GeoPoint>>? _cachedPreviewPolysSrc;
-  List<SelectedRegion>? _cachedPreviewRegionsSrc;
+  List<SelectedRegion>? _cachedPreviewSelectedSrc;
+  List<DistrictBoundary>? _cachedPreviewCitiesSrc;
+  List<GeoPoint>? _cachedPreviewAreaPtsSrc;
   List<TrainStation>? _cachedPreviewStationsSrc;
   bool? _cachedPreviewShowStations;
   bool? _cachedPreviewJetLag;
   List<Polygon> _cachedPreviewPolygons = const [];
   List<Polyline> _cachedPreviewPolylines = const [];
   List<Marker> _cachedPreviewMarkers = const [];
+  List<FastStationPin> _cachedPreviewStationPins = const [];
 
   @override
   void initState() {
@@ -292,7 +309,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
           final cs = theme.colorScheme;
           final isDark = theme.brightness == Brightness.dark;
           final fieldStyle = isDark ? const TextStyle(color: Colors.white) : null;
-          final fieldFill = isDark ? const Color(0xFF283A4E) : null;
+          final fieldFill = isDark ? JetLagPalette.navyElevated : null;
           final game = widget.controller.activeGame;
           final analysis = widget.controller.analysis;
           final hasArea = game.hasGameArea;
@@ -300,54 +317,74 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
           final radiusLabel =
               GeoMath.formatMeters(game.effectiveHidingZoneRadiusMeters);
           final polysSrc = game.effectiveRegionPolygons;
-          final regionsSrc = game.selectedRegions;
+          final regionsSrc = game.effectiveCityRegions;
           final stationsSrc = stations;
           final showStationsSrc = game.showStationsOnMap;
-          if (!identical(_cachedPreviewPolysSrc, polysSrc) ||
-              !identical(_cachedPreviewRegionsSrc, regionsSrc) ||
+          final useCustomBuilder = widget.mapBuilder != null;
+          if (!identical(_cachedPreviewSelectedSrc, game.selectedRegions) ||
+              !identical(_cachedPreviewCitiesSrc, game.cities) ||
+              !identical(_cachedPreviewAreaPtsSrc, game.gameAreaPoints) ||
               !identical(_cachedPreviewStationsSrc, stationsSrc) ||
               _cachedPreviewShowStations != showStationsSrc ||
               _cachedPreviewJetLag != isJetLagTheme) {
-            final hasMultipleCities = regionsSrc.length > 1;
-            _cachedPreviewPolygons = [
-              for (final poly in polysSrc)
-                Polygon(
-                  points: poly
-                      .map((p) => LatLng(p.latitude, p.longitude))
-                      .toList(),
-                  color: Colors.teal.withValues(alpha: 0.14),
-                  borderColor: hasMultipleCities
-                      ? Colors.transparent
-                      : singleCityBorderColor(isJetLagTheme: isJetLagTheme),
-                  borderStrokeWidth: hasMultipleCities ? 0 : 2.5,
-                ),
-            ];
-            _cachedPreviewPolylines =
-                buildMultiCityBorderPolylines(regionsSrc);
-            _cachedPreviewMarkers = [
-              if (showStationsSrc)
-                for (final s in stationsSrc)
-                  Marker(
-                    point: LatLng(s.location.latitude, s.location.longitude),
-                    width: 22,
-                    height: 22,
-                    child: Container(
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: stationPinColor(s, regionsSrc),
-                        shape: BoxShape.circle,
-                        border: Border.all(color: Colors.white, width: 1.5),
-                      ),
-                      child: const Icon(
-                        Icons.train,
-                        color: Colors.white,
-                        size: 12,
+            if (useCustomBuilder) {
+              final hasMultipleCities = regionsSrc.length > 1;
+              _cachedPreviewPolygons = hasMultipleCities
+                  ? buildMultiCityFillPolygons(regionsSrc, alpha: 0.14)
+                  : [
+                      for (final poly in polysSrc)
+                        Polygon(
+                          points: poly
+                              .map((p) => LatLng(p.latitude, p.longitude))
+                              .toList(),
+                          color: Colors.teal.withValues(alpha: 0.14),
+                          borderColor: singleCityBorderColor(
+                            isJetLagTheme: isJetLagTheme,
+                          ),
+                          borderStrokeWidth: 2.5,
+                        ),
+                    ];
+              _cachedPreviewPolylines =
+                  buildMultiCityBorderPolylines(regionsSrc);
+              _cachedPreviewMarkers = [
+                if (showStationsSrc)
+                  for (final s in stationsSrc)
+                    Marker(
+                      point: LatLng(s.location.latitude, s.location.longitude),
+                      width: 22,
+                      height: 22,
+                      child: Container(
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: stationPinColor(s, regionsSrc),
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.white, width: 1.5),
+                        ),
+                        child: const Icon(
+                          Icons.train,
+                          color: Colors.white,
+                          size: 12,
+                        ),
                       ),
                     ),
-                  ),
-            ];
-            _cachedPreviewPolysSrc = polysSrc;
-            _cachedPreviewRegionsSrc = regionsSrc;
+              ];
+            } else {
+              _cachedPreviewStationPins = [
+                if (showStationsSrc)
+                  for (final s in stationsSrc)
+                    FastStationPin(
+                      station: s,
+                      fillColor: stationPinColor(s, regionsSrc),
+                      borderColor: Colors.white,
+                      borderWidth: 1.5,
+                      radiusPx: 11.0,
+                      iconSizePx: 12.0,
+                    ),
+              ];
+            }
+            _cachedPreviewSelectedSrc = game.selectedRegions;
+            _cachedPreviewCitiesSrc = game.cities;
+            _cachedPreviewAreaPtsSrc = game.gameAreaPoints;
             _cachedPreviewStationsSrc = stationsSrc;
             _cachedPreviewShowStations = showStationsSrc;
             _cachedPreviewJetLag = isJetLagTheme;
@@ -356,6 +393,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
           final previewPolylines = _cachedPreviewPolylines;
           final previewCircles = const <CircleMarker>[];
           final previewMarkers = _cachedPreviewMarkers;
+          final previewStationPins = _cachedPreviewStationPins;
 
         return Scaffold(
           appBar: AppBar(
@@ -388,9 +426,11 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                 ),
             ],
           ),
-          body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-            children: [
+          body: TransitGridBackdrop(
+            showRadarRings: false,
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+              children: [
               // 1. Play Region
               SetupSectionCard(
                 stepNumber: '1',
@@ -455,10 +495,18 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                     userAgentPackageName:
                                         'com.example.jetlag_app',
                                   ),
-                                  PolygonLayer(polygons: previewPolygons),
-                                  PolylineLayer(polylines: previewPolylines),
-                                  CircleLayer(circles: previewCircles),
-                                  MarkerLayer(markers: previewMarkers),
+                                  FastRegionOverlayLayer(
+                                    cityRegions: regionsSrc,
+                                    fallbackPolygons: polysSrc,
+                                    isJetLagTheme: isJetLagTheme,
+                                    multiCityFillAlpha: 0.14,
+                                    singleCityFillAlpha: 0.14,
+                                    singleCityBorderWidth: 2.5,
+                                  ),
+                                  if (previewStationPins.isNotEmpty)
+                                    FastStationsLayer(
+                                      pins: previewStationPins,
+                                    ),
                                 ],
                               ),
                         ),
@@ -673,7 +721,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                             Icons.bolt_rounded,
                             size: 20,
                             color: game.expertModeEnabled
-                                ? const Color(0xFFF57A3C)
+                                ? JetLagPalette.activeOrange
                                 : (isDark
                                     ? Colors.white70
                                     : cs.onSurfaceVariant),
@@ -779,11 +827,13 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                         Builder(
                           builder: (context) {
                             final allSelected = _loadTrainStations &&
+                                _loadSubwayLightRail &&
                                 _loadDistricts &&
                                 _selectedLandmarkCategories.length ==
                                     LandmarkSearchService
                                         .preloadableCategories.length;
                             final noneSelected = !_loadTrainStations &&
+                                !_loadSubwayLightRail &&
                                 !_loadDistricts &&
                                 _selectedLandmarkCategories.isEmpty;
                             final selectedSet = allSelected
@@ -830,6 +880,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                           setState(() {
                                             if (pickAll) {
                                               _loadTrainStations = true;
+                                              _loadSubwayLightRail = true;
                                               _loadDistricts = true;
                                               _selectedLandmarkCategories
                                                 ..clear()
@@ -839,6 +890,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                                 );
                                             } else {
                                               _loadTrainStations = false;
+                                              _loadSubwayLightRail = false;
                                               _loadDistricts = false;
                                               _selectedLandmarkCategories
                                                   .clear();
@@ -857,9 +909,10 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                         _buildDataFilterChip(
                           cs: cs,
                           isDark: isDark,
-                          label: game.apiStations.isEmpty
-                              ? 'Train Stations'
-                              : 'Train Stations (${game.apiStations.length})',
+                          label: widget
+                                  .controller.isTrainStationsLoadedForRegion
+                              ? 'Train Stations (${widget.controller.railStationCount})'
+                              : 'Train Stations',
                           selected: _loadTrainStations,
                           isActiveNow:
                               widget.controller.regionDataCurrentAspect ==
@@ -868,6 +921,23 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                               ? null
                               : (val) =>
                                   setState(() => _loadTrainStations = val),
+                        ),
+                        const SizedBox(height: 6),
+                        _buildDataFilterChip(
+                          cs: cs,
+                          isDark: isDark,
+                          label: widget
+                                  .controller.isSubwayLightRailLoadedForRegion
+                              ? 'Subway & Light Rail (${widget.controller.subwayLightRailStationCount})'
+                              : 'Subway & Light Rail',
+                          selected: _loadSubwayLightRail,
+                          isActiveNow:
+                              widget.controller.regionDataCurrentAspect ==
+                                  'Subway & Light Rail',
+                          onSelected: widget.controller.isLoadingRegionData
+                              ? null
+                              : (val) =>
+                                  setState(() => _loadSubwayLightRail = val),
                         ),
                         const SizedBox(height: 6),
                         _buildDataFilterChip(
@@ -886,25 +956,6 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                         ),
                       ],
                     ),
-                    if (_loadTrainStations) ...[
-                      const SizedBox(height: 4),
-                      CheckboxListTile(
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        controlAffinity: ListTileControlAffinity.leading,
-                        title: Text(
-                          'Include subway & light rail stations',
-                          style: isDark
-                              ? const TextStyle(color: Colors.white)
-                              : null,
-                        ),
-                        value: widget.controller.includeSubwayAndLightRail,
-                        onChanged: widget.controller.isLoadingRegionData
-                            ? null
-                            : (val) => widget.controller
-                                .setIncludeSubwayAndLightRail(val ?? false),
-                      ),
-                    ],
                     const SizedBox(height: 10),
                     Text(
                       'Landmarks & Terrain',
@@ -976,12 +1027,19 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                     Builder(
                       builder: (context) {
                         final includeStations = _loadTrainStations;
+                        final includeSubway = _loadSubwayLightRail;
                         final selectedCount = (includeStations ? 1 : 0) +
+                            (includeSubway ? 1 : 0) +
                             (_loadDistricts ? 1 : 0) +
                             _selectedLandmarkCategories.length;
                         final missingCount = (includeStations &&
                                     !widget.controller
                                         .isTrainStationsLoadedForRegion
+                                ? 1
+                                : 0) +
+                            (includeSubway &&
+                                    !widget.controller
+                                        .isSubwayLightRailLoadedForRegion
                                 ? 1
                                 : 0) +
                             (_loadDistricts &&
@@ -1000,6 +1058,9 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                             game.cachedLandmarks.isNotEmpty ||
                             game.waterFeatures.isNotEmpty ||
                             game.hasElevationGrid ||
+                            widget.controller.isTrainStationsLoadedForRegion ||
+                            widget.controller
+                                .isSubwayLightRailLoadedForRegion ||
                             widget.controller.isDistrictsLoadedForRegion ||
                             widget.controller
                                 .isLandmarkCategoryLoadedForRegion(
@@ -1027,6 +1088,8 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                         final res = await widget.controller
                                             .loadSelectedRegionData(
                                           includeStations: includeStations,
+                                          includeSubwayAndLightRail:
+                                              includeSubway,
                                           includeDistricts: _loadDistricts,
                                           landmarkCategories:
                                               _selectedLandmarkCategories
@@ -1038,6 +1101,12 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                         if (res.stationsFetched != null) {
                                           parts.add(
                                             '${res.stationsFetched} stations',
+                                          );
+                                        }
+                                        if (res.subwayLightRailFetched !=
+                                            null) {
+                                          parts.add(
+                                            '${res.subwayLightRailFetched} subway & light rail',
                                           );
                                         }
                                         if (res.districtsFetched != null) {
@@ -1154,6 +1223,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                 ),
               ),
             ],
+          ),
           ),
           bottomNavigationBar: BottomBarSurface(
             child: Column(

@@ -107,6 +107,11 @@ Future<void> showDebugMenuSheet(
                         style: SegmentedButton.styleFrom(
                           padding: const EdgeInsets.symmetric(horizontal: 8),
                           visualDensity: VisualDensity.compact,
+                          selectedBackgroundColor: teamRoleColor(
+                            role,
+                            isDark: false,
+                          ),
+                          selectedForegroundColor: Colors.white,
                         ),
                         segments: const [
                           ButtonSegment<PlayerRole>(
@@ -195,9 +200,10 @@ Future<void> showDebugMenuSheet(
                       const SizedBox(height: 8),
                       LobbyGroupGpsTile(
                         title: 'Seeker Group GPS',
-                        color: Theme.of(ctx).brightness == Brightness.dark
-                            ? Colors.blue.shade300
-                            : Colors.blue.shade800,
+                        color: teamRoleColor(
+                          PlayerRole.seeker,
+                          isDark: Theme.of(ctx).brightness == Brightness.dark,
+                        ),
                         reading: readingForTeam(PlayerRole.seeker, seekerGps),
                         isMyRole: role == PlayerRole.seeker,
                         onSelectRole: () => controller.setRole(
@@ -214,9 +220,10 @@ Future<void> showDebugMenuSheet(
                       const SizedBox(height: 8),
                       LobbyGroupGpsTile(
                         title: 'Hider Group GPS',
-                        color: Theme.of(ctx).brightness == Brightness.dark
-                            ? Colors.green.shade300
-                            : Colors.green.shade700,
+                        color: teamRoleColor(
+                          PlayerRole.hider,
+                          isDark: Theme.of(ctx).brightness == Brightness.dark,
+                        ),
                         reading: readingForTeam(PlayerRole.hider, hiderGps),
                         isMyRole: role == PlayerRole.hider,
                         onSelectRole: () => controller.setRole(

@@ -201,7 +201,10 @@ mixin _GameControllerLobby on _GameControllerBase {
       _lastAppliedControlTs = event.ts;
     }
     final l = _activeGame.lobby;
-    if (!l.enabled || !l.liveSyncEnabled || l.roomCode.trim().isEmpty) {
+    if (!l.enabled ||
+        !l.liveSyncEnabled ||
+        l.roomCode.trim().isEmpty ||
+        l.relayBaseUrl.trim().isEmpty) {
       return const LobbyPublishResult.success();
     }
     if (_isLobbyBackedOff) {
@@ -346,25 +349,59 @@ mixin _GameControllerLobby on _GameControllerBase {
       roomCode: nextCode,
       liveSyncEnabled: true,
     );
-    final res = await publishGameSetupToLobby();
+    final res = await publishGameSetupToLobby(manual: true);
     if (res.isSuccess && !_isDisposed) {
       await publishLobbyPresence(force: true);
     }
     return res;
   }
 
+  /// Normalizes a user-entered Firebase RTDB / relay base URL cleanly.
+  static String normalizeRelayUrlInput(String rawUrl) {
+    var trimmed = rawUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (trimmed.endsWith('/.json')) {
+      trimmed = trimmed.substring(0, trimmed.length - 6);
+    } else if (trimmed.endsWith('.json')) {
+      trimmed = trimmed.substring(0, trimmed.length - 5);
+    }
+    return trimmed.replaceAll(RegExp(r'/+$'), '');
+  }
+
   /// Persists the preferred sync server URL (e.g. a Firebase Realtime Database
   /// URL like `https://my-app-default-rtdb.europe-west1.firebasedatabase.app`)
-  /// and applies it immediately to the active game.
+  /// and applies it immediately to the active game and any unconfigured local slots.
   Future<void> setDefaultRelayBaseUrl(String rawUrl) async {
-    final trimmed = rawUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final cleaned = normalizeRelayUrlInput(rawUrl);
     final effective =
-        trimmed.isEmpty ? GameLobbyState.defaultRelayBaseUrl : trimmed;
+        cleaned.isEmpty ? GameLobbyState.defaultRelayBaseUrl : cleaned;
     _defaultRelayBaseUrl = effective;
     await _storage.saveDefaultRelayUrl(
       effective == GameLobbyState.defaultRelayBaseUrl ? '' : effective,
     );
-    await updateLobbyConfig(relayBaseUrl: effective);
+    _games = _games.map((g) {
+      if (g.id == _activeGame.id ||
+          g.lobby.relayBaseUrl.trim().isEmpty ||
+          g.lobby.relayBaseUrl == GameLobbyState.defaultRelayBaseUrl) {
+        return g.copyWith(
+          lobby: g.lobby.copyWith(relayBaseUrl: effective),
+        );
+      }
+      return g;
+    }).toList();
+    await updateLobbyConfig(
+      relayBaseUrl: effective,
+      liveSyncEnabled: effective.isNotEmpty && _activeGame.lobby.enabled
+          ? true
+          : null,
+    );
+    if (effective.isNotEmpty &&
+        _activeGame.lobby.enabled &&
+        _activeGame.lobby.isHost &&
+        _activeGame.phase != GamePhase.setup &&
+        _activeGame.phase != GamePhase.gameOver) {
+      _hasPendingSetupPublish = true;
+      _hasPendingPresencePublish = true;
+    }
   }
 
   Future<LobbyPublishResult> hostLobby({
@@ -378,11 +415,18 @@ mixin _GameControllerLobby on _GameControllerBase {
         : (existing.isNotEmpty
             ? existing
             : LobbySyncService.generateRoomCode());
+    final activeRelay = _activeGame.lobby.relayBaseUrl.trim();
     final effectiveRelay =
-        _activeGame.lobby.relayBaseUrl == GameLobbyState.defaultRelayBaseUrl &&
-                _defaultRelayBaseUrl != GameLobbyState.defaultRelayBaseUrl
+        (activeRelay.isEmpty || activeRelay == GameLobbyState.defaultRelayBaseUrl) &&
+                _defaultRelayBaseUrl.trim().isNotEmpty
             ? _defaultRelayBaseUrl
             : null;
+    final resolvedRelay = effectiveRelay ?? activeRelay;
+    if (publishSetup && resolvedRelay.isEmpty) {
+      return const LobbyPublishResult.failure(
+        'Set your Firebase Realtime Database URL in Settings first.',
+      );
+    }
     await updateLobbyConfig(
       enabled: true,
       isHost: true,
@@ -393,7 +437,7 @@ mixin _GameControllerLobby on _GameControllerBase {
     if (!publishSetup) {
       return const LobbyPublishResult.success();
     }
-    final res = await publishGameSetupToLobby();
+    final res = await publishGameSetupToLobby(manual: true);
     if (res.isSuccess && !_isDisposed) {
       await publishLobbyPresence(force: true);
     }
@@ -409,11 +453,18 @@ mixin _GameControllerLobby on _GameControllerBase {
     if (clean.isEmpty) {
       return const GameImportResult.failure('Enter the host room code first.');
     }
+    final activeRelay = _activeGame.lobby.relayBaseUrl.trim();
     final effectiveRelay =
-        _activeGame.lobby.relayBaseUrl == GameLobbyState.defaultRelayBaseUrl &&
-                _defaultRelayBaseUrl != GameLobbyState.defaultRelayBaseUrl
+        (activeRelay.isEmpty || activeRelay == GameLobbyState.defaultRelayBaseUrl) &&
+                _defaultRelayBaseUrl.trim().isNotEmpty
             ? _defaultRelayBaseUrl
             : null;
+    final resolvedRelay = effectiveRelay ?? activeRelay;
+    if (resolvedRelay.isEmpty) {
+      return const GameImportResult.failure(
+        'Set your Firebase Realtime Database URL in Settings or use a host invite link.',
+      );
+    }
     if (role != null && role != _activeGame.role) {
       await _updateActiveGame(_activeGame.copyWith(role: role));
     }
@@ -523,7 +574,7 @@ mixin _GameControllerLobby on _GameControllerBase {
         enabled: true,
         isHost: false,
         playerName: playerName,
-        relayBaseUrl: relayBaseUrl,
+        relayBaseUrl: effectiveRelay,
       );
     }
 
@@ -564,11 +615,24 @@ mixin _GameControllerLobby on _GameControllerBase {
   /// Joins the lobby from a scanned/opened invite link. If a game is already
   /// running, the join happens in a temporary game so the running game
   /// is restored untouched when the join fails.
-  Future<GameImportResult> joinLobbyFromInvite(LobbyInvite invite) =>
-      joinLobbyFromCode(
-        invite.roomCode,
-        relayBaseUrl: invite.relayBaseUrl,
-      );
+  Future<GameImportResult> joinLobbyFromInvite(LobbyInvite invite) async {
+    final res = await joinLobbyFromCode(
+      invite.roomCode,
+      relayBaseUrl: invite.relayBaseUrl,
+    );
+    if (res.isSuccess &&
+        !_isDisposed &&
+        _defaultRelayBaseUrl.trim().isEmpty &&
+        invite.relayBaseUrl != null &&
+        invite.relayBaseUrl!.trim().isNotEmpty) {
+      final cleaned = normalizeRelayUrlInput(invite.relayBaseUrl!);
+      if (cleaned.isNotEmpty) {
+        _defaultRelayBaseUrl = cleaned;
+        await _storage.saveDefaultRelayUrl(cleaned);
+      }
+    }
+    return res;
+  }
 
   bool _isActiveLobbyGame(JetLagGame g) =>
       g.lobby.enabled &&
@@ -579,6 +643,7 @@ mixin _GameControllerLobby on _GameControllerBase {
 
   /// All active live lobbies stored on this device, ordered newest first so
   /// index 0 is the most recently updated lobby.
+  @override
   List<JetLagGame> get activeLobbyGames {
     final active = _games.where(_isActiveLobbyGame).toList()
       ..sort((a, b) {
@@ -632,7 +697,10 @@ mixin _GameControllerLobby on _GameControllerBase {
   Future<void> _publishLeaveForGame(JetLagGame target) async {
     final l = target.lobby;
     final roomCode = LobbySyncService.normalizeRoomCode(l.roomCode);
-    final wasLive = l.enabled && l.liveSyncEnabled && roomCode.isNotEmpty;
+    final wasLive = l.enabled &&
+        l.liveSyncEnabled &&
+        roomCode.isNotEmpty &&
+        l.relayBaseUrl.trim().isNotEmpty;
     final myId = l.localPlayerId.trim().isNotEmpty
         ? l.localPlayerId
         : _lobbyClientId;
@@ -671,6 +739,15 @@ mixin _GameControllerLobby on _GameControllerBase {
       const Duration(seconds: 2),
       onTimeout: () => const <LobbyPublishResult>[],
     );
+    await _lobbySyncService
+        .removeRoomMembership(
+          roomCode: roomCode,
+          relayBaseUrl: l.relayBaseUrl,
+        )
+        .timeout(
+          const Duration(seconds: 2),
+          onTimeout: () => const LobbyPublishResult.success(),
+        );
   }
 
   /// Leaves any active lobby stored on this device by its [gameId].
@@ -688,6 +765,10 @@ mixin _GameControllerLobby on _GameControllerBase {
     _games = _games.where((g) => g.id != gameId).toList();
     if (_stashedRunningGameId == gameId) {
       _stashedRunningGameId = null;
+    }
+    _syncLobbyTicker();
+    if (!_shouldRunBackgroundLocationTracking) {
+      await _stopBackgroundLocationTracking();
     }
     await _persist();
     notifyListeners();
@@ -728,7 +809,7 @@ mixin _GameControllerLobby on _GameControllerBase {
 
     final clean = JetLagGame.createDefault(
       id: _uuid.v4(),
-      name: 'Game 1 (Medium)',
+      name: 'Game 1',
       size: leavingGame.size,
       customHidingPeriodMinutes: leavingGame.customHidingPeriodMinutes,
       customHidingZoneRadiusMeters: leavingGame.customHidingZoneRadiusMeters,
@@ -862,6 +943,8 @@ mixin _GameControllerLobby on _GameControllerBase {
     required PlayerRole team,
     required GeoPoint location,
     required String playerName,
+    String? senderId,
+    bool recordOwnPublish = true,
   }) async {
     if (_isLobbyBackedOff) {
       final secsLeft =
@@ -872,23 +955,47 @@ mixin _GameControllerLobby on _GameControllerBase {
         retryAfterSeconds: secsLeft,
       );
     }
-    final res = await _lobbySyncService.publishGroupLocation(
-      roomCode: lobby.roomCode,
-      team: team,
-      location: location,
-      playerName: playerName,
-      relayBaseUrl: lobby.relayBaseUrl,
-    );
-    if (_isDisposed) return res;
-    if (res.isSuccess) {
-      if (team == _activeGame.role) {
-        _recordPublishedLocation(lobby.roomCode, team, location);
+    final fixAt = _lastLocationFetchedAt ?? DateTime.now();
+    final cacheKey = _publishCacheKey(lobby.roomCode, team);
+    final trackInFlight = recordOwnPublish && team == _activeGame.role;
+    if (trackInFlight) {
+      if (_inFlightGpsPublishKeys.contains(cacheKey)) {
+        return const LobbyPublishResult.success();
       }
-    } else if (res.isRateLimited) {
-      _applyLobbyRateLimit(res.retryAfterSeconds);
-      notifyListeners();
+      _inFlightGpsPublishKeys.add(cacheKey);
     }
-    return res;
+    try {
+      final res = await _lobbySyncService.publishGroupLocation(
+        roomCode: lobby.roomCode,
+        team: team,
+        location: location,
+        playerName: playerName,
+        senderId: senderId ??
+            (lobby.localPlayerId.trim().isNotEmpty
+                ? lobby.localPlayerId
+                : _lobbyClientId),
+        relayBaseUrl: lobby.relayBaseUrl,
+      );
+      if (_isDisposed) return res;
+      if (res.isSuccess) {
+        if (trackInFlight) {
+          _recordPublishedLocation(
+            lobby.roomCode,
+            team,
+            location,
+            fixAt: fixAt,
+          );
+        }
+      } else if (res.isRateLimited) {
+        _applyLobbyRateLimit(res.retryAfterSeconds);
+        notifyListeners();
+      }
+      return res;
+    } finally {
+      if (trackInFlight) {
+        _inFlightGpsPublishKeys.remove(cacheKey);
+      }
+    }
   }
 
   @override
@@ -902,6 +1009,7 @@ mixin _GameControllerLobby on _GameControllerBase {
       location: location,
       updatedAt: DateTime.now(),
       updatedBy: sender ?? '${team.label} Group',
+      senderId: sender == 'Mock Debug' ? 'mock_debug' : localPlayerId,
     );
     final rawNext = team == PlayerRole.seeker
         ? _activeGame.lobby.copyWith(seekerGroupGps: reading)
@@ -925,6 +1033,7 @@ mixin _GameControllerLobby on _GameControllerBase {
         nextLobby.liveSyncEnabled &&
         nextLobby.roomCode.trim().isNotEmpty &&
         (team != _activeGame.role ||
+            sender == 'Mock Debug' ||
             _shouldPublishLocation(nextLobby.roomCode, team, location))) {
       unawaited(
         _publishGroupLocationWithBackoff(
@@ -932,6 +1041,8 @@ mixin _GameControllerLobby on _GameControllerBase {
           team: team,
           location: location,
           playerName: reading.updatedBy,
+          senderId: reading.senderId,
+          recordOwnPublish: sender != 'Mock Debug',
         ),
       );
     }
@@ -962,30 +1073,101 @@ mixin _GameControllerLobby on _GameControllerBase {
     );
   }
 
+  static String _publishCacheKey(String roomCode, PlayerRole team) =>
+      '${LobbySyncService.normalizeRoomCode(roomCode)}|${team.name}';
+
   @override
-  bool _shouldPublishLocation(String roomCode, PlayerRole team, GeoPoint point) {
-    final now = DateTime.now();
-    if (_lastPublishedRoomCode != roomCode ||
-        _lastPublishedTeam != team ||
-        _lastPublishedLocation == null ||
-        _lastPublishedAt == null) {
-      return true;
-    }
-    if (now.difference(_lastPublishedAt!) >= const Duration(seconds: 45)) {
-      return true;
-    }
-    return GeoMath.haversineMeters(_lastPublishedLocation!, point) >= 10.0;
+  bool _isTeamPinOwnedByOtherActiveTeammate(
+    GameLobbyState lobby,
+    PlayerRole team, {
+    String? senderIdOverride,
+  }) {
+    final pin = team == PlayerRole.seeker
+        ? lobby.seekerGroupGps
+        : lobby.hiderGroupGps;
+    final ownerId = senderIdOverride ?? pin?.senderId ?? '';
+    final myId = lobby.localPlayerId.trim().isNotEmpty
+        ? lobby.localPlayerId
+        : localPlayerId;
+    if (ownerId.isEmpty || ownerId == myId) return false;
+    final isSameTeamTeammate = lobby.players.any(
+      (p) => p.id == ownerId && p.id != myId && p.role == team,
+    );
+    if (!isSameTeamTeammate || pin == null) return false;
+    return DateTime.now().difference(pin.updatedAt) <=
+        const Duration(seconds: 15);
   }
 
+  @override
+  bool _shouldPublishLocation(
+    String roomCode,
+    PlayerRole team,
+    GeoPoint point, {
+    GameLobbyState? lobbyOverride,
+    String? relayBaseUrl,
+    String? currentPinSenderId,
+  }) {
+    final cacheKey = _publishCacheKey(roomCode, team);
+    if (_inFlightGpsPublishKeys.contains(cacheKey)) {
+      return false;
+    }
+    final now = DateTime.now();
+    final prev = _lastPublishedByRoomKey[cacheKey];
+    if (prev == null) {
+      return true;
+    }
+    final lobby = lobbyOverride ?? _activeGame.lobby;
+    final isFirebase = LobbySyncService.isFirebaseUrl(
+      relayBaseUrl ?? lobby.relayBaseUrl,
+    );
+    final elapsed = now.difference(prev.at);
+    final distMeters = GeoMath.haversineMeters(prev.point, point);
+    if (distMeters >= 5.0 && elapsed >= const Duration(seconds: 3) && isFirebase) {
+      return true;
+    }
+    if (distMeters >= 10.0) {
+      return true;
+    }
+    // Stationary timestamp refresh: publish every ~4s when a genuinely newer
+    // GPS fix arrived since the previous publish, unless another active
+    // teammate on the SAME team currently owns the team pin (within 15s).
+    // Non-teammate overrides (e.g. opposing team Pick Map) or stale session
+    // senderIds are reclaimed on the next 4s cycle so open-app GPS never stalls.
+    if (isFirebase && elapsed >= const Duration(seconds: 4)) {
+      final lastFix = _lastLocationFetchedAt;
+      final hasFresherFix = lastFix != null &&
+          lastFix.isAfter(prev.at) &&
+          now.difference(lastFix) <= const Duration(seconds: 15);
+      final ownedByOtherActiveTeammate = _isTeamPinOwnedByOtherActiveTeammate(
+        lobby,
+        team,
+        senderIdOverride: currentPinSenderId,
+      );
+      if (hasFresherFix && !ownedByOtherActiveTeammate) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @override
   void _recordPublishedLocation(
     String roomCode,
     PlayerRole team,
-    GeoPoint point,
-  ) {
-    _lastPublishedRoomCode = roomCode;
-    _lastPublishedTeam = team;
-    _lastPublishedLocation = point;
-    _lastPublishedAt = DateTime.now();
+    GeoPoint point, {
+    DateTime? fixAt,
+  }) {
+    _lastPublishedByRoomKey[_publishCacheKey(roomCode, team)] = (
+      point: point,
+      at: fixAt ?? DateTime.now(),
+    );
+    unawaited(
+      BackgroundLobbyService.markDartLocationPublished(
+        roomCode: roomCode,
+        team: team.name,
+        location: point,
+      ),
+    );
   }
 
   @override
@@ -1000,14 +1182,40 @@ mixin _GameControllerLobby on _GameControllerBase {
         'Lobby rate-limited (HTTP 429). Retrying automatically in ${delaySecs}s.';
   }
 
+  Future<T> _runWithManualSyncFlag<T>(
+    bool manual,
+    Future<T> Function() action,
+  ) async {
+    if (!manual) return action();
+    _manualLobbySyncDepth += 1;
+    _lobbySyncError = null;
+    _notifyWithoutOverlayInvalidation();
+    try {
+      return await action();
+    } finally {
+      if (_manualLobbySyncDepth > 0) {
+        _manualLobbySyncDepth -= 1;
+      }
+      if (!_isDisposed) {
+        notifyListeners();
+      }
+    }
+  }
+
   Future<LobbyPollResult> _pollLobbyRaw({
     bool fetchLocationFirst = true,
     bool forcePoll = false,
     String? since,
+    bool manual = false,
   }) async {
     if (!_activeGame.lobby.enabled ||
         _activeGame.lobby.roomCode.trim().isEmpty) {
       return const LobbyPollResult.failure('Enable Lobby & set a room code first.');
+    }
+    if (_activeGame.lobby.relayBaseUrl.trim().isEmpty) {
+      return const LobbyPollResult.failure(
+        'Set your Firebase Realtime Database URL in Settings first.',
+      );
     }
 
     final now = DateTime.now();
@@ -1022,34 +1230,39 @@ mixin _GameControllerLobby on _GameControllerBase {
       );
     }
 
+    final hadSyncError = _lobbySyncError != null;
     _isSyncingLobby = true;
     _lobbySyncError = null;
     if (forcePoll) {
       _lobbyBackoffUntil = null;
     }
-    _notifyWithoutOverlayInvalidation();
-
-    final flushFailure = await _flushPendingLobbyOutbound();
-    if (flushFailure != null) return flushFailure;
-
-    if (fetchLocationFirst) {
-      final locFailure = await _republishLocationForSync();
-      if (locFailure != null) return locFailure;
+    if (manual || hadSyncError) {
+      _notifyWithoutOverlayInvalidation();
     }
 
-    final overlapSince = _lastPollUnixSeconds != null
-        ? (_lastPollUnixSeconds! > 10 ? _lastPollUnixSeconds! - 10 : 0)
-            .toString()
-        : '30m';
-    _pollStartedQuestionsEpoch = _localQuestionsMutationEpoch;
-    final poll = await _lobbySyncService.pollRoom(
-      roomCode: _activeGame.lobby.roomCode,
-      relayBaseUrl: _activeGame.lobby.relayBaseUrl,
-      since: since ?? overlapSince,
-    );
-    if (_isDisposed) return poll;
-    _isSyncingLobby = false;
-    return poll;
+    try {
+      final flushFailure = await _flushPendingLobbyOutbound();
+      if (flushFailure != null) return flushFailure;
+
+      if (fetchLocationFirst) {
+        final locFailure = await _republishLocationForSync();
+        if (locFailure != null) return locFailure;
+      }
+
+      final overlapSince = _lastPollUnixSeconds != null
+          ? (_lastPollUnixSeconds! > 10 ? _lastPollUnixSeconds! - 10 : 0)
+              .toString()
+          : '30m';
+      _pollStartedQuestionsEpoch = _localQuestionsMutationEpoch;
+      final poll = await _lobbySyncService.pollRoom(
+        roomCode: _activeGame.lobby.roomCode,
+        relayBaseUrl: _activeGame.lobby.relayBaseUrl,
+        since: since ?? overlapSince,
+      );
+      return poll;
+    } finally {
+      _isSyncingLobby = false;
+    }
   }
 
   @override
@@ -1057,56 +1270,60 @@ mixin _GameControllerLobby on _GameControllerBase {
     bool fetchLocationFirst = true,
     bool forcePoll = false,
     String? since,
-  }) async {
-    final sessionEpoch = _lobbySessionEpoch;
-    final poll = await _pollLobbyRaw(
-      fetchLocationFirst: fetchLocationFirst,
-      forcePoll: forcePoll,
-      since: since,
-    );
-    if (_isDisposed ||
-        sessionEpoch != _lobbySessionEpoch ||
-        !_activeGame.lobby.enabled) {
-      _isSyncingLobby = false;
-      return poll;
-    }
-
-    if (poll.isSuccess) {
-      await _applySuccessfulLobbyPoll(
-        poll,
-        ignoreStaleQuestions:
-            _localQuestionsMutationEpoch != _pollStartedQuestionsEpoch,
+    bool manual = false,
+  }) {
+    return _runWithManualSyncFlag(manual, () async {
+      final sessionEpoch = _lobbySessionEpoch;
+      final poll = await _pollLobbyRaw(
+        fetchLocationFirst: fetchLocationFirst,
+        forcePoll: forcePoll,
+        since: since,
+        manual: manual,
       );
-      _awaitingInitialLobbyQuestionPull = false;
-    } else if (poll.isRateLimited) {
-      _awaitingInitialLobbyQuestionPull = false;
-      _applyLobbyRateLimit(poll.retryAfterSeconds);
-    } else {
-      _awaitingInitialLobbyQuestionPull = false;
-      _lobbySyncError = poll.errorMessage;
-    }
+      if (_isDisposed ||
+          sessionEpoch != _lobbySessionEpoch ||
+          !_activeGame.lobby.enabled) {
+        _isSyncingLobby = false;
+        return poll;
+      }
 
-    if (!_isDisposed &&
-        _activeGame.questions.any(
-          (q) =>
-              q.answerAvailableAtEpochMs != null &&
-              DateTime.now().millisecondsSinceEpoch >=
-                  q.answerAvailableAtEpochMs!,
-        )) {
-      await revealPendingQuestionAnswersNow();
-    }
+      if (poll.isSuccess) {
+        await _applySuccessfulLobbyPoll(
+          poll,
+          ignoreStaleQuestions:
+              _localQuestionsMutationEpoch != _pollStartedQuestionsEpoch,
+        );
+        _awaitingInitialLobbyQuestionPull = false;
+      } else if (poll.isRateLimited) {
+        _awaitingInitialLobbyQuestionPull = false;
+        _applyLobbyRateLimit(poll.retryAfterSeconds);
+      } else {
+        _awaitingInitialLobbyQuestionPull = false;
+        _lobbySyncError = poll.errorMessage;
+      }
 
-    notifyListeners();
-    if (_firebaseResyncPending &&
-        !_isDisposed &&
-        sessionEpoch == _lobbySessionEpoch &&
-        _activeGame.lobby.enabled &&
-        !_isSyncingLobby &&
-        !_isLobbyBackedOff) {
-      _firebaseResyncPending = false;
-      unawaited(syncLobbyNow(fetchLocationFirst: false));
-    }
-    return poll;
+      if (!_isDisposed &&
+          _activeGame.questions.any(
+            (q) =>
+                q.answerAvailableAtEpochMs != null &&
+                DateTime.now().millisecondsSinceEpoch >=
+                    q.answerAvailableAtEpochMs!,
+          )) {
+        await revealPendingQuestionAnswersNow();
+      }
+
+      notifyListeners();
+      if (_firebaseResyncPending &&
+          !_isDisposed &&
+          sessionEpoch == _lobbySessionEpoch &&
+          _activeGame.lobby.enabled &&
+          !_isSyncingLobby &&
+          !_isLobbyBackedOff) {
+        _firebaseResyncPending = false;
+        unawaited(syncLobbyNow(fetchLocationFirst: false));
+      }
+      return poll;
+    });
   }
 
   LobbyPollResult _abortSyncRateLimited(
@@ -1191,9 +1408,12 @@ mixin _GameControllerLobby on _GameControllerBase {
       return null;
     }
     _syncBackgroundLocationTracking();
+    final staleThreshold =
+        LobbySyncService.isFirebaseUrl(_activeGame.lobby.relayBaseUrl)
+            ? const Duration(seconds: 4)
+            : const Duration(seconds: 30);
     final isStale = _lastLocationFetchedAt == null ||
-        DateTime.now().difference(_lastLocationFetchedAt!) >=
-            const Duration(seconds: 30);
+        DateTime.now().difference(_lastLocationFetchedAt!) >= staleThreshold;
     final needsFreshFetch = !_useMockGps &&
         (_currentLocation == null ||
             (_shouldRunBackgroundLocationTracking && isStale));
@@ -1202,27 +1422,51 @@ mixin _GameControllerLobby on _GameControllerBase {
         : (currentLocation ?? await fetchCurrentLocation(silent: true));
     if (loc == null) return null;
 
-    await _recordOwnGroupLocation(loc, publishIfLive: false);
-    if (!_shouldPublishLocation(
+    await _broadcastToSecondaryOpenLobbies(loc);
+    final currentPin = _activeGame.role == PlayerRole.seeker
+        ? _activeGame.lobby.seekerGroupGps
+        : _activeGame.lobby.hiderGroupGps;
+    final shouldPublish = _shouldPublishLocation(
       _activeGame.lobby.roomCode,
       _activeGame.role,
       loc,
-    )) {
+      currentPinSenderId: currentPin?.senderId,
+    );
+    await _recordOwnGroupLocation(
+      loc,
+      publishIfLive: false,
+      forceUpdateLocal: shouldPublish,
+    );
+    if (!shouldPublish) {
       return null;
     }
 
-    final pub = await _lobbySyncService.publishGroupLocation(
-      roomCode: _activeGame.lobby.roomCode,
-      team: _activeGame.role,
-      location: loc,
-      playerName: _activeGame.lobby.playerName,
-      relayBaseUrl: _activeGame.lobby.relayBaseUrl,
+    final fixAt = _lastLocationFetchedAt ?? DateTime.now();
+    final cacheKey = _publishCacheKey(
+      _activeGame.lobby.roomCode,
+      _activeGame.role,
     );
+    if (_inFlightGpsPublishKeys.contains(cacheKey)) return null;
+    _inFlightGpsPublishKeys.add(cacheKey);
+    final LobbyPublishResult pub;
+    try {
+      pub = await _lobbySyncService.publishGroupLocation(
+        roomCode: _activeGame.lobby.roomCode,
+        team: _activeGame.role,
+        location: loc,
+        playerName: _activeGame.lobby.playerName,
+        senderId: localPlayerId,
+        relayBaseUrl: _activeGame.lobby.relayBaseUrl,
+      );
+    } finally {
+      _inFlightGpsPublishKeys.remove(cacheKey);
+    }
     if (pub.isSuccess) {
       _recordPublishedLocation(
         _activeGame.lobby.roomCode,
         _activeGame.role,
         loc,
+        fixAt: fixAt,
       );
       return null;
     }
@@ -1393,6 +1637,9 @@ mixin _GameControllerLobby on _GameControllerBase {
               .firstOrNull;
           if (!joinedAfterRoundOver && selfEntry != null) {
             nextRole = selfEntry.role;
+          }
+          if (!joinedAfterRoundOver && nextLobby.joinedMidRound) {
+            nextLobby = nextLobby.copyWith(joinedMidRound: false);
           }
           final newerJoiners = [
             for (final p in nextLobby.players)
@@ -1764,9 +2011,16 @@ mixin _GameControllerLobby on _GameControllerBase {
     if (nextLobby.enabled &&
         nextLobby.liveSyncEnabled &&
         !prevLocalIsHost &&
-        nextLobby.isHost &&
-        _hasPendingPresencePublish) {
-      unawaited(publishLobbyPresence(force: true));
+        nextLobby.isHost) {
+      unawaited(
+        _lobbySyncService.claimFirebaseRoomAsHost(
+          roomCode: nextLobby.roomCode,
+          relayBaseUrl: nextLobby.relayBaseUrl,
+        ),
+      );
+      if (_hasPendingPresencePublish) {
+        unawaited(publishLobbyPresence(force: true));
+      }
     }
     _syncBackgroundLocationTracking();
     _awaitingInitialLobbyQuestionPull = false;
@@ -2024,138 +2278,152 @@ mixin _GameControllerLobby on _GameControllerBase {
   }
 
   @override
-  Future<LobbyPublishResult> publishGameSetupToLobby() async {
-    if (!_activeGame.lobby.enabled ||
-        _activeGame.lobby.roomCode.trim().isEmpty) {
-      _hasPendingSetupPublish = false;
-      return const LobbyPublishResult.failure(
-        'Enable Lobby & set a room code first.',
-      );
-    }
-    if (_isLobbyBackedOff) {
-      _hasPendingSetupPublish = true;
-      final secsLeft =
-          _lobbyBackoffUntil!.difference(DateTime.now()).inSeconds + 1;
-      return LobbyPublishResult.failure(
-        'Lobby rate-limited (HTTP 429). Retrying in ${secsLeft}s.',
-        isRateLimited: true,
-        retryAfterSeconds: secsLeft,
-      );
-    }
-    final wasSyncing = _isSyncingLobby;
-    _isSyncingLobby = true;
-    _lobbySyncError = null;
-    notifyListeners();
-
-    final res = await _lobbySyncService.publishGameSetup(
-      roomCode: _activeGame.lobby.roomCode,
-      game: _activeGame,
-      relayBaseUrl: _activeGame.lobby.relayBaseUrl,
-    );
-    if (_isDisposed) return res;
-    _isSyncingLobby = wasSyncing;
-    if (!res.isSuccess) {
-      _hasPendingSetupPublish = true;
-      if (res.isRateLimited) {
-        _applyLobbyRateLimit(res.retryAfterSeconds);
-      } else {
-        _lobbySyncError = res.errorMessage;
+  Future<LobbyPublishResult> publishGameSetupToLobby({bool manual = false}) {
+    return _runWithManualSyncFlag(manual, () async {
+      if (!_activeGame.lobby.enabled ||
+          _activeGame.lobby.roomCode.trim().isEmpty) {
+        _hasPendingSetupPublish = false;
+        return const LobbyPublishResult.failure(
+          'Enable Lobby & set a room code first.',
+        );
       }
-    } else {
-      _hasPendingSetupPublish = false;
-      _lastLobbySyncAt = DateTime.now();
-    }
-    notifyListeners();
-    return res;
+      if (_isLobbyBackedOff) {
+        _hasPendingSetupPublish = true;
+        final secsLeft =
+            _lobbyBackoffUntil!.difference(DateTime.now()).inSeconds + 1;
+        return LobbyPublishResult.failure(
+          'Lobby rate-limited (HTTP 429). Retrying in ${secsLeft}s.',
+          isRateLimited: true,
+          retryAfterSeconds: secsLeft,
+        );
+      }
+      final wasSyncing = _isSyncingLobby;
+      _isSyncingLobby = true;
+      _lobbySyncError = null;
+      if (manual) {
+        _notifyWithoutOverlayInvalidation();
+      }
+
+      final res = await _lobbySyncService.publishGameSetup(
+        roomCode: _activeGame.lobby.roomCode,
+        game: _activeGame,
+        relayBaseUrl: _activeGame.lobby.relayBaseUrl,
+      );
+      if (_isDisposed) return res;
+      _isSyncingLobby = wasSyncing;
+      if (!res.isSuccess) {
+        _hasPendingSetupPublish = true;
+        if (res.isRateLimited) {
+          _applyLobbyRateLimit(res.retryAfterSeconds);
+        } else {
+          _lobbySyncError = res.errorMessage;
+        }
+      } else {
+        _hasPendingSetupPublish = false;
+        _lastLobbySyncAt = DateTime.now();
+      }
+      notifyListeners();
+      return res;
+    });
   }
 
-  Future<GameImportResult> pullGameSetupFromLobby() async {
-    final poll = await _pollLobbyRaw(
-      fetchLocationFirst: false,
-      forcePoll: true,
-      since: '12h',
-    );
-    if (_isDisposed) {
-      return const GameImportResult.failure('Disposed');
-    }
-    if (!poll.isSuccess) {
-      if (poll.isRateLimited) {
-        _applyLobbyRateLimit(poll.retryAfterSeconds);
-      } else {
-        _lobbySyncError = poll.errorMessage;
-      }
-      notifyListeners();
-      return GameImportResult.failure(poll.errorMessage);
-    }
-    if (poll.sharedGameJson == null) {
-      notifyListeners();
-      return const GameImportResult.failure(
-        'No shared game setup found in this lobby yet.',
+  Future<GameImportResult> pullGameSetupFromLobby({bool manual = true}) {
+    return _runWithManualSyncFlag(manual, () async {
+      final poll = await _pollLobbyRaw(
+        fetchLocationFirst: false,
+        forcePoll: true,
+        since: '12h',
+        manual: manual,
       );
-    }
-    final decoded = _transferService.decodeGames(
-      poll.sharedGameJson!,
-      idGenerator: _uuid.v4,
-    );
-    if (!decoded.isSuccess) {
+      if (_isDisposed) {
+        return const GameImportResult.failure('Disposed');
+      }
+      if (!poll.isSuccess) {
+        if (poll.isRateLimited) {
+          _applyLobbyRateLimit(poll.retryAfterSeconds);
+        } else {
+          _lobbySyncError = poll.errorMessage;
+        }
+        notifyListeners();
+        return GameImportResult.failure(poll.errorMessage);
+      }
+      if (poll.sharedGameJson == null) {
+        notifyListeners();
+        return const GameImportResult.failure(
+          'No shared game setup found in this lobby yet.',
+        );
+      }
+      final decoded = _transferService.decodeGames(
+        poll.sharedGameJson!,
+        idGenerator: _uuid.v4,
+      );
+      if (!decoded.isSuccess) {
+        notifyListeners();
+        return decoded;
+      }
+
+      final shared = decoded.games.first;
+      final wasSetup = _activeGame.phase == GamePhase.setup;
+      final initialPhase = wasSetup ? GamePhase.lobby : _activeGame.phase;
+      final sharedHidingSeconds = shared.effectiveHidingPeriodMinutes * 60;
+      final mergedLobby = _withLocalPlayerUpserted(
+        _activeGame.lobby.copyWith(
+          autoAnswerEnabled: shared.lobby.autoAnswerEnabled,
+          hideHiderPinFromSeeker: shared.lobby.hideHiderPinFromSeeker,
+          debugModeEnabled: shared.lobby.debugModeEnabled,
+        ),
+      );
+      // Apply host's static setup configuration (size, hiding duration, stations,
+      // regions, landmarks) BEFORE replaying controlEvents so hiding/round timers
+      // and phase transitions use the authoritative setup and stay running.
+      _activeGame = shared.copyWith(
+        id: _activeGame.id,
+        role: _activeGame.role,
+        questions: _activeGame.questions,
+        undoQuestionHistory: _activeGame.undoQuestionHistory,
+        redoQuestionHistory: _activeGame.redoQuestionHistory,
+        cards: _activeGame.cards,
+        lobby: mergedLobby,
+        isSetupComplete: true,
+        phase: initialPhase,
+        roundNumber: _activeGame.roundNumber,
+        roundHistory: _activeGame.roundHistory,
+        hidingStation: _activeGame.hidingStation,
+        hidingTimer: wasSetup
+            ? CountdownTimerState(
+                totalSeconds: sharedHidingSeconds,
+                remainingSeconds: sharedHidingSeconds,
+                isRunning: false,
+              )
+            : _activeGame.hidingTimer,
+        questionTimer: _activeGame.questionTimer,
+        runElapsedSeconds: _activeGame.runElapsedSeconds,
+        runTimerRunning: _activeGame.runTimerRunning,
+        runLastStartedAtEpochMs: _activeGame.runLastStartedAtEpochMs,
+        vetoTokens: _activeGame.vetoTokens,
+        randomizeTokens: _activeGame.randomizeTokens,
+      );
+      _games = _games
+          .map((g) => g.id == _activeGame.id ? _activeGame : g)
+          .toList();
+
+      await _applySuccessfulLobbyPoll(
+        poll,
+        forceRecompute: true,
+        suppressHistoricalResolvedNotifications: wasSetup,
+        forceReplayOwnControls: wasSetup,
+      );
+      if (wasSetup && hasFirstRoundStarted && !_activeGame.lobby.joinedMidRound) {
+        await _updateActiveGame(
+          _activeGame.copyWith(
+            lobby: _activeGame.lobby.copyWith(joinedMidRound: true),
+          ),
+        );
+      }
+      _syncTicker();
+      _syncLobbyTicker();
       notifyListeners();
-      return decoded;
-    }
-
-    final shared = decoded.games.first;
-    final wasSetup = _activeGame.phase == GamePhase.setup;
-    final initialPhase = wasSetup ? GamePhase.lobby : _activeGame.phase;
-    final sharedHidingSeconds = shared.effectiveHidingPeriodMinutes * 60;
-    final mergedLobby = _withLocalPlayerUpserted(
-      _activeGame.lobby.copyWith(
-        autoAnswerEnabled: shared.lobby.autoAnswerEnabled,
-        hideHiderPinFromSeeker: shared.lobby.hideHiderPinFromSeeker,
-        debugModeEnabled: shared.lobby.debugModeEnabled,
-      ),
-    );
-    // Apply host's static setup configuration (size, hiding duration, stations,
-    // regions, landmarks) BEFORE replaying controlEvents so hiding/round timers
-    // and phase transitions use the authoritative setup and stay running.
-    _activeGame = shared.copyWith(
-      id: _activeGame.id,
-      role: _activeGame.role,
-      questions: _activeGame.questions,
-      undoQuestionHistory: _activeGame.undoQuestionHistory,
-      redoQuestionHistory: _activeGame.redoQuestionHistory,
-      cards: _activeGame.cards,
-      lobby: mergedLobby,
-      isSetupComplete: true,
-      phase: initialPhase,
-      roundNumber: _activeGame.roundNumber,
-      roundHistory: _activeGame.roundHistory,
-      hidingStation: _activeGame.hidingStation,
-      hidingTimer: wasSetup
-          ? CountdownTimerState(
-              totalSeconds: sharedHidingSeconds,
-              remainingSeconds: sharedHidingSeconds,
-              isRunning: false,
-            )
-          : _activeGame.hidingTimer,
-      questionTimer: _activeGame.questionTimer,
-      runElapsedSeconds: _activeGame.runElapsedSeconds,
-      runTimerRunning: _activeGame.runTimerRunning,
-      runLastStartedAtEpochMs: _activeGame.runLastStartedAtEpochMs,
-      vetoTokens: _activeGame.vetoTokens,
-      randomizeTokens: _activeGame.randomizeTokens,
-    );
-    _games = _games
-        .map((g) => g.id == _activeGame.id ? _activeGame : g)
-        .toList();
-
-    await _applySuccessfulLobbyPoll(
-      poll,
-      forceRecompute: true,
-      suppressHistoricalResolvedNotifications: wasSetup,
-      forceReplayOwnControls: wasSetup,
-    );
-    _syncTicker();
-    _syncLobbyTicker();
-    notifyListeners();
-    return GameImportResult.success([_activeGame]);
+      return GameImportResult.success([_activeGame]);
+    });
   }
 }

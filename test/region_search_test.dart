@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +12,7 @@ import 'package:jetlag_app/services/api_cache.dart';
 import 'package:jetlag_app/services/location_service.dart';
 import 'package:jetlag_app/services/region_search_service.dart';
 import 'package:jetlag_app/state/game_controller.dart';
+import 'package:jetlag_app/widgets/map_overlays_builder.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeLocationService extends LocationService {
@@ -823,6 +825,19 @@ void main() {
       );
       expect(controller.activeGame.hasCityMatchingData, isTrue);
 
+      // Ruhrgebiet expands into its constituent city polygons and divides cities by color
+      final effectiveCities = controller.activeGame.effectiveCityRegions;
+      expect(effectiveCities.map((c) => c.name).toSet(), {'Essen', 'Bochum'});
+      expect(controller.activeGame.effectiveRegionPolygons.length, 2);
+      expect(buildMultiCityBorderPolylines(effectiveCities).length, 2);
+      expect(buildMultiCityFillPolygons(effectiveCities).length, 2);
+      const bochumPt = GeoPoint(51.48, 7.22);
+      final essenColor = cityColorForPoint(frohnhausenPt, effectiveCities);
+      final bochumColor = cityColorForPoint(bochumPt, effectiveCities);
+      expect(essenColor, isNotNull);
+      expect(bochumColor, isNotNull);
+      expect(essenColor, isNot(equals(bochumColor)));
+
       final info = controller.localLocationInfo(frohnhausenPt);
       expect(info.city, 'Essen');
       expect(info.district, 'Frohnhausen');
@@ -1212,6 +1227,413 @@ void main() {
       expect(reloaded.activeGame.apiStations, isEmpty);
       expect(await apiCache.get('k1'), isNull);
       reloaded.dispose();
+    });
+
+    test(
+        'adjacent, corner-touching, near-border, enclave, and hub cities never share the same color',
+        () {
+      // 8x3 grid (24 cities > 8-color palette): cell (r, c) and (r+1, c) are
+      // exactly 8 indices apart, which previously always collided with index % 8.
+      const rows = 3;
+      const cols = 8;
+      const cellLat = 0.04;
+      const cellLng = 0.06;
+      const baseLat = 51.38;
+      const baseLng = 6.70;
+      final gridCities = <SelectedRegion>[];
+      for (var r = 0; r < rows; r++) {
+        for (var c = 0; c < cols; c++) {
+          final lat0 = baseLat + r * cellLat;
+          final lng0 = baseLng + c * cellLng;
+          gridCities.add(
+            SelectedRegion(
+              id: 'grid_${r}_$c',
+              name: 'City_${r}_$c',
+              placeType: 'city',
+              points: [
+                GeoPoint(lat0, lng0),
+                GeoPoint(lat0, lng0 + cellLng),
+                GeoPoint(lat0 + cellLat, lng0 + cellLng),
+                GeoPoint(lat0 + cellLat, lng0),
+              ],
+            ),
+          );
+        }
+      }
+
+      final gridColors = cityColorsForRegions(gridCities);
+      expect(gridColors.length, gridCities.length);
+
+      // Verify no orthogonal or corner-touching neighbors share a color.
+      for (var r = 0; r < rows; r++) {
+        for (var c = 0; c < cols; c++) {
+          final idx = r * cols + c;
+          for (var dr = -1; dr <= 1; dr++) {
+            for (var dc = -1; dc <= 1; dc++) {
+              if (dr == 0 && dc == 0) continue;
+              final nr = r + dr;
+              final nc = c + dc;
+              if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+              final nIdx = nr * cols + nc;
+              expect(
+                gridColors[idx],
+                isNot(equals(gridColors[nIdx])),
+                reason: 'Grid cells ($r,$c) and ($nr,$nc) touch and must differ',
+              );
+            }
+          }
+        }
+      }
+
+      // Overlays and point lookup all stay consistent with cityColorsForRegions.
+      final fills = buildMultiCityFillPolygons(gridCities, alpha: 0.1);
+      final borders = buildMultiCityBorderPolylines(gridCities);
+      expect(fills.length, gridCities.length);
+      expect(borders.length, gridCities.length);
+      for (var i = 0; i < gridCities.length; i++) {
+        final r = i ~/ cols;
+        final c = i % cols;
+        final pt = GeoPoint(
+          baseLat + (r + 0.5) * cellLat,
+          baseLng + (c + 0.5) * cellLng,
+        );
+        expect(cityColorForPoint(pt, gridCities), equals(gridColors[i]));
+        expect(borders[i].color, equals(gridColors[i].withValues(alpha: 0.92)));
+        expect(fills[i].color, equals(gridColors[i].withValues(alpha: 0.1)));
+      }
+
+      // Simplified-border small gap (~300m) + enclave city placed 8 indices apart.
+      final specialCities = <SelectedRegion>[
+        // Index 0: large outer city
+        const SelectedRegion(
+          id: 'outer',
+          name: 'Outer',
+          placeType: 'city',
+          points: [
+            GeoPoint(51.40, 7.00),
+            GeoPoint(51.40, 7.20),
+            GeoPoint(51.55, 7.20),
+            GeoPoint(51.55, 7.00),
+          ],
+        ),
+        // Index 1: city across a ~300m river/simplification gap (~0.004 deg lng)
+        const SelectedRegion(
+          id: 'near_gap',
+          name: 'NearGap',
+          placeType: 'city',
+          points: [
+            GeoPoint(51.40, 7.204),
+            GeoPoint(51.40, 7.30),
+            GeoPoint(51.55, 7.30),
+            GeoPoint(51.55, 7.204),
+          ],
+        ),
+        // Indices 2..7: distant filler cities so enclave lands at index 8 (0 % 8)
+        for (var k = 0; k < 6; k++)
+          SelectedRegion(
+            id: 'far_$k',
+            name: 'Far$k',
+            placeType: 'city',
+            points: [
+              GeoPoint(52.0 + k * 0.2, 8.0),
+              GeoPoint(52.0 + k * 0.2, 8.05),
+              GeoPoint(52.05 + k * 0.2, 8.05),
+              GeoPoint(52.05 + k * 0.2, 8.0),
+            ],
+          ),
+        // Index 8: enclave city strictly inside Outer
+        const SelectedRegion(
+          id: 'enclave',
+          name: 'Enclave',
+          placeType: 'city',
+          points: [
+            GeoPoint(51.45, 7.07),
+            GeoPoint(51.45, 7.12),
+            GeoPoint(51.50, 7.12),
+            GeoPoint(51.50, 7.07),
+          ],
+        ),
+        // Index 9: another near-gap city next to NearGap (~300m gap, index 1 vs 9)
+        const SelectedRegion(
+          id: 'near_gap_2',
+          name: 'NearGap2',
+          placeType: 'city',
+          points: [
+            GeoPoint(51.40, 7.304),
+            GeoPoint(51.40, 7.40),
+            GeoPoint(51.55, 7.40),
+            GeoPoint(51.55, 7.304),
+          ],
+        ),
+      ];
+      final specialColors = cityColorsForRegions(specialCities);
+      expect(specialColors[0], isNot(equals(specialColors[1])));
+      expect(specialColors[0], isNot(equals(specialColors[8])));
+      expect(specialColors[1], isNot(equals(specialColors[9])));
+
+      // High-degree hub city (10 outer wedge cities around 1 central hub = 11 cities).
+      const hubCenter = GeoPoint(51.50, 7.10);
+      const innerR = 0.04;
+      const outerR = 0.09;
+      const wedges = 10;
+      final hubRing = <GeoPoint>[];
+      final wheelCities = <SelectedRegion>[];
+      for (var w = 0; w < wedges; w++) {
+        final a0 = 2 * math.pi * w / wedges;
+        final a1 = 2 * math.pi * (w + 1) / wedges;
+        hubRing.add(
+          GeoPoint(
+            hubCenter.latitude + innerR * math.sin(a0),
+            hubCenter.longitude + innerR * math.cos(a0),
+          ),
+        );
+        wheelCities.add(
+          SelectedRegion(
+            id: 'wedge_$w',
+            name: 'Wedge$w',
+            placeType: 'city',
+            points: [
+              GeoPoint(
+                hubCenter.latitude + innerR * math.sin(a0),
+                hubCenter.longitude + innerR * math.cos(a0),
+              ),
+              GeoPoint(
+                hubCenter.latitude + outerR * math.sin(a0),
+                hubCenter.longitude + outerR * math.cos(a0),
+              ),
+              GeoPoint(
+                hubCenter.latitude + outerR * math.sin(a1),
+                hubCenter.longitude + outerR * math.cos(a1),
+              ),
+              GeoPoint(
+                hubCenter.latitude + innerR * math.sin(a1),
+                hubCenter.longitude + innerR * math.cos(a1),
+              ),
+            ],
+          ),
+        );
+      }
+      // Put hub last so index-order greedy wouldn't have colored it first.
+      wheelCities.add(
+        SelectedRegion(
+          id: 'hub',
+          name: 'Hub',
+          placeType: 'city',
+          points: hubRing,
+        ),
+      );
+      final wheelColors = cityColorsForRegions(wheelCities);
+      final hubColor = wheelColors.last;
+      for (var w = 0; w < wedges; w++) {
+        expect(wheelColors[w], isNot(equals(hubColor)));
+        expect(wheelColors[w], isNot(equals(wheelColors[(w + 1) % wedges])));
+      }
+    });
+
+    test(
+        'parseOverpassCities loads admin_level=6 Kreisfreie Städte without place tag, suppresses parent Kreise, picks largest outer ring over exclave, and re-fetching queries full selected region',
+        () async {
+      final ruhrPoly = [
+        const GeoPoint(51.35, 6.65),
+        const GeoPoint(51.35, 7.65),
+        const GeoPoint(51.75, 7.65),
+        const GeoPoint(51.75, 6.65),
+      ];
+
+      final overpassPayload = {
+        'elements': [
+          // Kreisfreie Stadt WITHOUT place=city tag (like Dortmund / Duisburg)
+          // AND with a tiny exclave listed BEFORE its main city ring
+          {
+            'type': 'relation',
+            'id': 1829065,
+            'tags': {
+              'name': 'Dortmund',
+              'boundary': 'administrative',
+              'admin_level': '6',
+            },
+            'members': [
+              {
+                'role': 'outer',
+                'geometry': [
+                  {'lat': 51.400, 'lon': 7.400},
+                  {'lat': 51.400, 'lon': 7.402},
+                  {'lat': 51.402, 'lon': 7.402},
+                  {'lat': 51.402, 'lon': 7.400},
+                  {'lat': 51.400, 'lon': 7.400},
+                ],
+              },
+              {
+                'role': 'outer',
+                'geometry': [
+                  {'lat': 51.44, 'lon': 7.36},
+                  {'lat': 51.44, 'lon': 7.58},
+                  {'lat': 51.58, 'lon': 7.58},
+                  {'lat': 51.58, 'lon': 7.36},
+                  {'lat': 51.44, 'lon': 7.36},
+                ],
+              },
+            ],
+          },
+          // Kreisfreie Stadt WITH place=city tag (like Essen)
+          {
+            'type': 'relation',
+            'id': 62713,
+            'tags': {
+              'name': 'Essen',
+              'boundary': 'administrative',
+              'admin_level': '6',
+              'place': 'city',
+            },
+            'members': [
+              {
+                'role': 'outer',
+                'geometry': [
+                  {'lat': 51.38, 'lon': 6.90},
+                  {'lat': 51.38, 'lon': 7.12},
+                  {'lat': 51.52, 'lon': 7.12},
+                  {'lat': 51.52, 'lon': 6.90},
+                  {'lat': 51.38, 'lon': 6.90},
+                ],
+              },
+            ],
+          },
+          // Parent county (Kreis Recklinghausen): admin_level=6 containing admin_level=8 towns -> must be suppressed
+          {
+            'type': 'relation',
+            'id': 62770,
+            'tags': {
+              'name': 'Kreis Recklinghausen',
+              'boundary': 'administrative',
+              'admin_level': '6',
+            },
+            'members': [
+              {
+                'role': 'outer',
+                'geometry': [
+                  {'lat': 51.54, 'lon': 6.95},
+                  {'lat': 51.54, 'lon': 7.35},
+                  {'lat': 51.72, 'lon': 7.35},
+                  {'lat': 51.72, 'lon': 6.95},
+                  {'lat': 51.54, 'lon': 6.95},
+                ],
+              },
+            ],
+          },
+          // Constituent admin_level=8 towns inside Kreis Recklinghausen
+          {
+            'type': 'relation',
+            'id': 56665,
+            'tags': {
+              'name': 'Recklinghausen',
+              'boundary': 'administrative',
+              'admin_level': '8',
+            },
+            'members': [
+              {
+                'role': 'outer',
+                'geometry': [
+                  {'lat': 51.55, 'lon': 7.14},
+                  {'lat': 51.55, 'lon': 7.26},
+                  {'lat': 51.64, 'lon': 7.26},
+                  {'lat': 51.64, 'lon': 7.14},
+                  {'lat': 51.55, 'lon': 7.14},
+                ],
+              },
+            ],
+          },
+          {
+            'type': 'relation',
+            'id': 63460,
+            'tags': {
+              'name': 'Marl',
+              'boundary': 'administrative',
+              'admin_level': '8',
+            },
+            'members': [
+              {
+                'role': 'outer',
+                'geometry': [
+                  {'lat': 51.62, 'lon': 7.00},
+                  {'lat': 51.62, 'lon': 7.14},
+                  {'lat': 51.70, 'lon': 7.14},
+                  {'lat': 51.70, 'lon': 7.00},
+                  {'lat': 51.62, 'lon': 7.00},
+                ],
+              },
+            ],
+          },
+        ],
+      };
+
+      final parsed = RegionSearchService.parseOverpassCities(
+        overpassPayload,
+        [ruhrPoly],
+      );
+      expect(
+        parsed.map((c) => c.name).toList(),
+        ['Dortmund', 'Essen', 'Marl', 'Recklinghausen'],
+      );
+      // Dortmund must have picked the main city ring (~0.14 x 0.22 deg), not the tiny exclave
+      final dortmund = parsed.firstWhere((c) => c.name == 'Dortmund');
+      final bb = MapGeometryEngine.boundingBox(dortmund.points)!;
+      expect(bb.maxLat - bb.minLat, greaterThan(0.10));
+      expect(bb.maxLng - bb.minLng, greaterThan(0.18));
+
+      // Verify fetchDistrictsInRegion re-queries against the original Ruhrgebiet
+      // selectedRegion even if an older partial cities list (missing Dortmund) was loaded.
+      final recordedQueries = <String>[];
+      final client = MockClient((request) async {
+        final q = request.bodyFields['data'] ?? '';
+        recordedQueries.add(q);
+        return http.Response.bytes(
+          utf8.encode(jsonEncode(overpassPayload)),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final controller = GameController(
+        locationService: _FakeLocationService(),
+        regionSearchService: RegionSearchService(client: client),
+      );
+      await controller.initialize();
+      await controller.applyRegionPlace(
+        RegionPlace(
+          id: 'rel_ruhr',
+          name: 'Ruhrgebiet',
+          displayName: 'Ruhrgebiet',
+          placeType: 'region',
+          center: const GeoPoint(51.55, 7.15),
+          boundaryPolygon: ruhrPoly,
+          hasExactPolygon: true,
+        ),
+      );
+      // Seed an incomplete cached cities subset (only Essen + Marl, missing Dortmund)
+      await controller.setStationsAndDistrictsForTest(
+        cities: parsed.where((c) => c.name == 'Essen' || c.name == 'Marl').toList(),
+      );
+      expect(
+        controller.activeGame.effectiveCityRegions.map((c) => c.name).toSet(),
+        {'Essen', 'Marl'},
+      );
+
+      // Re-fetching districts must rediscover Dortmund & Recklinghausen via full Ruhrgebiet polygon
+      await controller.fetchDistrictsInRegion();
+      expect(recordedQueries.first, contains('"admin_level"="6"'));
+      expect(
+        controller.activeGame.cities.map((c) => c.name).toSet(),
+        {'Dortmund', 'Essen', 'Marl', 'Recklinghausen'},
+      );
+      // Dortmund center must now be inside the valid region (not eliminated from the start)
+      expect(
+        MapGeometryEngine.isPointInValidRegion(
+          const GeoPoint(51.51, 7.47),
+          controller.analysis,
+        ),
+        isTrue,
+      );
+      controller.dispose();
     });
   });
 }

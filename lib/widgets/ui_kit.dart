@@ -1,27 +1,320 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
-/// Shared palette tokens for the JetLag HUD / Dark Blue design system.
+import '../models/game_models.dart';
+import '../models/question_models.dart';
+import '../services/background_lobby_service.dart';
+
+/// Shared palette tokens for the "Signal // Transit Deck" JetLag design system.
 abstract final class JetLagPalette {
-  static const Color navy = Color(0xFF202F40);
-  static const Color navyDeep = Color(0xFF192634);
-  static const Color navyElevated = Color(0xFF283A4E);
-  static const Color navyHigh = Color(0xFF30445B);
-  static const Color navyHighest = Color(0xFF39506B);
-  static const Color lightBlueTag = Color(0xFF334B66);
+  /// Deep midnight obsidian-slate canvas behind floating deck cards.
+  static const Color canvas = Color(0xFF0E1722);
+  static const Color navy = Color(0xFF162231);
+  static const Color navyDeep = Color(0xFF101A26);
+  static const Color navyElevated = Color(0xFF1D2D40);
+  static const Color navyHigh = Color(0xFF25384F);
+  static const Color navyHighest = Color(0xFF2E4560);
+  static const Color lightBlueTag = Color(0xFF1F3248);
 
-  static const Color borderSubtle = Color(0xFF38506B);
-  static const Color borderStrong = Color(0xFF4E6D92);
-  static const Color borderMuted = Color(0xFF6B84A0);
-  static const Color borderSoft = Color(0xFF8EA4BE);
+  static const Color borderSubtle = Color(0xFF2B415B);
+  static const Color borderStrong = Color(0xFF3E5B7D);
+  static const Color borderMuted = Color(0xFF567598);
+  static const Color borderSoft = Color(0xFF7B98B8);
 
-  static const Color textMuted = Color(0xFFD1D5DB);
-  static const Color activeOrange = Color(0xFFF57A3C);
-  static const Color gold = Color(0xFFFFBF40);
-  static const Color liveEmerald = Color(0xFF34D399);
+  static const Color textMuted = Color(0xFFC5D2E0);
+  static const Color activeOrange = Color(0xFFFF6B35);
+  static const Color gold = Color(0xFFFFBE3B);
+  static const Color liveEmerald = Color(0xFF2EE6A6);
+  static const Color railCyan = Color(0xFF38BDF8);
+  static const Color seekerBlue = Color(0xFF4BA3FF);
+  static const Color curseViolet = Color(0xFF8B5CF6);
 }
+
+/// Consistent team role color across the entire app (Seeker = Blue, Hider = Green).
+Color teamRoleColor(PlayerRole role, {required bool isDark}) => switch (role) {
+      PlayerRole.seeker => isDark ? JetLagPalette.seekerBlue : Colors.blue.shade800,
+      PlayerRole.hider => isDark ? JetLagPalette.liveEmerald : Colors.green.shade700,
+    };
+
+/// Consistent question-type accent color shared by the Map question deck and Questions tab.
+Color questionTypeAccentColor(QuestionType type, {required bool isDark}) =>
+    switch (type) {
+      QuestionType.radar =>
+        isDark ? JetLagPalette.activeOrange : Colors.deepOrange.shade600,
+      QuestionType.thermometer =>
+        isDark ? const Color(0xFFFB7185) : Colors.red.shade600,
+      QuestionType.measuring =>
+        isDark ? JetLagPalette.liveEmerald : Colors.teal.shade700,
+      QuestionType.matching =>
+        isDark ? JetLagPalette.railCyan : Colors.blue.shade700,
+      QuestionType.tentacles =>
+        isDark ? const Color(0xFFA78BFA) : Colors.deepPurple.shade600,
+      QuestionType.photo =>
+        isDark ? JetLagPalette.gold : Colors.amber.shade800,
+    };
 
 const Color jetLagNavyColor = JetLagPalette.navy;
 const Color jetLagLightBlueTagColor = JetLagPalette.lightBlueTag;
+
+/// Subtle topographic / radar-ring dispatch backdrop painted behind key screens.
+class TransitGridBackdrop extends StatelessWidget {
+  const TransitGridBackdrop({
+    super.key,
+    required this.child,
+    this.showRadarRings = true,
+    this.accentColor,
+  });
+
+  final Widget child;
+  final bool showRadarRings;
+  final Color? accentColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isJetLag = isJetLagHudTheme(theme) ||
+        theme.scaffoldBackgroundColor == JetLagPalette.canvas;
+    final isDark = theme.brightness == Brightness.dark || isJetLag;
+    final accent = accentColor ??
+        (isJetLag ? JetLagPalette.activeOrange : theme.colorScheme.primary);
+
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        Positioned.fill(
+          child: IgnorePointer(
+            child: CustomPaint(
+              painter: _TransitGridPainter(
+                isDark: isDark,
+                isJetLag: isJetLag,
+                accent: accent,
+                showRadarRings: showRadarRings,
+              ),
+            ),
+          ),
+        ),
+        child,
+      ],
+    );
+  }
+}
+
+class _TransitGridPainter extends CustomPainter {
+  const _TransitGridPainter({
+    required this.isDark,
+    required this.isJetLag,
+    required this.accent,
+    required this.showRadarRings,
+  });
+
+  final bool isDark;
+  final bool isJetLag;
+  final Color accent;
+  final bool showRadarRings;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+
+    // Soft top radial glow
+    final glowCenter = Offset(size.width * 0.5, size.height * 0.08);
+    final glowRadius = math.max(size.width, size.height) * 0.72;
+    final glowPaint = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          accent.withValues(alpha: isJetLag ? 0.14 : (isDark ? 0.10 : 0.07)),
+          Colors.transparent,
+        ],
+      ).createShader(Rect.fromCircle(center: glowCenter, radius: glowRadius));
+    canvas.drawRect(Offset.zero & size, glowPaint);
+
+    // Subtle transit coordinate grid
+    final gridColor = (isDark ? Colors.white : Colors.blueGrey)
+        .withValues(alpha: isJetLag ? 0.035 : (isDark ? 0.03 : 0.045));
+    final gridPaint = Paint()
+      ..color = gridColor
+      ..strokeWidth = 1;
+    const step = 36.0;
+    for (double x = 0; x <= size.width; x += step) {
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), gridPaint);
+    }
+    for (double y = 0; y <= size.height; y += step) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
+    }
+
+    if (!showRadarRings) return;
+
+    // Concentric dashed radar rings emanating near the upper crest
+    final ringCenter = Offset(size.width * 0.5, math.min(140.0, size.height * 0.22));
+    final ringPaint = Paint()
+      ..color = (isDark ? JetLagPalette.railCyan : accent)
+          .withValues(alpha: isJetLag ? 0.09 : 0.06)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.1;
+    for (final r in const [90.0, 155.0, 225.0, 305.0]) {
+      const dashCount = 48;
+      final sweep = (2 * math.pi) / dashCount;
+      for (var i = 0; i < dashCount; i += 2) {
+        canvas.drawArc(
+          Rect.fromCircle(center: ringCenter, radius: r),
+          i * sweep,
+          sweep * 0.55,
+          false,
+          ringPaint,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _TransitGridPainter oldDelegate) =>
+      oldDelegate.isDark != isDark ||
+      oldDelegate.isJetLag != isJetLag ||
+      oldDelegate.accent != accent ||
+      oldDelegate.showRadarRings != showRadarRings;
+}
+
+/// Perforated ticket-style dashed horizontal divider used on boarding-pass cards.
+class DashedTicketDivider extends StatelessWidget {
+  const DashedTicketDivider({
+    super.key,
+    this.height = 16,
+    this.color,
+  });
+
+  final double height;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final lineColor = color ??
+        theme.colorScheme.outlineVariant.withValues(
+          alpha: theme.brightness == Brightness.dark ? 0.7 : 0.85,
+        );
+    return SizedBox(
+      height: height,
+      width: double.infinity,
+      child: CustomPaint(
+        painter: _DashedLinePainter(color: lineColor),
+      ),
+    );
+  }
+}
+
+class _DashedLinePainter extends CustomPainter {
+  const _DashedLinePainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1.2
+      ..strokeCap = StrokeCap.round;
+    const dashW = 5.0;
+    const gapW = 4.0;
+    final y = size.height / 2;
+    double x = 0;
+    while (x < size.width) {
+      canvas.drawLine(
+        Offset(x, y),
+        Offset(math.min(x + dashW, size.width), y),
+        paint,
+      );
+      x += dashW + gapW;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DashedLinePainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
+/// Uppercase dispatch-board micro-eyebrow label.
+class DispatchLabel extends StatelessWidget {
+  const DispatchLabel(
+    this.text, {
+    super.key,
+    this.color,
+  });
+
+  final String text;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark =
+        theme.brightness == Brightness.dark || isJetLagHudTheme(theme);
+    return Text(
+      text.toUpperCase(),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: 10,
+        fontWeight: FontWeight.w800,
+        letterSpacing: 1.1,
+        color: color ??
+            (isDark
+                ? JetLagPalette.textMuted.withValues(alpha: 0.85)
+                : theme.colorScheme.onSurfaceVariant),
+      ),
+    );
+  }
+}
+
+/// Compact departure-board stat cell (micro label over crisp tabular value).
+class TransitStatCell extends StatelessWidget {
+  const TransitStatCell({
+    super.key,
+    required this.label,
+    required this.value,
+    this.valueColor,
+    this.align = CrossAxisAlignment.start,
+  });
+
+  final String label;
+  final String value;
+  final Color? valueColor;
+  final CrossAxisAlignment align;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark =
+        theme.brightness == Brightness.dark || isJetLagHudTheme(theme);
+    return Column(
+      crossAxisAlignment: align,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        DispatchLabel(label),
+        const SizedBox(height: 2),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: align == CrossAxisAlignment.end
+              ? Alignment.centerRight
+              : align == CrossAxisAlignment.center
+                  ? Alignment.center
+                  : Alignment.centerLeft,
+          child: Text(
+            value,
+            maxLines: 1,
+            softWrap: false,
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w800,
+              color: valueColor ?? (isDark ? Colors.white : null),
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
 
 /// Returns true when the enclosing theme uses the JetLag dark-navy chrome.
 bool isJetLagHudTheme(ThemeData theme) =>
@@ -59,14 +352,14 @@ ThemeData jetLagDarkBlueTheme(
     colorScheme: cs,
     disabledColor: const Color(0x99FFFFFF),
     canvasColor: JetLagPalette.navyElevated,
-    scaffoldBackgroundColor: JetLagPalette.lightBlueTag,
+    scaffoldBackgroundColor: JetLagPalette.canvas,
     bottomSheetTheme: base.bottomSheetTheme.copyWith(
       backgroundColor: JetLagPalette.navy,
       modalBackgroundColor: JetLagPalette.navy,
       surfaceTintColor: Colors.transparent,
       clipBehavior: Clip.antiAlias,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
       ),
     ),
     textTheme: base.textTheme.apply(
@@ -90,9 +383,10 @@ ThemeData jetLagDarkBlueTheme(
     cardTheme: base.cardTheme.copyWith(
       color: cardColor,
       surfaceTintColor: Colors.transparent,
-      elevation: 2,
+      elevation: 3,
+      shadowColor: Colors.black.withValues(alpha: 0.45),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(18),
         side: const BorderSide(color: JetLagPalette.borderSubtle),
       ),
     ),
@@ -530,15 +824,21 @@ class StatusPillBadge extends StatelessWidget {
             Icon(icon, size: 12, color: color),
             const SizedBox(width: 4),
           ],
-          Text(
-            label,
-            maxLines: 1,
-            softWrap: false,
-            style: TextStyle(
-              fontSize: 10.5,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 0.3,
-              color: color,
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                label,
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.3,
+                  color: color,
+                ),
+              ),
             ),
           ),
         ],
@@ -734,6 +1034,164 @@ class ScaledSingleLineText extends StatelessWidget {
         softWrap: false,
         style: style,
       ),
+    );
+  }
+}
+
+/// Actionable banner displayed on Android when Location ("Allow all the time")
+/// or Battery ("Unrestricted") settings block closed-app background GPS.
+/// Hidden cleanly on non-Android platforms, widget tests, or once ready.
+class BackgroundReadinessBanner extends StatefulWidget {
+  const BackgroundReadinessBanner({
+    super.key,
+    this.inCard = true,
+  });
+
+  final bool inCard;
+
+  @override
+  State<BackgroundReadinessBanner> createState() =>
+      _BackgroundReadinessBannerState();
+}
+
+class _BackgroundReadinessBannerState extends State<BackgroundReadinessBanner>
+    with WidgetsBindingObserver {
+  BackgroundLocationReadiness? _readiness;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_refresh());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_refresh());
+    }
+  }
+
+  Future<void> _refresh() async {
+    final res = await BackgroundLobbyService.getBackgroundReadiness();
+    if (!mounted) return;
+    setState(() => _readiness = res);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = _readiness;
+    if (r == null || r.isFullyReadyForClosedAppGps) {
+      return const SizedBox.shrink();
+    }
+
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final isJetLag = isJetLagHudTheme(theme);
+    final accent = isDark ? Colors.amber.shade300 : Colors.amber.shade900;
+    final issues = <String>[
+      if (r.needsLocationService) 'System Location is turned off.',
+      if (r.needsBackgroundPermission)
+        'Set Location permission to "Allow all the time" for closed-app tracking.',
+      if (r.needsBatteryExemption)
+        'Set Battery to "Unrestricted" so Android does not pause updates when closed.',
+    ];
+
+    final content = Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isJetLag
+            ? JetLagPalette.navyElevated
+            : Colors.amber.withValues(alpha: isDark ? 0.14 : 0.11),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: accent.withValues(alpha: isDark ? 0.50 : 0.40),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.shield_outlined, size: 18, color: accent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Closed-App Background Setup',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    color: isJetLag ? Colors.white : null,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Recheck',
+                visualDensity: VisualDensity.compact,
+                constraints:
+                    const BoxConstraints.tightFor(width: 32, height: 32),
+                padding: EdgeInsets.zero,
+                onPressed: _refresh,
+                icon: Icon(
+                  Icons.refresh,
+                  size: 17,
+                  color: isJetLag ? Colors.white70 : accent,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          for (final issue in issues)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 3),
+              child: Text(
+                '• $issue',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: isJetLag ? JetLagPalette.textMuted : null,
+                ),
+              ),
+            ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              if (r.needsLocationService)
+                OutlinedButton.icon(
+                  onPressed: BackgroundLobbyService.openLocationSourceSettings,
+                  icon: const Icon(Icons.location_on_outlined, size: 16),
+                  label: const Text('Location Settings'),
+                ),
+              if (r.needsBackgroundPermission)
+                OutlinedButton.icon(
+                  onPressed: BackgroundLobbyService.openAppSettings,
+                  icon: const Icon(Icons.admin_panel_settings_outlined, size: 16),
+                  label: const Text('App Permissions'),
+                ),
+              if (r.needsBatteryExemption)
+                OutlinedButton.icon(
+                  onPressed: BackgroundLobbyService.openBatterySettings,
+                  icon: const Icon(Icons.battery_charging_full, size: 16),
+                  label: const Text('Battery Settings'),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    if (!widget.inCard) return content;
+    return Card(
+      margin: EdgeInsets.zero,
+      color: isJetLag ? JetLagPalette.navy : null,
+      child: content,
     );
   }
 }

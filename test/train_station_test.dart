@@ -32,41 +32,6 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  group('StationListParser', () {
-    test('parses multiple coordinate formats and skips comments/blank lines', () {
-      var seq = 0;
-      const raw = '''
-# Comment line
-Zurich HB, 47.3779, 8.5402
-
-Bern; 46.9488; 7.4391
-Basel SBB: 47.5474, 7.5896
-47.5003, 8.7239, Winterthur
-47.0502, 8.3093
-Invalid line here
-BadLat, 95.0, 8.5
-''';
-
-      final result = StationListParser.parse(
-        raw,
-        idGenerator: () => 'id_${++seq}',
-      );
-
-      expect(result.stations.length, 5);
-      expect(result.errors.length, 2);
-
-      expect(result.stations[0].name, 'Zurich HB');
-      expect(result.stations[0].location.latitude, closeTo(47.3779, 1e-6));
-      expect(result.stations[0].location.longitude, closeTo(8.5402, 1e-6));
-      expect(result.stations[0].source, StationSource.custom);
-
-      expect(result.stations[1].name, 'Bern');
-      expect(result.stations[2].name, 'Basel SBB');
-      expect(result.stations[3].name, 'Winterthur');
-      expect(result.stations[4].name, 'Custom Station 5');
-    });
-  });
-
   group('MapGeometryEngine station containment', () {
     test('identifies points inside valid region and excludes holes', () {
       final radarMiss = RadarQuestion(
@@ -509,7 +474,7 @@ BadLat, 95.0, 8.5
   });
 
   group('GameController station integration', () {
-    test('switches between API default, custom list, and both, and persists',
+    test('fetches API stations, eliminates via Radar Miss, and persists',
         () async {
       final mockClient = MockClient((_) async {
         return http.Response(
@@ -542,7 +507,6 @@ BadLat, 95.0, 8.5
       await controller.initialize();
       await controller.setPresetCircleGameArea(center, 6000);
 
-      // Default mode is API
       expect(controller.activeGame.stationSourceMode, StationSourceMode.api);
 
       final fetchRes = await controller.fetchStationsInRegion();
@@ -558,25 +522,10 @@ BadLat, 95.0, 8.5
       );
       expect(controller.validActiveStationCount, 1);
 
-      // Add custom stations and switch to Custom mode
-      final importRes = await controller.importCustomStationsFromText(
-        'My Custom Stop, 47.4050, 8.5417',
-      );
-      expect(importRes.stations.length, 1);
-
-      await controller.setStationSourceMode(StationSourceMode.custom);
-      expect(controller.activeStations.length, 1);
-      expect(controller.activeStations.first.name, 'My Custom Stop');
-
-      await controller.setStationSourceMode(StationSourceMode.both);
-      expect(controller.activeStations.length, 3);
-
       // Verify persistence across reload
       final reloaded = GameController(locationService: _FakeLocationService());
       await reloaded.initialize();
-      expect(reloaded.activeGame.stationSourceMode, StationSourceMode.both);
       expect(reloaded.activeGame.apiStations.length, 2);
-      expect(reloaded.activeGame.customStations.length, 1);
 
       controller.dispose();
       reloaded.dispose();
@@ -637,6 +586,92 @@ BadLat, 95.0, 8.5
       expect(controller.isStationInValidRegion(sMid), isTrue);
       expect(controller.isStationInValidRegion(sDeep), isFalse);
       expect(controller.validActiveStationCount, 2);
+
+      controller.dispose();
+    });
+
+    test(
+        'loadSelectedRegionData loads rail and subway/light rail separately and counts them together',
+        () async {
+      final mockClient = MockClient((request) async {
+        final elements = [
+          {
+            'type': 'node',
+            'id': 101,
+            'lat': 47.3779,
+            'lon': 8.5402,
+            'tags': {'name': 'Zurich HB', 'railway': 'station'},
+          },
+          {
+            'type': 'node',
+            'id': 201,
+            'lat': 47.3780,
+            'lon': 8.5420,
+            'tags': {
+              'name': 'Central U-Bahn',
+              'railway': 'station',
+              'station': 'subway',
+            },
+          },
+          {
+            'type': 'node',
+            'id': 202,
+            'lat': 47.3750,
+            'lon': 8.5380,
+            'tags': {
+              'name': 'West Light Rail',
+              'railway': 'station',
+              'station': 'light_rail',
+            },
+          },
+        ];
+        return http.Response(
+          jsonEncode({'elements': elements}),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final controller = GameController(
+        locationService: _FakeLocationService(),
+        stationService: TrainStationService(client: mockClient),
+      );
+      await controller.initialize();
+      await controller.setPresetCircleGameArea(center, 10000);
+
+      final railRes = await controller.loadSelectedRegionData(
+        includeStations: true,
+        includeSubwayAndLightRail: false,
+        includeDistricts: false,
+        landmarkCategories: const [],
+      );
+      expect(railRes.stationsFetched, 1);
+      expect(railRes.subwayLightRailFetched, isNull);
+      expect(controller.isTrainStationsLoadedForRegion, isTrue);
+      expect(controller.isSubwayLightRailLoadedForRegion, isFalse);
+      expect(controller.railStationCount, 1);
+      expect(controller.subwayLightRailStationCount, 0);
+      expect(controller.activeStations.length, 1);
+
+      final subwayRes = await controller.loadSelectedRegionData(
+        includeStations: false,
+        includeSubwayAndLightRail: true,
+        includeDistricts: false,
+        landmarkCategories: const [],
+      );
+      expect(subwayRes.stationsFetched, isNull);
+      expect(subwayRes.subwayLightRailFetched, 2);
+      expect(controller.isTrainStationsLoadedForRegion, isTrue);
+      expect(controller.isSubwayLightRailLoadedForRegion, isTrue);
+      expect(controller.railStationCount, 1);
+      expect(controller.subwayLightRailStationCount, 2);
+      expect(controller.activeStations.length, 3);
+      expect(
+        controller.activeGame.apiStations
+            .where((s) => s.isSubwayOrLightRail)
+            .length,
+        2,
+      );
 
       controller.dispose();
     });

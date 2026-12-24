@@ -19,18 +19,14 @@ class QuestionHistoryTab extends StatelessWidget {
       listenable: controller,
       builder: (context, _) {
         final questions = controller.activeGame.questions;
-        final mapQuestions = controller.effectiveQuestionsForMap;
-        final activeCount =
-            mapQuestions.where((q) => q.isActive && q.isAnswerRevealed).length;
         final isHider = controller.activeGame.role == PlayerRole.hider;
         final hidePendingAnswer =
             controller.activeGame.role == PlayerRole.seeker &&
                 !controller.debugRevealHiderToSeeker;
         final isJetLag = controller.themeMode == AppThemeMode.jetLag;
-        final canDebugEditQuestions = !isHider && controller.isDebugModeEnabled;
+        final canEditQuestions = !isHider;
 
         Widget buildContent(BuildContext tabCtx) {
-          final theme = Theme.of(tabCtx);
           final displayEntries = <({int index, int? linkedOriginalIndex})>[];
           var cursor = questions.length - 1;
           while (cursor >= 0) {
@@ -142,7 +138,7 @@ class QuestionHistoryTab extends StatelessWidget {
                 }
                 controller.toggleQuestionActive(q.id);
               },
-              onDelete: canDebugEditQuestions
+              onDelete: canEditQuestions
                   ? () => controller.removeQuestion(q.id)
                   : null,
               clockTickListenable:
@@ -150,71 +146,47 @@ class QuestionHistoryTab extends StatelessWidget {
             );
           }
 
-          return Column(
+          return TransitGridBackdrop(
+            showRadarRings: false,
+            child: Column(
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                child: Card(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 12,
-                    ),
-                    child: Row(
-                      children: [
-                        IconFrameBadge(
-                          icon: Icons.quiz_outlined,
-                          accentColor: isJetLag
-                              ? JetLagPalette.activeOrange
-                              : theme.colorScheme.primary,
-                          size: 36,
-                          iconSize: 19,
-                          borderRadius: 10,
+              if (canEditQuestions)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      IconButton(
+                        tooltip: 'Undo last question',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 36,
+                          height: 36,
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            '$activeCount / ${questions.length} Active Questions',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
+                        padding: EdgeInsets.zero,
+                        onPressed: controller.canUndoQuestion
+                            ? controller.undoLastQuestion
+                            : null,
+                        icon: const Icon(Icons.undo),
+                      ),
+                      IconButton(
+                        tooltip: 'Redo question',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 36,
+                          height: 36,
                         ),
-                        if (canDebugEditQuestions) ...[
-                          IconButton(
-                            tooltip: 'Undo last question',
-                            visualDensity: VisualDensity.compact,
-                            constraints: const BoxConstraints.tightFor(
-                              width: 36,
-                              height: 36,
-                            ),
-                            padding: EdgeInsets.zero,
-                            onPressed: controller.canUndoQuestion
-                                ? controller.undoLastQuestion
-                                : null,
-                            icon: const Icon(Icons.undo),
-                          ),
-                          IconButton(
-                            tooltip: 'Redo question',
-                            visualDensity: VisualDensity.compact,
-                            constraints: const BoxConstraints.tightFor(
-                              width: 36,
-                              height: 36,
-                            ),
-                            padding: EdgeInsets.zero,
-                            onPressed: controller.canRedoQuestion
-                                ? controller.redoLastQuestion
-                                : null,
-                            icon: const Icon(Icons.redo),
-                          ),
-                        ],
-                      ],
-                    ),
+                        padding: EdgeInsets.zero,
+                        onPressed: controller.canRedoQuestion
+                            ? controller.redoLastQuestion
+                            : null,
+                        icon: const Icon(Icons.redo),
+                      ),
+                    ],
                   ),
-                ),
-              ),
+                )
+              else
+                const SizedBox(height: 8),
               if (controller.isQuestionWaitActive &&
                   !controller.hasPendingQuestionAnswer) ...[
                 Builder(
@@ -323,6 +295,7 @@ class QuestionHistoryTab extends StatelessWidget {
                       ),
               ),
             ],
+          ),
           );
         }
 
@@ -396,46 +369,22 @@ class _QuestionCard extends StatelessWidget {
     final answerBtnBg = (isJetLag || isDark)
         ? jetLagLightBlueTagColor
         : Colors.lightBlue.shade600;
-    final pendingAmber =
-        isDark ? Colors.amber.shade300 : Colors.amber.shade800;
-    final tealAccent = isDark ? Colors.teal.shade300 : Colors.teal;
-    final redAccent = isDark ? Colors.redAccent.shade100 : Colors.redAccent;
-    final blueAccent = isDark ? Colors.lightBlue.shade300 : Colors.blue;
-    final orangeAccent = isDark ? Colors.orange.shade300 : Colors.deepOrange;
-    final purpleAccent =
-        isDark ? Colors.deepPurple.shade200 : Colors.deepPurple;
-    final (icon, color) = question.isHeldForMissingGps
-        ? (Icons.gps_off, pendingAmber)
+    final color = questionTypeAccentColor(
+      question.type,
+      isDark: isJetLag || isDark,
+    );
+    final icon = question.isHeldForMissingGps
+        ? Icons.gps_off
         : isHiddenWait
-            ? (Icons.hourglass_top, pendingAmber)
+            ? Icons.hourglass_top
             : switch (question) {
-                        RadarQuestion r => (
-                            Icons.radar,
-                            r.isHit ? tealAccent : redAccent,
-                          ),
-                        ThermometerQuestion t => (
-                            Icons.thermostat,
-                            t.isHotter ? orangeAccent : blueAccent,
-                          ),
-                        MeasuringQuestion m => (
-                            Icons.straighten,
-                            m.isCloser ? tealAccent : purpleAccent,
-                          ),
-                        MatchingQuestion m => (
-                            Icons.compare_arrows,
-                            m.isSame ? tealAccent : purpleAccent,
-                          ),
-                        TentacleQuestion t => (
-                            Icons.hub,
-                            t.isInRange ? tealAccent : redAccent,
-                          ),
-                        PhotoQuestion p => (
-                            Icons.photo_camera,
-                            p.isAnswered
-                                ? tealAccent
-                                : (p.cannotSend ? orangeAccent : pendingAmber),
-                          ),
-                      };
+                RadarQuestion _ => Icons.radar,
+                ThermometerQuestion _ => Icons.thermostat,
+                MeasuringQuestion _ => Icons.straighten,
+                MatchingQuestion _ => Icons.compare_arrows,
+                TentacleQuestion _ => Icons.hub,
+                PhotoQuestion _ => Icons.photo_camera,
+              };
 
     final timeStr =
         '${question.createdAt.hour.toString().padLeft(2, '0')}:${question.createdAt.minute.toString().padLeft(2, '0')}';
@@ -475,7 +424,7 @@ class _QuestionCard extends StatelessWidget {
               TextSpan(
                 text: answerText,
                 style: mutedStyle?.copyWith(
-                  color: const Color(0xFFF57A3C),
+                  color: JetLagPalette.activeOrange,
                   fontWeight: FontWeight.w700,
                 ),
               ),
@@ -505,62 +454,75 @@ class _QuestionCard extends StatelessWidget {
     final isCardLive = question.isWaitingForAnswer || question.isActive;
     return Card(
       margin: EdgeInsets.only(bottom: bottomMargin),
-      shape: isCardLive
-          ? RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-              side: BorderSide(
-                color: color.withValues(alpha: isDark ? 0.36 : 0.28),
-              ),
-            )
-          : null,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(
+          color: isCardLive
+              ? color.withValues(alpha: isDark ? 0.44 : 0.32)
+              : Theme.of(context).colorScheme.outlineVariant,
+        ),
+      ),
       child: Opacity(
         opacity: isCardLive ? 1.0 : 0.52,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 8, 0),
-          child: IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SizedBox(
-                  width: 38,
-                  child: Column(
-                    children: [
-                      CircleAvatar(
-                        radius: 18,
-                        backgroundColor: color.withValues(alpha: 0.16),
-                        foregroundColor: color,
-                        child: Icon(icon, size: 20),
-                      ),
-                      Expanded(
-                        child: Center(
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              '#$number',
-                              maxLines: 1,
-                              softWrap: false,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleMedium
-                                  ?.copyWith(
-                                    fontWeight: FontWeight.w700,
-                                    fontSize: 15,
+        child: IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                width: 4,
+                color: color,
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 10, 8, 0),
+                  child: IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SizedBox(
+                          width: 38,
+                          child: Column(
+                            children: [
+                              CircleAvatar(
+                                radius: 18,
+                                backgroundColor: color.withValues(alpha: 0.16),
+                                foregroundColor: color,
+                                child: Icon(icon, size: 20),
+                              ),
+                              Expanded(
+                                child: Center(
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      '#$number',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleMedium
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w800,
+                                            fontSize: 14,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                    ),
                                   ),
-                            ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
                         Row(
                           children: [
                             Expanded(
@@ -748,6 +710,10 @@ class _QuestionCard extends StatelessWidget {
             ),
           ),
         ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -768,7 +734,7 @@ class _ShuffleIntertwineUpArrowsPainter extends CustomPainter {
     const stemTopY = 11.0;
 
     final haloPaint = Paint()
-      ..color = const Color(0xFF1A2634)
+      ..color = JetLagPalette.canvas
       ..style = PaintingStyle.stroke
       ..strokeWidth = 8.4
       ..strokeCap = StrokeCap.round
@@ -782,7 +748,7 @@ class _ShuffleIntertwineUpArrowsPainter extends CustomPainter {
       ..strokeJoin = StrokeJoin.round;
 
     final headHalo = Paint()
-      ..color = const Color(0xFF1A2634)
+      ..color = JetLagPalette.canvas
       ..style = PaintingStyle.stroke
       ..strokeWidth = 3.2
       ..strokeJoin = StrokeJoin.round;

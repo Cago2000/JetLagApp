@@ -27,20 +27,16 @@ import 'package:jetlag_app/services/region_search_service.dart';
 import 'package:jetlag_app/state/game_controller.dart';
 import 'package:jetlag_app/widgets/cached_data_screen.dart';
 import 'package:jetlag_app/widgets/custom_questions_screen.dart';
+import 'package:jetlag_app/widgets/gps_info_popup.dart';
 import 'package:jetlag_app/widgets/map_hud_widgets.dart';
 import 'package:jetlag_app/widgets/question_sheets/question_sheet_common.dart';
-import 'package:jetlag_app/widgets/station_sheet.dart';
+import 'package:jetlag_app/widgets/settings_tab.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeLocationService extends LocationService {
   @override
   Future<LocationResult> getCurrentLocation() async =>
       const LocationResult.success(GeoPoint(47.3769, 8.5417));
-}
-
-class _NoFileScanTransferService extends GameTransferService {
-  @override
-  Future<List<ExportedFileInfo>> listAvailableExportFiles() async => const [];
 }
 
 class _RecordingNotificationService extends LocalNotificationService {
@@ -168,10 +164,10 @@ void main() {
     final costSpans =
         (doubledCostWidget.textSpan! as TextSpan).children!.cast<TextSpan>();
     expect(costSpans[1].text, '4');
-    expect(costSpans[1].style?.color, const Color(0xFFF57A3C));
+    expect(costSpans[1].style?.color, JetLagPalette.activeOrange);
     expect(costSpans[1].style?.fontWeight, FontWeight.w700);
     expect(costSpans[3].text, '2');
-    expect(costSpans[3].style?.color, const Color(0xFFF57A3C));
+    expect(costSpans[3].style?.color, JetLagPalette.activeOrange);
     expect(costSpans[3].style?.fontWeight, FontWeight.w700);
     Navigator.of(tester.element(find.text('Radar Question'))).pop();
     await tester.pumpAndSettle();
@@ -180,7 +176,7 @@ void main() {
     // Switch to Questions tab and verify entry appears (without Delete All button)
     await tester.tap(find.text('Questions'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('1 / 1 Active Questions'), findsOneWidget);
+    expect(find.textContaining('Active Questions'), findsNothing);
     expect(find.byTooltip('Clear all questions'), findsNothing);
     expect(find.text('#1'), findsOneWidget);
     expect(find.text('Radar (1.60 km)'), findsOneWidget);
@@ -234,7 +230,7 @@ void main() {
     );
     expect(
       Theme.of(tester.element(cursesHeaderCard)).cardTheme.color,
-      const Color(0xFF202F40),
+      JetLagPalette.navy,
     );
     // In Seeker mode, Veto/Randomize token panel is hidden and Add Curse is disabled
     expect(find.text('Veto'), findsNothing);
@@ -267,328 +263,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Curse of the Ransom Note'), findsNothing);
     expect(controller.activeGame.activeCurses, isEmpty);
-
-    controller.dispose();
-  });
-
-  testWidgets('Stations sheet supports switching to Custom List and importing GPS coords',
-      (WidgetTester tester) async {
-    final offlineElevation = ElevationService(
-      client: MockClient((_) async => http.Response('', 404)),
-    );
-    final controller = GameController(
-      locationService: _FakeLocationService(),
-      elevationService: offlineElevation,
-    );
-    await controller.initialize();
-    await controller.setPresetCircleGameArea(
-      const GeoPoint(47.3769, 8.5417),
-      15000,
-    );
-    await controller.setStationSourceMode(StationSourceMode.custom);
-    await controller.importCustomStationsFromText(
-      'Zurich HB, 47.3779, 8.5402\nOerlikon, 47.4115, 8.5441',
-    );
-    await controller.completeSetup();
-
-    var renderedMarkerCount = 0;
-    var capturedMarkers = <dynamic>[];
-
-    await tester.pumpWidget(
-      JetLagApp(
-        controller: controller,
-        mapBuilder: (
-          context, {
-          required mapController,
-          required initialCenter,
-          required polygons,
-          required polylines,
-          required circles,
-          required markers,
-          required onCameraCenterChanged,
-          required onTap,
-        }) {
-          renderedMarkerCount = markers.length;
-          capturedMarkers = markers;
-          final stationChildren = markers
-              .where((m) => (m.point.latitude - 47.3779).abs() < 1e-4)
-              .map((m) => m.child)
-              .toList();
-          return Container(
-            key: const Key('mock_osm_map'),
-            color: Colors.grey.shade200,
-            alignment: Alignment.center,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextButton(
-                  onPressed: () => showStationsSheet(
-                    context,
-                    controller,
-                    fallbackCenter: const GeoPoint(47.3769, 8.5417),
-                  ),
-                  child: const Text('Open Stations Sheet'),
-                ),
-                if (stationChildren.isNotEmpty) stationChildren.first,
-              ],
-            ),
-          );
-        },
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    // Area, Stations, Zone & Fit Game Area are removed from the main map panel and tapping it does not open setup
-    expect(find.text('Area'), findsNothing);
-    expect(find.text('Stations'), findsNothing);
-    expect(find.text('Zone'), findsNothing);
-    expect(find.byTooltip('Fit Game Area'), findsNothing);
-    await tester.tap(find.textContaining('km² area left'));
-    await tester.pumpAndSettle();
-    expect(find.text('Game Area Setup'), findsNothing);
-
-    // Verify Game section is removed from Settings tab
-    await tester.tap(find.text('Settings'));
-    await tester.pumpAndSettle();
-    expect(find.text('Edit Region & Stations'), findsNothing);
-    expect(find.text('Saved Games'), findsNothing);
-    expect(find.text('Stations'), findsNothing);
-
-    // Return to Map and open Stations sheet (read-only once setup is locked)
-    await tester.tap(find.text('Map'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Open Stations Sheet'));
-    await tester.pumpAndSettle();
-
-    expect(
-      find.descendant(
-        of: find.byType(BottomSheet),
-        matching: find.text('Train Stations'),
-      ),
-      findsOneWidget,
-    );
-    // Setup is locked so station source / API fetch / custom import controls are hidden
-    expect(find.text('Fetch Train Stations in Region'), findsNothing);
-    expect(find.text('Paste / Import GPS List'), findsNothing);
-
-    expect(controller.activeStations.length, 2);
-    await tester.scrollUntilVisible(
-      find.text('Zurich HB'),
-      200,
-      scrollable: find.byType(Scrollable).last,
-    );
-    expect(find.text('Zurich HB'), findsOneWidget);
-    expect(find.text('Oerlikon'), findsOneWidget);
-    // Markers include the 2 custom stations (plus current GPS if fetched)
-    expect(renderedMarkerCount, greaterThanOrEqualTo(2));
-
-    // Close Stations sheet and test tapping the mounted station marker dialog in Seeker vs Hider mode
-    await tester.tap(find.byIcon(Icons.close).last);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Map'));
-    await tester.pumpAndSettle();
-
-    expect(
-      capturedMarkers.any((m) => (m.point.latitude - 47.3779).abs() < 1e-4),
-      isTrue,
-    );
-    // In Seeker mode, Choose as Hiding Zone, Radar Center, Landmark & Center Map are not offered
-    await tester.tap(find.byIcon(Icons.train));
-    await tester.pumpAndSettle();
-    expect(find.text('Zurich HB'), findsOneWidget);
-    expect(find.text('Valid'), findsOneWidget);
-    expect(find.textContaining('47.37790'), findsNothing);
-    expect(find.textContaining('Choose as Hiding Zone'), findsNothing);
-    expect(find.text('Radar Center'), findsNothing);
-    expect(find.text('Landmark'), findsNothing);
-    expect(find.text('Center Map'), findsNothing);
-    Navigator.of(tester.element(find.text('Zurich HB'))).pop();
-    await tester.pumpAndSettle();
-
-    // Mid-round (GamePhase.playing), Hider cannot change or remove the Hiding Zone
-    await controller.setRole(PlayerRole.hider);
-    await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.train).first);
-    await tester.pumpAndSettle();
-    expect(find.textContaining('Choose as Hiding Zone'), findsNothing);
-    expect(find.textContaining('Remove Hiding Zone'), findsNothing);
-    Navigator.of(tester.element(find.text('Zurich HB'))).pop();
-    await tester.pumpAndSettle();
-    await controller.setHidingStation(const GeoPoint(47.3779, 8.5402));
-    expect(controller.activeGame.hidingStation, isNull);
-
-    controller.dispose();
-  });
-
-  testWidgets('App launches in Game Setup Mode before going to the real map',
-      (WidgetTester tester) async {
-    final controller = GameController(locationService: _FakeLocationService());
-    await controller.initialize();
-
-    await tester.pumpWidget(
-      JetLagApp(
-        controller: controller,
-        mapBuilder: (
-          context, {
-          required mapController,
-          required initialCenter,
-          required polygons,
-          required polylines,
-          required circles,
-          required markers,
-          required onCameraCenterChanged,
-          required onTap,
-        }) {
-          return Container(
-            key: const Key('mock_osm_map'),
-            color: Colors.grey.shade200,
-          );
-        },
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    // Starts directly on Host / Join Lobby choice screen (Solo removed)
-    expect(find.text('Jet Lag: Hide & Seek'), findsOneWidget);
-    expect(find.text('Host or Join a Lobby?'), findsNothing);
-    expect(find.text('Solo'), findsNothing);
-    expect(find.text('Host Lobby'), findsOneWidget);
-    expect(find.text('Join Lobby'), findsOneWidget);
-    await tester.tap(find.text('Host Lobby'));
-    await tester.pumpAndSettle();
-
-    // Enters Game Setup Mode (Select Play Region is first; Game Scale follows below)
-    expect(find.text('Game Setup'), findsOneWidget);
-    expect(find.text('Select Play Region'), findsOneWidget);
-    expect(find.text('Your Role'), findsNothing);
-    expect(find.text('Hiding Station (Optional)'), findsNothing);
-    expect(find.text('Open Lobby'), findsOneWidget);
-
-    // City search panel is shown directly (City / Region, Radius, Polygon selector removed)
-    expect(find.text('City / Region'), findsNothing);
-    expect(find.text('Radius'), findsNothing);
-    expect(find.text('Polygon'), findsNothing);
-    expect(find.text('Find'), findsOneWidget);
-
-    await tester.scrollUntilVisible(
-      find.text('Game Scale'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    expect(find.text('Game Scale'), findsOneWidget);
-
-    await controller.applyRegionPlace(
-      RegionPlace(
-        id: 'zurich_test',
-        name: 'Zurich',
-        displayName: 'Zurich',
-        placeType: 'city',
-        center: const GeoPoint(47.3769, 8.5417),
-        boundaryPolygon: const [
-          GeoPoint(47.35, 8.50),
-          GeoPoint(47.40, 8.50),
-          GeoPoint(47.40, 8.58),
-          GeoPoint(47.35, 8.58),
-        ],
-        hasExactPolygon: true,
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(controller.activeGame.gameAreaPoints.length, greaterThanOrEqualTo(3));
-    expect(find.text('Open Lobby'), findsOneWidget);
-
-    // Scroll to Load Region Data section and verify Station Source toggle is removed (always API)
-    await tester.scrollUntilVisible(
-      find.text('Load Region Data'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    expect(find.text('Load Region Data'), findsOneWidget);
-    expect(find.text('Station Source'), findsNothing);
-    expect(find.text('Custom List'), findsNothing);
-
-    await controller.setStationSourceMode(StationSourceMode.custom);
-    await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
-    await tester.pumpAndSettle();
-
-    expect(controller.activeStations.length, 1);
-
-    // Complete setup -> enters Lobby Waiting Room -> pick Hider -> Start Game opens map
-    await tester.tap(find.text('Open Lobby'));
-    await tester.pumpAndSettle();
-    expect(controller.phase, GamePhase.lobby);
-    expect(controller.isSetupLocked, isTrue);
-    expect(find.text('Lobby'), findsOneWidget);
-    expect(find.text('Hider Team (0)'), findsOneWidget);
-    expect(find.text('Seeker Team (1)'), findsOneWidget);
-    expect(find.byTooltip('Generate New Room Code'), findsOneWidget);
-    expect(find.text('Start Game'), findsOneWidget);
-
-    await tester.tap(find.text('Join Hiders'));
-    await tester.pumpAndSettle();
-    expect(find.text('Hider Team (1)'), findsOneWidget);
-    expect(find.text('Zone Picker'), findsOneWidget);
-
-    await tester.tap(find.text('Start Game'));
-    await tester.pump();
-
-    // Enters full-screen Hiding Timer with Main Menu button, headline, countdown, and Skip? button
-    expect(controller.phase, GamePhase.hiding);
-    expect(controller.isTeamsLocked, isTrue);
-    expect(find.byTooltip('Main Menu'), findsOneWidget);
-    expect(find.text('Hiding Timer'), findsOneWidget);
-    expect(find.textContaining(':'), findsOneWidget);
-    expect(find.text('Skip?'), findsOneWidget);
-
-    // Skip? shows confirmation dialog; Cancel stays in hiding timer
-    await tester.tap(find.text('Skip?'));
-    await tester.pumpAndSettle();
-    expect(find.text('Skip Hiding Timer?'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
-    expect(controller.phase, GamePhase.hiding);
-
-    // Confirming Skip Timer advances to Hiding Zone selection step for 1st Hider
-    await tester.tap(find.text('Skip?'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Skip Timer'));
-    await tester.pumpAndSettle();
-    expect(controller.phase, GamePhase.selectingZone);
-    expect(controller.isTeamsLocked, isTrue);
-    expect(find.text('Select Hiding Zone'), findsOneWidget);
-    expect(find.text('Use Current GPS'), findsNothing);
-    final stationDropdown = find.text('Pick a train station');
-    await tester.scrollUntilVisible(
-      stationDropdown,
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.ensureVisible(stationDropdown);
-    await tester.pumpAndSettle();
-    await tester.tap(stationDropdown);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Zurich HB').last);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Confirm Hiding Zone'));
-    await tester.pumpAndSettle();
-
-    expect(controller.phase, GamePhase.playing);
-    expect(controller.activeGame.hidingStation, isNotNull);
-    expect(find.textContaining('km² area left'), findsOneWidget);
-    expect(find.text('Radar'), findsNothing); // Hider cannot ask questions
-
-    // Regular role change is blocked while locked; Debug override allows testing Seeker UI
-    await controller.setRole(PlayerRole.seeker);
-    expect(controller.activeGame.role, PlayerRole.hider);
-    await controller.setRole(PlayerRole.seeker, forceDebug: true);
-    await tester.pumpAndSettle();
-    expect(find.text('Radar'), findsOneWidget);
-
-    // Game Setup button is removed from the top-right AppBar once setup is locked
-    expect(find.byTooltip('Game Setup (Region & Stations)'), findsNothing);
-    expect(find.byIcon(Icons.tune), findsNothing);
-    expect(controller.isSetupLocked, isTrue);
 
     controller.dispose();
   });
@@ -772,152 +446,6 @@ void main() {
     controller.dispose();
   });
 
-  testWidgets(
-      'Main Menu and Setup Mode hide Import, Export, and Saved Games controls',
-      (WidgetTester tester) async {
-    final controller = GameController(
-      locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
-    );
-    await controller.initialize();
-
-    await tester.pumpWidget(
-      JetLagApp(
-        controller: controller,
-        mapBuilder: (
-          context, {
-          required mapController,
-          required initialCenter,
-          required polygons,
-          required polylines,
-          required circles,
-          required markers,
-          required onCameraCenterChanged,
-          required onTap,
-        }) {
-          return Container(
-            key: const Key('mock_osm_map'),
-            color: Colors.grey.shade200,
-          );
-        },
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.byTooltip('Import Game (.json)'), findsNothing);
-    expect(find.byTooltip('Saved Games'), findsNothing);
-    expect(find.text('Import Saved Setup (.json)'), findsNothing);
-
-    await tester.tap(find.text('Host Lobby'));
-    await tester.pumpAndSettle();
-
-    expect(find.byTooltip('Import Game (.json)'), findsNothing);
-    expect(find.byTooltip('Export / Share Settings (.json)'), findsNothing);
-    expect(find.byTooltip('Saved Games'), findsNothing);
-    expect(find.text('Import'), findsNothing);
-    expect(find.text('Export'), findsNothing);
-
-    controller.dispose();
-  });
-
-  testWidgets(
-      'Measuring sheet uses preloaded landmarks without inline API buttons',
-      (WidgetTester tester) async {
-    final mockLandmarkClient = MockClient((request) async {
-      expect(request.url.queryParameters['q'], '[amenity=hospital]');
-      return http.Response.bytes(
-        utf8.encode(
-          jsonEncode([
-            {
-              'name': 'Universitätsspital Zürich',
-              'lat': '47.3777',
-              'lon': '8.5514',
-            },
-            {
-              'name': 'Stadtspital Triemli',
-              'lat': '47.3664',
-              'lon': '8.4973',
-            },
-          ]),
-        ),
-        200,
-        headers: {'content-type': 'application/json; charset=utf-8'},
-      );
-    });
-
-    final controller = GameController(
-      locationService: _FakeLocationService(),
-      landmarkService: LandmarkSearchService(client: mockLandmarkClient),
-    );
-    await controller.initialize();
-    await controller.setPresetCircleGameArea(
-      const GeoPoint(47.3769, 8.5417),
-      15000,
-    );
-    await controller.preloadLandmarkCategories([MeasuringCategory.hospital]);
-    await controller.completeSetup();
-
-    await tester.pumpWidget(
-      JetLagApp(
-        controller: controller,
-        mapBuilder: (
-          context, {
-          required mapController,
-          required initialCenter,
-          required polygons,
-          required polylines,
-          required circles,
-          required markers,
-          required onCameraCenterChanged,
-          required onTap,
-        }) {
-          return Container(
-            key: const Key('mock_osm_map'),
-            color: Colors.grey.shade200,
-          );
-        },
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    // Open Measuring sheet -> defaults to first available category (Hospital here since no stations)
-    await tester.tap(find.text('Measure'));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.byKey(const Key('measuring_category_selector')));
-    await tester.pumpAndSettle();
-
-    // Unloaded categories (e.g. Museum, Aquarium) are hidden when missing data; picker has headroom + X button
-    expect(find.text('Museum'), findsNothing);
-    expect(find.text('Aquarium'), findsNothing);
-    final pickerTitleRect = tester.getRect(find.text('Select Landmark Category'));
-    expect(pickerTitleRect.top, greaterThan(100));
-    final pickerClose = find.descendant(
-      of: find.byType(BottomSheet).last,
-      matching: find.byTooltip('Close'),
-    );
-    expect(tester.getRect(pickerClose).left, greaterThan(pickerTitleRect.right - 4));
-    await tester.tap(pickerClose);
-    await tester.pumpAndSettle();
-
-    // Switch to Hospital from the picker -> draft auto-fills preloaded hospitals
-    await tester.tap(find.byKey(const Key('measuring_category_selector')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Hospital').last);
-    await tester.pumpAndSettle();
-
-    // Measuring sheet auto-uses preloaded Hospital landmarks without redundant load/add buttons
-    expect(find.text('Load Hospitals via API'), findsNothing);
-    expect(find.text('Refresh via API'), findsNothing);
-    expect(find.textContaining('Use Preloaded'), findsNothing);
-    expect(find.text('Tap Map to Add'), findsNothing);
-    expect(controller.draftMeasuringLandmarks.length, 2);
-    expect(find.textContaining('Universitätsspital Zürich'), findsWidgets);
-    expect(find.textContaining('Stadtspital Triemli'), findsWidgets);
-
-    controller.dispose();
-  });
-
   testWidgets('Setup Mode preloads region landmarks and Measuring sheet auto-fills them',
       (WidgetTester tester) async {
     final mockLandmarkClient = MockClient((request) async {
@@ -1013,6 +541,9 @@ void main() {
       controller.activeGame.landmarksForCategory(MeasuringCategory.hospital).length,
       1,
     );
+    // Let the region load SnackBar expire before navigating to Hiding Zone selection.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
 
     // Lock setup -> Lobby -> assign Hider -> Start Game -> Hiding Timer -> Select train station Hiding Zone -> switch to Seeker via debug
     await tester.tap(find.text('Open Lobby'));
@@ -1046,11 +577,24 @@ void main() {
     await tester.tap(find.text('Measure'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Rail Station'));
+    await tester.tap(find.byKey(const Key('measuring_category_selector')));
     await tester.pumpAndSettle();
+    // Unloaded categories are hidden; picker leaves top headroom with top-right Close
+    expect(find.text('Museum'), findsNothing);
+    expect(find.text('Aquarium'), findsNothing);
+    final pickerTitleRect = tester.getRect(find.text('Select Landmark Category'));
+    expect(pickerTitleRect.top, greaterThan(100));
+    final pickerClose = find.descendant(
+      of: find.byType(BottomSheet).last,
+      matching: find.byTooltip('Close'),
+    );
+    expect(tester.getRect(pickerClose).left, greaterThan(pickerTitleRect.right - 4));
     await tester.tap(find.text('Hospital').last);
     await tester.pumpAndSettle();
 
+    expect(find.text('Load Hospitals via API'), findsNothing);
+    expect(find.text('Refresh via API'), findsNothing);
+    expect(find.text('Tap Map to Add'), findsNothing);
     expect(find.textContaining('Universitätsspital Zürich'), findsWidgets);
     expect(find.textContaining('Outside City Hospital'), findsNothing);
 
@@ -1078,7 +622,6 @@ void main() {
     final controller = GameController(
       locationService: _FakeLocationService(),
       landmarkService: LandmarkSearchService(client: mockHospitalClient),
-      transferService: _NoFileScanTransferService(),
     );
     await controller.initialize();
     await controller.setPresetCircleGameArea(
@@ -1157,7 +700,7 @@ void main() {
         matching: find.byIcon(Icons.gps_fixed),
       ),
     );
-    expect(gpsIcon.color, const Color(0xFFF57A3C));
+    expect(gpsIcon.color, JetLagPalette.activeOrange);
     expect(find.text('Your Role'), findsNothing);
     expect(find.text('Select Role'), findsNothing);
     expect(find.text('Join Hiders'), findsNothing);
@@ -1226,7 +769,6 @@ void main() {
       (WidgetTester tester) async {
     final controller = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
     );
     await controller.initialize();
     await controller.setPresetCircleGameArea(
@@ -1478,7 +1020,6 @@ void main() {
       (WidgetTester tester) async {
     final controller = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
     );
     await controller.initialize();
     controller.setDebugDisableQuestionWait(true);
@@ -1548,11 +1089,32 @@ void main() {
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
 
+    final settingsScrollable = find
+        .descendant(
+          of: find.byType(SettingsTab),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(
+      find.text('Radar & Thermometer Guides'),
+      200,
+      scrollable: settingsScrollable,
+    );
+    await tester.ensureVisible(find.text('Radar & Thermometer Guides'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Radar & Thermometer Guides'));
     await tester.pumpAndSettle();
     expect(controller.showQuestionLines, isFalse);
 
-    await tester.tap(find.text('Matched Measuring Landmarks'));
+    final measuringToggle = find.text('Matched Measuring Landmarks');
+    await tester.scrollUntilVisible(
+      measuringToggle,
+      200,
+      scrollable: settingsScrollable,
+    );
+    await tester.ensureVisible(measuringToggle);
+    await tester.pumpAndSettle();
+    await tester.tap(measuringToggle);
     await tester.pumpAndSettle();
     expect(controller.showQuestionIcons, isFalse);
     expect(capturedPolylines, isEmpty);
@@ -1561,7 +1123,15 @@ void main() {
     expect(capturedMarkers, isEmpty);
 
     // Toggling Landmark Icons ON shows the draft landmark preview independently
-    await tester.tap(find.text('Landmark Icons'));
+    final landmarkToggle = find.text('Landmark Icons');
+    await tester.scrollUntilVisible(
+      landmarkToggle,
+      200,
+      scrollable: settingsScrollable,
+    );
+    await tester.ensureVisible(landmarkToggle);
+    await tester.pumpAndSettle();
+    await tester.tap(landmarkToggle);
     await tester.pumpAndSettle();
     expect(controller.showLandmarkPreviewsOnMap, isTrue);
     expect(capturedMarkers.length, 1);
@@ -1636,7 +1206,6 @@ void main() {
       (WidgetTester tester) async {
     final controller = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
     );
     await controller.initialize();
     await controller.setPresetCircleGameArea(
@@ -1710,7 +1279,7 @@ void main() {
     final firstSpan =
         (answerRichText.textSpan! as TextSpan).children!.first as TextSpan;
     expect(firstSpan.text, 'YES (Inside)');
-    expect(firstSpan.style?.color, const Color(0xFFF57A3C));
+    expect(firstSpan.style?.color, JetLagPalette.activeOrange);
     expect(firstSpan.style?.fontWeight, FontWeight.w700);
     await tester.tap(find.text('Answer'));
     await tester.pumpAndSettle();
@@ -1821,7 +1390,6 @@ void main() {
     });
     final hider = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
       lobbySyncService: LobbySyncService(client: sharedClient),
     );
     await hider.initialize();
@@ -1860,7 +1428,6 @@ void main() {
     });
     final seeker = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
       lobbySyncService: LobbySyncService(client: sharedClient),
     );
     await seeker.initialize();
@@ -1927,7 +1494,6 @@ void main() {
 
     final controller = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
       landmarkService: LandmarkSearchService(client: landmarkClient),
     );
     await controller.initialize();
@@ -2096,7 +1662,7 @@ void main() {
     controller.setShowLandmarkPreviewsOnMap(false);
     await tester.pumpAndSettle();
 
-    // Undo, Redo, and Debug Menu are hidden until Host enables Debug Mode
+    // Debug Menu stays hidden until Host enables Debug Mode; Undo/Redo live on Questions tab for Seekers
     expect(controller.activeGame.questions.length, 3);
     expect(find.byTooltip('Undo last question'), findsNothing);
     expect(find.byTooltip('Redo question'), findsNothing);
@@ -2104,8 +1670,9 @@ void main() {
 
     await tester.tap(find.text('Questions'));
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Undo last question'), findsNothing);
-    expect(find.byTooltip('Redo question'), findsNothing);
+    expect(find.byTooltip('Undo last question'), findsOneWidget);
+    expect(find.byTooltip('Redo question'), findsOneWidget);
+    expect(find.byTooltip('Debug Menu'), findsNothing);
 
     await controller.updateLobbyConfig(
       enabled: true,
@@ -2190,7 +1757,6 @@ void main() {
       (WidgetTester tester) async {
     final controller = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
     );
     await controller.initialize();
 
@@ -2328,12 +1894,23 @@ void main() {
     await tester.tap(find.text('Start Game'));
     await tester.pump();
     expect(controller.phase, GamePhase.hiding);
+    expect(controller.isTeamsLocked, isTrue);
     expect(find.byTooltip('Main Menu'), findsOneWidget);
     expect(find.text('Hiding Timer'), findsOneWidget);
     expect(find.text('Skip?'), findsOneWidget);
     expect(find.textContaining(':'), findsOneWidget);
 
-    await controller.completeHidingTimerNow();
+    // Skip? confirmation dialog: Cancel stays in hiding; Skip Timer advances to selectingZone
+    await tester.tap(find.text('Skip?'));
+    await tester.pumpAndSettle();
+    expect(find.text('Skip Hiding Timer?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(controller.phase, GamePhase.hiding);
+
+    await tester.tap(find.text('Skip?'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Skip Timer'));
     await tester.pumpAndSettle();
     expect(controller.phase, GamePhase.selectingZone);
     expect(find.byTooltip('Main Menu'), findsOneWidget);
@@ -2356,6 +1933,11 @@ void main() {
 
     expect(controller.phase, GamePhase.playing);
     expect(find.byTooltip('Main Menu'), findsOneWidget);
+    expect(find.byTooltip('Game Setup (Region & Stations)'), findsNothing);
+    expect(find.byIcon(Icons.tune), findsNothing);
+    expect(find.text('Radar'), findsNothing); // Hider cannot ask questions
+    await controller.setRole(PlayerRole.seeker);
+    expect(controller.activeGame.role, PlayerRole.hider);
     await controller.setRole(PlayerRole.seeker, forceDebug: true);
     await tester.pumpAndSettle();
     expect(find.text('Radar'), findsOneWidget);
@@ -2390,22 +1972,16 @@ void main() {
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
 
-    // 6. Use Settings -> Return to Home Screen while keeping game locked & resumable
+    // 6. Return to Home Screen is removed from Settings; top banner Main Menu keeps game locked & resumable
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
-    final returnHomeBtn = find.text('Return to Home Screen');
-    await tester.scrollUntilVisible(
-      returnHomeBtn,
-      200,
-      scrollable: find.byType(Scrollable).last,
-    );
-    await tester.ensureVisible(returnHomeBtn);
-    await tester.pumpAndSettle();
-    await tester.tap(returnHomeBtn);
-    await tester.pumpAndSettle();
+    expect(find.text('Return to Home Screen'), findsNothing);
+    expect(find.text('Session & Mode'), findsNothing);
 
-    expect(find.text('Return to Home Screen?'), findsOneWidget);
-    await tester.tap(find.text('Return'));
+    await tester.tap(find.byTooltip('Main Menu'));
+    await tester.pumpAndSettle();
+    expect(find.text('Return to Main Menu?'), findsOneWidget);
+    await tester.tap(find.text('Main Menu').last);
     await tester.pumpAndSettle();
 
     expect(find.text('Jet Lag: Hide & Seek'), findsOneWidget);
@@ -2422,7 +1998,6 @@ void main() {
       (WidgetTester tester) async {
     final controller = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
     );
     await controller.initialize();
     await controller.setPresetCircleGameArea(
@@ -2540,7 +2115,6 @@ void main() {
       (WidgetTester tester) async {
     final controller = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
     );
     await controller.initialize();
     await controller.setPresetCircleGameArea(
@@ -3088,7 +2662,6 @@ void main() {
       (WidgetTester tester) async {
     final controller = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
     );
     await controller.initialize();
     await controller.setPresetCircleGameArea(
@@ -3163,7 +2736,6 @@ void main() {
       (WidgetTester tester) async {
     final controller = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
     );
     await controller.initialize();
     await controller.renameActiveGame('Active Zurich Run');
@@ -3273,57 +2845,10 @@ void main() {
   });
 
   testWidgets(
-      'App opens on Main Menu with Resume card when a game is already running',
-      (WidgetTester tester) async {
-    final controller = GameController(
-      locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
-    );
-    await controller.initialize();
-    await controller.renameActiveGame('Saved Active Game');
-    await controller.setPresetCircleGameArea(
-      const GeoPoint(47.3769, 8.5417),
-      8000,
-    );
-    await controller.completeSetup();
-
-    await tester.pumpWidget(
-      JetLagApp(
-        controller: controller,
-        startOnMainMenu: true,
-        mapBuilder: (
-          context, {
-          required mapController,
-          required initialCenter,
-          required polygons,
-          required polylines,
-          required circles,
-          required markers,
-          required onCameraCenterChanged,
-          required onTap,
-        }) =>
-            Container(key: const Key('mock_osm_map')),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.text('Jet Lag: Hide & Seek'), findsOneWidget);
-    expect(find.text('Host or Join a Lobby?'), findsNothing);
-    expect(find.text('Resume: Saved Active Game'), findsOneWidget);
-
-    await tester.tap(find.text('Resume: Saved Active Game'));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('mock_osm_map')), findsOneWidget);
-
-    controller.dispose();
-  });
-
-  testWidgets(
       'App displays animated loading screen while GameController initializes',
       (WidgetTester tester) async {
     final controller = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
     );
     await tester.pumpWidget(JetLagApp(controller: controller));
     expect(find.text('Loading game...'), findsOneWidget);
@@ -3388,10 +2913,10 @@ void main() {
 
     final hider = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
       lobbySyncService: LobbySyncService(client: sharedClient),
     );
     await hider.initialize();
+    await hider.setDefaultRelayBaseUrl('https://test-rtdb.firebasedatabase.app');
     await hider.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
     await hider.setStationSourceMode(StationSourceMode.custom);
     await hider.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
@@ -3402,11 +2927,11 @@ void main() {
     final seekerNotifs = _RecordingNotificationService();
     final seeker = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
       lobbySyncService: LobbySyncService(client: sharedClient),
       notificationService: seekerNotifs,
     );
     await seeker.initialize();
+    await seeker.setDefaultRelayBaseUrl('https://test-rtdb.firebasedatabase.app');
     await seeker.joinLobbyAndPullSetup('7777');
     await seeker.setRole(PlayerRole.seeker);
     await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
@@ -3544,6 +3069,7 @@ void main() {
       lobbySyncService: LobbySyncService(client: client),
     );
     await host.initialize();
+    await host.setDefaultRelayBaseUrl('https://test-rtdb.firebasedatabase.app');
     await host.setStationSourceMode(StationSourceMode.custom);
     await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
     await host.finishHostSetupAndOpenLobby();
@@ -3584,13 +3110,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       sharedText,
-      LobbyInvite(roomCode: roomCode, lobbyName: host.activeGame.name)
-          .toShareLink(),
+      LobbyInvite(
+        roomCode: roomCode,
+        relayBaseUrl: 'https://test-rtdb.firebasedatabase.app',
+        lobbyName: host.activeGame.name,
+      ).toShareLink(),
     );
     await tester.tap(find.byTooltip('Close').last);
     await tester.pumpAndSettle();
 
-    // Guest receives the jetlag://join?room=<CODE> deep link on cold/main menu
+    // Guest receives the jetlag://join?room=<CODE>&relay=... deep link on cold/main menu
     final guest = GameController(
       locationService: _FakeLocationService(),
       lobbySyncService: LobbySyncService(client: client),
@@ -3609,7 +3138,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Host Lobby'), findsOneWidget);
 
-    linkStream.add(LobbyInvite(roomCode: roomCode).toUri());
+    linkStream.add(
+      LobbyInvite(
+        roomCode: roomCode,
+        relayBaseUrl: 'https://test-rtdb.firebasedatabase.app',
+      ).toUri(),
+    );
     await tester.pumpAndSettle();
 
     expect(guest.lobby.enabled, isTrue);
@@ -3626,66 +3160,7 @@ void main() {
   });
 
   testWidgets(
-      'Closing Radar sheet without sending clears the radius preview from the map',
-      (WidgetTester tester) async {
-    SharedPreferences.setMockInitialValues({});
-    final controller = GameController(
-      locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
-    );
-    await controller.initialize();
-    await controller.setPresetCircleGameArea(
-      const GeoPoint(47.3769, 8.5417),
-      5000,
-    );
-    await controller.completeSetup();
-    await controller.fetchCurrentLocation();
-
-    var capturedCircles = <dynamic>[];
-    await tester.pumpWidget(
-      JetLagApp(
-        controller: controller,
-        mapBuilder: (
-          context, {
-          required mapController,
-          required initialCenter,
-          required polygons,
-          required polylines,
-          required circles,
-          required markers,
-          required onCameraCenterChanged,
-          required onTap,
-        }) {
-          capturedCircles = circles;
-          return Container(key: const Key('mock_osm_map'));
-        },
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(capturedCircles, isEmpty);
-
-    await tester.tap(find.text('Radar'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('1.60 km'));
-    await tester.pumpAndSettle();
-
-    expect(controller.draftRadarRadiusMeters, 1600.0);
-    expect(capturedCircles.any((c) => c.radius == 1600.0), isTrue);
-
-    // Dismissing the sheet without sending clears the preview ring
-    await tester.tap(find.byTooltip('Close'));
-    await tester.pumpAndSettle();
-
-    expect(controller.draftRadarRadiusMeters, isNull);
-    expect(controller.draftRadarCenter, isNull);
-    expect(capturedCircles, isEmpty);
-
-    controller.dispose();
-  });
-
-  testWidgets(
-      'Thermo preview disappears on dismiss, Measure preview shows all relevant pins with Go Back, and Matching District outlines current district while hiding panel & layers',
+      'Radar & Thermo previews disappear on dismiss, Measure preview shows pins with Go Back, and Matching District outlines current district while hiding panel & layers',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     final seedGame = JetLagGame.createDefault(
@@ -3747,7 +3222,6 @@ void main() {
     );
     final controller = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
     );
     await controller.initialize();
     await controller.importGamesFromJson(
@@ -3795,6 +3269,19 @@ void main() {
     // Terrain layers button & questions panel visible initially
     expect(find.byTooltip('Terrain layers'), findsOneWidget);
     expect(find.text('Thermo'), findsOneWidget);
+
+    // 0. Radar: selecting preset draws preview ring; dismissing sheet clears it
+    await tester.tap(find.text('Radar'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1.60 km'));
+    await tester.pumpAndSettle();
+    expect(controller.draftRadarRadiusMeters, 1600.0);
+    expect(capturedCircles.any((c) => c.radius == 1600.0), isTrue);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(controller.draftRadarRadiusMeters, isNull);
+    expect(controller.draftRadarCenter, isNull);
+    expect(capturedCircles, isEmpty);
 
     // 1. Thermometer: setting A, then dismissing sheet clears preview
     await tester.tap(find.text('Thermo'));
@@ -4247,8 +3734,21 @@ void main() {
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Landmark Icons'), findsOneWidget);
-    await tester.tap(find.text('Landmark Icons'));
+    final landmarkIconsBtn = find.text('Landmark Icons');
+    await tester.scrollUntilVisible(
+      landmarkIconsBtn,
+      200,
+      scrollable: find
+          .descendant(
+            of: find.byType(SettingsTab),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.ensureVisible(landmarkIconsBtn);
+    await tester.pumpAndSettle();
+    expect(landmarkIconsBtn, findsOneWidget);
+    await tester.tap(landmarkIconsBtn);
     await tester.pumpAndSettle();
 
     expect(find.text('All'), findsOneWidget);
@@ -4345,16 +3845,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.activeGame.questions.length, 2);
 
-    // Question delete, undo, and redo buttons are hidden when Debug Mode is off
-    expect(find.byIcon(Icons.delete_outline), findsNothing);
-    expect(find.byTooltip('Undo last question'), findsNothing);
-    expect(find.byTooltip('Redo question'), findsNothing);
+    // Seekers can delete, undo, and redo questions without Debug Mode
+    expect(find.byIcon(Icons.delete_outline), findsNWidgets(2));
+    expect(find.byTooltip('Undo last question'), findsOneWidget);
+    expect(find.byTooltip('Redo question'), findsOneWidget);
 
-    // Turning Debug Mode on in Lobby reveals the delete option on question cards
-    await controller.updateLobbyConfig(enabled: true, debugModeEnabled: true);
-    await tester.pumpAndSettle();
-
-    // Delete every question using the per-card trash icon until empty
+    // Delete every question using the per-card trash icon until empty (Debug Mode off)
     await tester.tap(find.byIcon(Icons.delete_outline).first);
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.delete_outline).first);
@@ -4455,11 +3951,11 @@ void main() {
 
     final hider = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
       lobbySyncService: LobbySyncService(client: sharedClient),
       notificationService: _RecordingNotificationService(),
     );
     await hider.initialize();
+    await hider.setDefaultRelayBaseUrl('https://test-rtdb.firebasedatabase.app');
     await hider.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
     await hider.setStationSourceMode(StationSourceMode.custom);
     await hider.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
@@ -4469,11 +3965,11 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final seeker = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
       lobbySyncService: LobbySyncService(client: sharedClient),
       notificationService: _RecordingNotificationService(),
     );
     await seeker.initialize();
+    await seeker.setDefaultRelayBaseUrl('https://test-rtdb.firebasedatabase.app');
     await seeker.joinLobbyAndPullSetup('8888');
     await seeker.setRole(PlayerRole.seeker);
     await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
@@ -4787,7 +4283,6 @@ void main() {
     });
     final host = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
       lobbySyncService: LobbySyncService(client: sharedClient),
     );
     await host.initialize();
@@ -4800,7 +4295,6 @@ void main() {
 
     final joiner = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
       lobbySyncService: LobbySyncService(client: sharedClient),
     );
     await joiner.initialize();
@@ -4884,7 +4378,6 @@ void main() {
 
     final controller = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
       lobbySyncService: LobbySyncService(client: fbClient),
     );
     await controller.initialize();
@@ -5003,7 +4496,6 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final controller = GameController(
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
     );
     await controller.initialize();
     await controller.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
@@ -5178,8 +4670,7 @@ void main() {
 
     final appWidget = tester.widget<MaterialApp>(find.byType(MaterialApp));
     expect(appWidget.themeAnimationDuration, Duration.zero);
-    final navBar = tester.widget<NavigationBar>(find.byType(NavigationBar));
-    expect(navBar.animationDuration, Duration.zero);
+    expect(find.byType(TransitCommandNavBar), findsOneWidget);
     final initialTheme = appWidget.theme;
 
     for (final label in ['Questions', 'Curses', 'Settings', 'Map']) {
@@ -5197,19 +4688,25 @@ void main() {
     await tester.tap(find.text('Curses'));
     await tester.pump();
     expect(
-      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      tester
+          .widget<TransitCommandNavBar>(find.byType(TransitCommandNavBar))
+          .selectedIndex,
       2,
     );
     await tester.binding.handlePopRoute();
     await tester.pump();
     expect(
-      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      tester
+          .widget<TransitCommandNavBar>(find.byType(TransitCommandNavBar))
+          .selectedIndex,
       1,
     );
     await tester.binding.handlePopRoute();
     await tester.pump();
     expect(
-      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      tester
+          .widget<TransitCommandNavBar>(find.byType(TransitCommandNavBar))
+          .selectedIndex,
       0,
     );
 
@@ -5521,6 +5018,7 @@ void main() {
       lobbySyncService: LobbySyncService(client: client),
     );
     await host.initialize();
+    await host.setDefaultRelayBaseUrl('https://test-rtdb.firebasedatabase.app');
     await host.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 5000);
     await host.setStationSourceMode(StationSourceMode.custom);
     await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
@@ -5546,6 +5044,9 @@ void main() {
       lobbySyncService: LobbySyncService(client: client),
     );
     await lateJoiner.initialize();
+    await lateJoiner.setDefaultRelayBaseUrl(
+      'https://test-rtdb.firebasedatabase.app',
+    );
 
     await tester.pumpWidget(
       JetLagApp(
@@ -6186,6 +5687,12 @@ void main() {
     (stationMarker.child as GestureDetector).onTap?.call();
     await tester.pumpAndSettle();
 
+    expect(find.text('Zurich HB'), findsOneWidget);
+    expect(find.text('Valid'), findsOneWidget);
+    expect(find.textContaining('Choose as Hiding Zone'), findsNothing);
+    expect(find.text('Radar Center'), findsNothing);
+    expect(find.text('Landmark'), findsNothing);
+    expect(find.text('Center Map'), findsNothing);
     expect(find.text('Start endgame'), findsOneWidget);
     await tester.tap(find.text('Start endgame'));
     await tester.pumpAndSettle();
@@ -6353,7 +5860,6 @@ void main() {
     final controller = GameController(
       storage: store,
       locationService: _FakeLocationService(),
-      transferService: _NoFileScanTransferService(),
       lobbySyncService: LobbySyncService(client: client),
     );
     await controller.initialize();
@@ -6530,4 +6036,336 @@ void main() {
 
     controller.dispose();
   });
+
+  testWidgets(
+      'Tentacles sheet greys out and disables unloaded or out-of-range categories',
+      (WidgetTester tester) async {
+    final mockLandmarkClient = MockClient((request) async {
+      final q = request.url.queryParameters['q'] ?? '';
+      if (q == '[tourism=museum]') {
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode([
+              {
+                'name': 'Nearby Museum',
+                'lat': '47.3775',
+                'lon': '8.5425',
+              },
+            ]),
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      if (q == '[amenity=library]') {
+        // Inside the 15 km city region, but outside the 1.6 km Tentacles range from seeker
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode([
+              {
+                'name': 'Far Library',
+                'lat': '47.4500',
+                'lon': '8.5417',
+              },
+            ]),
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response('[]', 200);
+    });
+
+    final controller = GameController(
+      locationService: _FakeLocationService(),
+      landmarkService: LandmarkSearchService(client: mockLandmarkClient),
+    );
+    await controller.initialize();
+    await controller.setGameSize(GameSize.medium);
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      15000,
+    );
+    await controller.setStationSourceMode(StationSourceMode.custom);
+    await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+    await controller.preloadLandmarkCategories([MeasuringCategory.museum]);
+    await controller.preloadLandmarkCategories([MeasuringCategory.library]);
+    await controller.completeSetup();
+    await controller.updateLobbyConfig(enabled: true, roomCode: 'JET-TNDA');
+    await controller.setGroupGpsManual(
+      team: PlayerRole.seeker,
+      location: const GeoPoint(47.3769, 8.5417),
+    );
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) =>
+            Container(key: const Key('mock_osm_map')),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Tentacles'));
+    await tester.pumpAndSettle();
+
+    final dropdownFinder = find.byType(DropdownButton<TentacleCategory>);
+    expect(dropdownFinder, findsOneWidget);
+    final dropdown =
+        tester.widget<DropdownButton<TentacleCategory>>(dropdownFinder);
+    final byValue = {
+      for (final item in dropdown.items ?? const <DropdownMenuItem<TentacleCategory>>[])
+        item.value!: item,
+    };
+
+    // Museums has a nearby landmark -> enabled
+    expect(byValue[TentacleCategory.museums]?.enabled, isTrue);
+    // Libraries has a landmark in region, but none within 1.6 km of Seeker -> disabled
+    expect(byValue[TentacleCategory.libraries]?.enabled, isFalse);
+    // Movie Theaters has no landmarks loaded -> disabled
+    expect(byValue[TentacleCategory.movieTheaters]?.enabled, isFalse);
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Map HUD Sync Lobby icon stays still on automatic updates and spins only when pressed',
+      (tester) async {
+    Completer<http.Response>? pendingPoll;
+    final client = MockClient((req) async {
+      final active = pendingPoll;
+      if (active != null && !active.isCompleted) {
+        return active.future;
+      }
+      return http.Response('{}', 200);
+    });
+    final controller = GameController(
+      locationService: _MockBackgroundLocationService(),
+      lobbySyncService: LobbySyncService(client: client),
+    );
+    await controller.initialize();
+    await controller.updateLobbyConfig(
+      relayBaseUrl: 'https://test-proj.firebasedatabase.app',
+    );
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      5000,
+    );
+    await controller.hostLobby(roomCode: 'SYNCHUD');
+    await controller.completeSetup();
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) =>
+            Container(key: const Key('mock_osm_map')),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final syncBtnFinder = find.byTooltip('Sync Lobby');
+    expect(syncBtnFinder, findsOneWidget);
+    expect(
+      find.descendant(of: syncBtnFinder, matching: find.byIcon(Icons.sync)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: syncBtnFinder,
+        matching: find.byType(CircularProgressIndicator),
+      ),
+      findsNothing,
+    );
+
+    // Automatic background poll leaves the Sync Lobby icon stationary and enabled.
+    pendingPoll = Completer<http.Response>();
+    final autoFuture = controller.syncLobbyNow(fetchLocationFirst: false);
+    await tester.pump();
+    expect(
+      find.descendant(of: syncBtnFinder, matching: find.byIcon(Icons.sync)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: syncBtnFinder,
+        matching: find.byType(CircularProgressIndicator),
+      ),
+      findsNothing,
+    );
+    pendingPoll.complete(http.Response('{}', 200));
+    await autoFuture;
+    await tester.pump();
+
+    // Tapping the Sync Lobby button yourself shows the progress spinner until finished.
+    pendingPoll = Completer<http.Response>();
+    await tester.tap(syncBtnFinder);
+    await tester.pump();
+    expect(
+      find.descendant(
+        of: syncBtnFinder,
+        matching: find.byType(CircularProgressIndicator),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: syncBtnFinder, matching: find.byIcon(Icons.sync)),
+      findsNothing,
+    );
+
+    pendingPoll.complete(http.Response('{}', 200));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: syncBtnFinder, matching: find.byIcon(Icons.sync)),
+      findsOneWidget,
+    );
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Settings Sync Server card saves, validates, and clears Firebase Database URL',
+      (tester) async {
+    final controller = GameController(locationService: _FakeLocationService());
+    await controller.initialize();
+    expect(controller.defaultRelayBaseUrl, '');
+
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        startOnMainMenu: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open Settings from Main Menu
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+
+    final urlField = find.byKey(const Key('settings_firebase_url_field'));
+    final saveBtn = find.byKey(const Key('settings_save_firebase_url_btn'));
+    expect(urlField, findsOneWidget);
+
+    await tester.enterText(
+      urlField,
+      'https://custom-db-default-rtdb.firebasedatabase.app/',
+    );
+    await tester.ensureVisible(saveBtn);
+    await tester.tap(saveBtn);
+    await tester.pumpAndSettle();
+
+    expect(
+      controller.defaultRelayBaseUrl,
+      'https://custom-db-default-rtdb.firebasedatabase.app',
+    );
+    expect(controller.hasConfiguredRelayUrl, isTrue);
+
+    await tester.tap(find.byTooltip('Clear URL'));
+    await tester.pumpAndSettle();
+    expect(controller.defaultRelayBaseUrl, '');
+    expect(controller.hasConfiguredRelayUrl, isFalse);
+
+    controller.dispose();
+  });
+
+  testWidgets('GPS pin popup displays Last updated X seconds ago row',
+      (tester) async {
+    final controller = GameController(locationService: _FakeLocationService());
+    await controller.initialize();
+
+    expect(
+      formatGpsUpdatedAgo(
+        DateTime(2026, 12, 24, 5, 0, 0),
+        now: DateTime(2026, 12, 24, 5, 0, 12),
+      ),
+      '12 seconds ago',
+    );
+    expect(
+      formatGpsUpdatedAgo(
+        DateTime(2026, 12, 24, 5, 0, 0),
+        now: DateTime(2026, 12, 24, 5, 0, 1),
+      ),
+      '1 second ago',
+    );
+    expect(
+      formatGpsUpdatedAgo(
+        DateTime(2026, 12, 24, 5, 0, 0),
+        now: DateTime(2026, 12, 24, 5, 2, 10),
+      ),
+      '2 minutes ago',
+    );
+
+    var liveUpdatedAt = DateTime.now().subtract(const Duration(seconds: 18));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (ctx) => ElevatedButton(
+              onPressed: () => showGpsInfoPopup(
+                ctx,
+                controller,
+                position: const GeoPoint(47.3769, 8.5417),
+                title: 'Alex (Seeker)',
+                updatedAt: liveUpdatedAt,
+                updatedAtProvider: () => liveUpdatedAt,
+              ),
+              child: const Text('Open GPS Info'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open GPS Info'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Alex (Seeker)'), findsOneWidget);
+    expect(find.text('Last updated'), findsOneWidget);
+    expect(find.textContaining('seconds ago'), findsOneWidget);
+
+    // When controller notifies with a fresh GPS update, the open popup refreshes live.
+    liveUpdatedAt = DateTime.now();
+    await controller.setGroupGpsManual(
+      team: PlayerRole.seeker,
+      location: const GeoPoint(47.3769, 8.5417),
+      sender: 'Alex',
+      publishIfLive: false,
+    );
+    await tester.pump();
+    expect(
+      find.text('0 seconds ago').evaluate().isNotEmpty ||
+          find.text('1 second ago').evaluate().isNotEmpty,
+      isTrue,
+    );
+
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    controller.dispose();
+  });
+}
+
+class _MockBackgroundLocationService extends _FakeLocationService {
+  @override
+  Future<bool> hasLocationPermission() async => true;
+
+  @override
+  Future<LocationResult> getBackgroundLocation() => getCurrentLocation();
 }

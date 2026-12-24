@@ -81,16 +81,19 @@ class GroupGpsReading {
     required this.location,
     required this.updatedAt,
     this.updatedBy = '',
+    this.senderId = '',
   });
 
   final GeoPoint location;
   final DateTime updatedAt;
   final String updatedBy;
+  final String senderId;
 
   Map<String, dynamic> toJson() => {
         'location': location.toJson(),
         'updatedAt': updatedAt.toIso8601String(),
         'updatedBy': updatedBy,
+        if (senderId.isNotEmpty) 'senderId': senderId,
       };
 
   factory GroupGpsReading.fromJson(Map<String, dynamic> json) =>
@@ -99,6 +102,7 @@ class GroupGpsReading {
         updatedAt: DateTime.tryParse(json['updatedAt'] as String? ?? '') ??
             DateTime.now(),
         updatedBy: json['updatedBy'] as String? ?? '',
+        senderId: json['senderId'] as String? ?? '',
       );
 }
 
@@ -117,13 +121,16 @@ class GameLobbyState {
     this.debugModeEnabled = false,
     this.gpsSharingEnabled = false,
     this.gpsSharingOptedOut = false,
+    this.joinedMidRound = false,
     this.seekerGroupGps,
     this.hiderGroupGps,
     this.players = const [],
   });
 
-  static const String defaultRelayBaseUrl =
-      'https://your-project-default-rtdb.firebasedatabase.app';
+  static const String defaultRelayBaseUrl = String.fromEnvironment(
+    'FIREBASE_DB_URL',
+    defaultValue: '',
+  );
   static const String legacyNtfyRelayBaseUrl = 'https://ntfy.sh';
 
   final bool enabled;
@@ -138,6 +145,7 @@ class GameLobbyState {
   final bool debugModeEnabled;
   final bool gpsSharingEnabled;
   final bool gpsSharingOptedOut;
+  final bool joinedMidRound;
   final GroupGpsReading? seekerGroupGps;
   final GroupGpsReading? hiderGroupGps;
   final List<LobbyPlayer> players;
@@ -213,6 +221,7 @@ class GameLobbyState {
     bool? debugModeEnabled,
     bool? gpsSharingEnabled,
     bool? gpsSharingOptedOut,
+    bool? joinedMidRound,
     GroupGpsReading? seekerGroupGps,
     bool clearSeekerGps = false,
     GroupGpsReading? hiderGroupGps,
@@ -233,6 +242,7 @@ class GameLobbyState {
         debugModeEnabled: debugModeEnabled ?? this.debugModeEnabled,
         gpsSharingEnabled: gpsSharingEnabled ?? this.gpsSharingEnabled,
         gpsSharingOptedOut: gpsSharingOptedOut ?? this.gpsSharingOptedOut,
+        joinedMidRound: joinedMidRound ?? this.joinedMidRound,
         seekerGroupGps:
             clearSeekerGps ? null : (seekerGroupGps ?? this.seekerGroupGps),
         hiderGroupGps:
@@ -253,6 +263,7 @@ class GameLobbyState {
         'debugModeEnabled': debugModeEnabled,
         if (gpsSharingEnabled) 'gpsSharingEnabled': true,
         if (gpsSharingOptedOut) 'gpsSharingOptedOut': true,
+        if (joinedMidRound) 'joinedMidRound': true,
         'seekerGroupGps': seekerGroupGps?.toJson(),
         'hiderGroupGps': hiderGroupGps?.toJson(),
         'players': players.map((p) => p.toJson()).toList(),
@@ -278,6 +289,7 @@ class GameLobbyState {
         debugModeEnabled: json['debugModeEnabled'] as bool? ?? false,
         gpsSharingEnabled: json['gpsSharingEnabled'] as bool? ?? false,
         gpsSharingOptedOut: json['gpsSharingOptedOut'] as bool? ?? false,
+        joinedMidRound: json['joinedMidRound'] as bool? ?? false,
         seekerGroupGps: json['seekerGroupGps'] != null
             ? GroupGpsReading.fromJson(
                 json['seekerGroupGps'] as Map<String, dynamic>,

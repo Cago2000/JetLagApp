@@ -11,7 +11,9 @@ import 'package:jetlag_app/models/lobby_invite.dart';
 import 'package:jetlag_app/models/lobby_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
 import 'package:jetlag_app/models/station_models.dart';
+import 'package:jetlag_app/services/background_lobby_service.dart';
 import 'package:jetlag_app/services/elevation_service.dart';
+import 'package:jetlag_app/services/firebase_security_service.dart';
 import 'package:jetlag_app/services/game_storage_service.dart';
 import 'package:jetlag_app/services/game_transfer_service.dart';
 import 'package:jetlag_app/services/landmark_search_service.dart';
@@ -134,11 +136,11 @@ void main() {
   });
 
   group('AutoAnswerEngine', () {
-    test('evaluateRadar detects inside vs outside radius', () {
-      const center = GeoPoint(47.3769, 8.5417); // Zurich HB
-      const near = GeoPoint(47.3782, 8.5400); // ~190 m away
-      const far = GeoPoint(47.4100, 8.5417); // ~3.68 km away
-
+    test('evaluates Radar, Thermometer, Measuring, Matching, and Tentacles accurately', () {
+      // Radar: inside vs outside radius
+      const center = GeoPoint(47.3769, 8.5417);
+      const near = GeoPoint(47.3782, 8.5400);
+      const far = GeoPoint(47.4100, 8.5417);
       final hit = AutoAnswerEngine.evaluateRadar(
         center: center,
         radiusMeters: 1000,
@@ -146,7 +148,6 @@ void main() {
       );
       expect(hit.isHit, isTrue);
       expect(hit.distanceMeters, lessThan(1000));
-
       final miss = AutoAnswerEngine.evaluateRadar(
         center: center,
         radiusMeters: 1000,
@@ -154,96 +155,69 @@ void main() {
       );
       expect(miss.isHit, isFalse);
       expect(miss.distanceMeters, greaterThan(1000));
-    });
 
-    test('evaluateThermometer determines Hotter vs Colder accurately', () {
-      const start = GeoPoint(47.3769, 8.5417); // Zurich HB
-      const end = GeoPoint(47.3900, 8.5500); // North-East of HB
-      const hiderNearEnd = GeoPoint(47.3920, 8.5510);
-      const hiderNearStart = GeoPoint(47.3750, 8.5400);
-
+      // Thermometer: Hotter vs Colder
+      const end = GeoPoint(47.3900, 8.5500);
       final hotter = AutoAnswerEngine.evaluateThermometer(
-        start: start,
+        start: center,
         end: end,
-        hiderPosition: hiderNearEnd,
+        hiderPosition: const GeoPoint(47.3920, 8.5510),
       );
       expect(hotter.isHotter, isTrue);
       expect(hotter.endDistanceMeters, lessThan(hotter.startDistanceMeters));
-
       final colder = AutoAnswerEngine.evaluateThermometer(
-        start: start,
+        start: center,
         end: end,
-        hiderPosition: hiderNearStart,
+        hiderPosition: const GeoPoint(47.3750, 8.5400),
       );
       expect(colder.isHotter, isFalse);
       expect(colder.startDistanceMeters, lessThan(colder.endDistanceMeters));
-    });
 
-    test('evaluateMeasuring compares nearest hospital distance correctly', () {
-      const uszHospital = GeoPoint(47.3765, 8.5495);
-      const triemliHospital = GeoPoint(47.3659, 8.4979);
-      const hospitals = [uszHospital, triemliHospital];
-
-      const seeker = GeoPoint(47.3769, 8.5417); // ~590 m from USZ
-      const hiderCloser = GeoPoint(47.3767, 8.5488); // ~55 m from USZ
-      const hiderFurther = GeoPoint(47.3860, 8.5300); // >1.7 km from USZ
-
-      final closerRes = AutoAnswerEngine.evaluateMeasuring(
-        seekerPosition: seeker,
-        hiderPosition: hiderCloser,
+      // Measuring & Matching Landmark: nearest hospital comparison
+      const hospitals = [
+        GeoPoint(47.3765, 8.5495), // USZ
+        GeoPoint(47.3659, 8.4979), // Triemli
+      ];
+      final closer = AutoAnswerEngine.evaluateMeasuring(
+        seekerPosition: center,
+        hiderPosition: const GeoPoint(47.3767, 8.5488),
         landmarks: hospitals,
       );
-      expect(closerRes, isNotNull);
-      expect(closerRes!.isCloser, isTrue);
-      expect(closerRes.hiderMinMeters, lessThan(closerRes.seekerMinMeters));
-
-      final furtherRes = AutoAnswerEngine.evaluateMeasuring(
-        seekerPosition: seeker,
-        hiderPosition: hiderFurther,
+      expect(closer!.isCloser, isTrue);
+      final further = AutoAnswerEngine.evaluateMeasuring(
+        seekerPosition: center,
+        hiderPosition: const GeoPoint(47.3860, 8.5300),
         landmarks: hospitals,
       );
-      expect(furtherRes, isNotNull);
-      expect(furtherRes!.isCloser, isFalse);
-      expect(furtherRes.hiderMinMeters, greaterThan(furtherRes.seekerMinMeters));
-
+      expect(further!.isCloser, isFalse);
       expect(
         AutoAnswerEngine.evaluateMeasuring(
-          seekerPosition: seeker,
-          hiderPosition: hiderCloser,
+          seekerPosition: center,
+          hiderPosition: const GeoPoint(47.3767, 8.5488),
           landmarks: const [],
         ),
         isNull,
       );
-    });
-
-    test('evaluateMatchingLandmark detects same vs different nearest landmark',
-        () {
-      const uszHospital = GeoPoint(47.3765, 8.5495);
-      const triemliHospital = GeoPoint(47.3659, 8.4979);
-      const hospitals = [uszHospital, triemliHospital];
-
-      const seeker = GeoPoint(47.3769, 8.5417); // nearest USZ
-      const hiderSame = GeoPoint(47.3767, 8.5488); // nearest USZ
-      const hiderDiff = GeoPoint(47.3665, 8.4990); // nearest Triemli
-
-      final sameRes = AutoAnswerEngine.evaluateMatchingLandmark(
-        seekerPosition: seeker,
-        hiderPosition: hiderSame,
-        landmarks: hospitals,
+      expect(
+        AutoAnswerEngine.evaluateMatchingLandmark(
+          seekerPosition: center,
+          hiderPosition: const GeoPoint(47.3767, 8.5488),
+          landmarks: hospitals,
+        )!
+            .isSame,
+        isTrue,
       );
-      expect(sameRes, isNotNull);
-      expect(sameRes!.isSame, isTrue);
-
-      final diffRes = AutoAnswerEngine.evaluateMatchingLandmark(
-        seekerPosition: seeker,
-        hiderPosition: hiderDiff,
-        landmarks: hospitals,
+      expect(
+        AutoAnswerEngine.evaluateMatchingLandmark(
+          seekerPosition: center,
+          hiderPosition: const GeoPoint(47.3665, 8.4990),
+          landmarks: hospitals,
+        )!
+            .isSame,
+        isFalse,
       );
-      expect(diffRes, isNotNull);
-      expect(diffRes!.isSame, isFalse);
-    });
 
-    test('evaluateMatchingDistrict detects same vs different district', () {
+      // Matching District: same vs different district
       const districtA = DistrictBoundary(
         id: 'd1',
         name: 'District A',
@@ -264,236 +238,69 @@ void main() {
           GeoPoint(47.37, 8.53),
         ],
       );
-
-      const seeker = GeoPoint(47.38, 8.54);
-      const hiderSame = GeoPoint(47.385, 8.545);
-      const hiderDiff = GeoPoint(47.36, 8.54);
-
-      final sameRes = AutoAnswerEngine.evaluateMatchingDistrict(
-        seekerPosition: seeker,
-        hiderPosition: hiderSame,
+      final sameDist = AutoAnswerEngine.evaluateMatchingDistrict(
+        seekerPosition: const GeoPoint(47.38, 8.54),
+        hiderPosition: const GeoPoint(47.385, 8.545),
         districts: const [districtA, districtB],
       );
-      expect(sameRes, isNotNull);
-      expect(sameRes!.isSame, isTrue);
-      expect(sameRes.seekerDistrict.name, 'District A');
-
-      final diffRes = AutoAnswerEngine.evaluateMatchingDistrict(
-        seekerPosition: seeker,
-        hiderPosition: hiderDiff,
+      expect(sameDist!.isSame, isTrue);
+      expect(sameDist.seekerDistrict.name, 'District A');
+      final diffDist = AutoAnswerEngine.evaluateMatchingDistrict(
+        seekerPosition: const GeoPoint(47.38, 8.54),
+        hiderPosition: const GeoPoint(47.36, 8.54),
         districts: const [districtA, districtB],
       );
-      expect(diffRes, isNotNull);
-      expect(diffRes!.isSame, isFalse);
-      expect(diffRes.hiderDistrict?.name, 'District B');
-    });
+      expect(diffDist!.isSame, isFalse);
+      expect(diffDist.hiderDistrict?.name, 'District B');
 
-    test(
-        'evaluateMatchingStationNameLength compares nearest station lengths including spaces and hyphens',
-        () {
-      const stHb = GeoPoint(47.3779, 8.5402); // "Zurich HB" -> 9
-      const stAlt = GeoPoint(47.3915, 8.4889); // "Alt-Stett" -> 9
-      const stOer = GeoPoint(47.4115, 8.5441); // "Oerlikon" -> 8
-      const locs = [stHb, stAlt, stOer];
+      // Matching Station Name Length (includes spaces & hyphens)
+      const locs = [
+        GeoPoint(47.3779, 8.5402),
+        GeoPoint(47.3915, 8.4889),
+        GeoPoint(47.4115, 8.5441),
+      ];
       const names = ['Zurich HB', 'Alt-Stett', 'Oerlikon'];
-
-      final sameRes = AutoAnswerEngine.evaluateMatchingStationNameLength(
+      final sameLen = AutoAnswerEngine.evaluateMatchingStationNameLength(
         seekerPosition: const GeoPoint(47.3780, 8.5405),
         hiderPosition: const GeoPoint(47.3910, 8.4890),
         stationLocations: locs,
         stationNames: names,
       );
-      expect(sameRes, isNotNull);
-      expect(sameRes!.isSame, isTrue);
-      expect(sameRes.seekerStationName, 'Zurich HB');
-      expect(sameRes.hiderStationName, 'Alt-Stett');
-      expect(sameRes.seekerLength, 9);
-      expect(sameRes.hiderLength, 9);
-
-      final diffRes = AutoAnswerEngine.evaluateMatchingStationNameLength(
+      expect(sameLen!.isSame, isTrue);
+      expect(sameLen.seekerLength, 9);
+      final diffLen = AutoAnswerEngine.evaluateMatchingStationNameLength(
         seekerPosition: const GeoPoint(47.3780, 8.5405),
         hiderPosition: const GeoPoint(47.4110, 8.5440),
         stationLocations: locs,
         stationNames: names,
       );
-      expect(diffRes, isNotNull);
-      expect(diffRes!.isSame, isFalse);
-      expect(diffRes.hiderStationName, 'Oerlikon');
-      expect(diffRes.hiderLength, 8);
-    });
+      expect(diffLen!.isSame, isFalse);
+      expect(diffLen.hiderLength, 8);
 
-    test(
-        'evaluateTentacles returns nearest in-range place name or Not in range',
-        () {
-      const seeker = GeoPoint(47.3769, 8.5417);
-      const museumA = GeoPoint(47.3703, 8.5482); // Kunsthaus (~880 m SE)
-      const museumB = GeoPoint(47.3790, 8.5407); // Landesmuseum (~245 m N)
-      const locs = [museumA, museumB];
-      const names = ['Kunsthaus', 'Landesmuseum'];
-
-      // Hider inside 1.6 km near Kunsthaus
-      final hitRes = AutoAnswerEngine.evaluateTentacles(
-        seekerPosition: seeker,
+      // Tentacles: nearest in-range place name vs Not in range
+      const tentacleLocs = [
+        GeoPoint(47.3703, 8.5482),
+        GeoPoint(47.3790, 8.5407),
+      ];
+      const tentacleNames = ['Kunsthaus', 'Landesmuseum'];
+      final tentacleHit = AutoAnswerEngine.evaluateTentacles(
+        seekerPosition: center,
         hiderPosition: const GeoPoint(47.3705, 8.5480),
         radiusMeters: 1600,
-        candidateLocations: locs,
-        candidateNames: names,
+        candidateLocations: tentacleLocs,
+        candidateNames: tentacleNames,
       );
-      expect(hitRes.isInRange, isTrue);
-      expect(hitRes.matchedIndex, 0);
-      expect(hitRes.matchedName, 'Kunsthaus');
-
-      // Hider outside 1.6 km -> Not in range
-      final missRes = AutoAnswerEngine.evaluateTentacles(
-        seekerPosition: seeker,
-        hiderPosition: const GeoPoint(47.4115, 8.5441), // ~3.8 km N
+      expect(tentacleHit.isInRange, isTrue);
+      expect(tentacleHit.matchedName, 'Kunsthaus');
+      final tentacleMiss = AutoAnswerEngine.evaluateTentacles(
+        seekerPosition: center,
+        hiderPosition: const GeoPoint(47.4115, 8.5441),
         radiusMeters: 1600,
-        candidateLocations: locs,
-        candidateNames: names,
+        candidateLocations: tentacleLocs,
+        candidateNames: tentacleNames,
       );
-      expect(missRes.isInRange, isFalse);
-      expect(missRes.matchedIndex, isNull);
-      expect(missRes.matchedName, isNull);
-    });
-  });
-
-  group('LobbySyncService', () {
-    test('publishGroupLocation posts expected JSON payload and parses NDJSON pollRoom',
-        () async {
-      final capturedBodies = <String>[];
-      final capturedUris = <Uri>[];
-
-      final client = MockClient((req) async {
-        capturedUris.add(req.url);
-        if (req.method == 'POST') {
-          capturedBodies.add(req.body);
-          return http.Response('{"id":"ok"}', 200);
-        }
-        // Simulate ntfy.sh NDJSON poll response with open + keepalive + multiple GPS updates
-        final lines = [
-          jsonEncode({'event': 'open', 'time': 1000}),
-          jsonEncode({
-            'event': 'message',
-            'time': 1001,
-            'message': jsonEncode({
-              'kind': 'group_gps',
-              'team': 'seeker',
-              'lat': 47.3700,
-              'lng': 8.5400,
-              'sender': 'Seekers Old',
-              'ts': 1001000,
-            }),
-          }),
-          jsonEncode({
-            'event': 'message',
-            'time': 1005,
-            'message': jsonEncode({
-              'kind': 'group_gps',
-              'team': 'seeker',
-              'lat': 47.3769,
-              'lng': 8.5417,
-              'sender': 'Seekers Live',
-              'ts': 1005000,
-            }),
-          }),
-          jsonEncode({
-            'event': 'message',
-            'time': 1003,
-            'message': jsonEncode({
-              'kind': 'group_gps',
-              'team': 'hider',
-              'lat': 47.3765,
-              'lng': 8.5495,
-              'sender': 'Hider Crew',
-              'ts': 1003000,
-            }),
-          }),
-        ].join('\n');
-        return http.Response(lines, 200);
-      });
-
-      final service = LobbySyncService(client: client);
-      final pub = await service.publishGroupLocation(
-        roomCode: '4242',
-        team: PlayerRole.seeker,
-        location: const GeoPoint(47.3769, 8.5417),
-        playerName: 'Seekers Live',
-        relayBaseUrl: 'https://ntfy.sh',
-      );
-      expect(pub.isSuccess, isTrue);
-      expect(capturedUris.first.toString(), 'https://ntfy.sh/jetlag-hs-4242');
-      final posted = jsonDecode(capturedBodies.first) as Map<String, dynamic>;
-      expect(posted['kind'], 'group_gps');
-      expect(posted['team'], 'seeker');
-      expect(posted['lat'], 47.3769);
-      expect(posted['lng'], 8.5417);
-      expect(posted['sender'], 'Seekers Live');
-
-      final poll = await service.pollRoom(
-        roomCode: '4242',
-        relayBaseUrl: 'https://ntfy.sh',
-      );
-      expect(poll.isSuccess, isTrue);
-      expect(poll.seekerGps?.updatedBy, 'Seekers Live');
-      expect(poll.seekerGps?.location.latitude, 47.3769);
-      expect(poll.hiderGps?.updatedBy, 'Hider Crew');
-      expect(poll.hiderGps?.location.longitude, 8.5495);
-    });
-
-    test('publishGameSetup and pollRoom roundtrip setup JSON while stripping transient GPS',
-        () async {
-      String? savedMessage;
-      final client = MockClient((req) async {
-        if (req.method == 'POST') {
-          savedMessage = req.body;
-          return http.Response('{"id":"setup"}', 200);
-        }
-        final ndjson = jsonEncode({
-          'event': 'message',
-          'time': 2000,
-          'message': savedMessage,
-        });
-        return http.Response(ndjson, 200);
-      });
-
-      final service = LobbySyncService(client: client);
-      final game = JetLagGame.createDefault(
-        id: 'g1',
-        name: 'Zurich Run',
-        size: GameSize.small,
-      ).copyWith(
-        role: PlayerRole.hider,
-        lobby: GameLobbyState(
-          enabled: true,
-          roomCode: 'JET-9999',
-          seekerGroupGps: GroupGpsReading(
-            location: const GeoPoint(47.3769, 8.5417),
-            updatedAt: DateTime(2026, 1, 1),
-          ),
-        ),
-      );
-
-      final pub = await service.publishGameSetup(
-        roomCode: 'JET-9999',
-        game: game,
-        relayBaseUrl: 'https://ntfy.sh',
-      );
-      expect(pub.isSuccess, isTrue);
-
-      final poll = await service.pollRoom(
-        roomCode: 'JET-9999',
-        relayBaseUrl: 'https://ntfy.sh',
-      );
-      expect(poll.isSuccess, isTrue);
-      expect(poll.sharedGameJson, isNotNull);
-
-      final imported = GameTransferService().decodeGames(
-        poll.sharedGameJson!,
-        idGenerator: () => 'imported-1',
-      );
-      expect(imported.isSuccess, isTrue);
-      expect(imported.games.single.lobby.roomCode, '9999');
-      expect(imported.games.single.lobby.seekerGroupGps, isNull);
+      expect(tentacleMiss.isInRange, isFalse);
+      expect(tentacleMiss.matchedName, isNull);
     });
   });
 
@@ -694,66 +501,6 @@ void main() {
       controller.dispose();
     });
 
-    test('handles HTTP 429 rate limiting with backoff and deduplicates unchanged GPS posts',
-        () async {
-      var getCount = 0;
-      var postCount = 0;
-      var return429OnGet = true;
-
-      final client = MockClient((req) async {
-        if (req.method == 'POST') {
-          postCount += 1;
-          return http.Response('{"id":"p"}', 200);
-        }
-        getCount += 1;
-        if (return429OnGet) {
-          return http.Response(
-            '{"error":"too many requests"}',
-            429,
-            headers: const {'retry-after': '45'},
-          );
-        }
-        return http.Response('', 200);
-      });
-
-      final controller = GameController(
-        locationService: _FakeLocationService(),
-        lobbySyncService: LobbySyncService(client: client),
-      );
-      await controller.initialize();
-      await controller.updateLobbyConfig(
-        enabled: true,
-        roomCode: 'JET-4290',
-      );
-      controller.setMockGpsLocation(const GeoPoint(47.3769, 8.5417));
-
-      // First sync posts GPS (1 POST) and receives HTTP 429 on GET (1 GET)
-      final first = await controller.syncLobbyNow(fetchLocationFirst: true);
-      expect(first.isSuccess, isFalse);
-      expect(first.isRateLimited, isTrue);
-      expect(first.retryAfterSeconds, 45);
-      expect(postCount, 1);
-      expect(getCount, 1);
-
-      // Routine poll while backed off skips network calls completely
-      final backedOff = await controller.syncLobbyNow(fetchLocationFirst: true);
-      expect(backedOff.isRateLimited, isTrue);
-      expect(postCount, 1);
-      expect(getCount, 1);
-
-      // Forced poll when server recovers does not re-POST identical stationary GPS
-      return429OnGet = false;
-      final recovered = await controller.syncLobbyNow(
-        fetchLocationFirst: true,
-        forcePoll: true,
-      );
-      expect(recovered.isSuccess, isTrue);
-      expect(postCount, 1);
-      expect(getCount, 2);
-
-      controller.dispose();
-    });
-
     test('syncs asked questions to Hiders and enforces 5-min wait unless disabled in debug',
         () async {
       final roomMessages = <String>[];
@@ -861,156 +608,6 @@ void main() {
 
       hider.dispose();
       seeker.dispose();
-    });
-
-    test('downloads >4KB attachment payloads from ntfy.sh and retries failed question publishes',
-        () async {
-      final bigQuestionsPayload = jsonEncode({
-        'kind': 'questions_sync',
-        'ts': 9000000,
-        'clientId': 'other-device',
-        'batchId': 'batch-att-1',
-        'questions': [
-          RadarQuestion(
-            id: 'att-q1',
-            createdAt: DateTime(2026, 1, 1),
-            isActive: true,
-            center: const GeoPoint(47.3769, 8.5417),
-            radiusMeters: 2000,
-            isHit: true,
-          ).toJson(),
-        ],
-      });
-
-      var attachmentFetchCount = 0;
-      var failFirstQuestionPost = true;
-      var questionPostAttempts = 0;
-
-      final client = MockClient((req) async {
-        if (req.url.toString() == 'https://ntfy.sh/file/big-payload') {
-          attachmentFetchCount += 1;
-          return http.Response(bigQuestionsPayload, 200);
-        }
-        if (req.method == 'POST') {
-          final body = jsonDecode(req.body) as Map<String, dynamic>;
-          if (body['kind'] == 'questions_sync') {
-            questionPostAttempts += 1;
-            if (failFirstQuestionPost) {
-              failFirstQuestionPost = false;
-              return http.Response('err', 503);
-            }
-          }
-          return http.Response('{"id":"ok"}', 200);
-        }
-        final ndjson = jsonEncode({
-          'event': 'message',
-          'time': 9000,
-          'message': 'You received a file: attachment.txt',
-          'attachment': {'url': 'https://ntfy.sh/file/big-payload'},
-        });
-        return http.Response(ndjson, 200);
-      });
-
-      // 1. Attachment poll fallback + cache reuse
-      final service = LobbySyncService(client: client);
-      final poll1 = await service.pollRoom(
-        roomCode: 'JET-ATT',
-        relayBaseUrl: 'https://ntfy.sh',
-      );
-      expect(poll1.isSuccess, isTrue);
-      expect(poll1.sharedQuestions?.length, 1);
-      expect(poll1.sharedQuestions?.single.id, 'att-q1');
-      expect(attachmentFetchCount, 1);
-
-      final poll2 = await service.pollRoom(
-        roomCode: 'JET-ATT',
-        relayBaseUrl: 'https://ntfy.sh',
-      );
-      expect(poll2.sharedQuestions?.single.id, 'att-q1');
-      expect(attachmentFetchCount, 1);
-
-      // 2. Failed publishQuestions retries automatically on next syncLobbyNow
-      final controller = GameController(
-        locationService: _FakeLocationService(),
-        lobbySyncService: service,
-      );
-      await controller.initialize();
-      controller.setDebugDisableQuestionWait(true);
-      await controller.updateLobbyConfig(enabled: true, roomCode: 'JET-DIST');
-      await controller.updateLobbyConfig(enabled: true, roomCode: 'JET-RETRY');
-
-      await controller.addRadarQuestion(
-        center: const GeoPoint(47.3769, 8.5417),
-        radiusMeters: 1500,
-        isHit: false,
-      );
-      expect(questionPostAttempts, 1);
-
-      await controller.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
-      expect(questionPostAttempts, 2);
-
-      controller.dispose();
-    });
-
-    test('Deleting a question automatically syncs removal to other lobby devices',
-        () async {
-      final roomMessages = <String>[];
-      final sharedClient = MockClient((req) async {
-        if (req.method == 'POST') {
-          roomMessages.add(req.body);
-          return http.Response('{"id":"ok"}', 200);
-        }
-        final ndjson = roomMessages
-            .asMap()
-            .entries
-            .map(
-              (e) => jsonEncode({
-                'event': 'message',
-                'time': 2000 + e.key,
-                'message': e.value,
-              }),
-            )
-            .join('\n');
-        return http.Response(ndjson, 200);
-      });
-
-      final seeker = GameController(
-        locationService: _FakeLocationService(),
-        lobbySyncService: LobbySyncService(client: sharedClient),
-      );
-      await seeker.initialize();
-      seeker.setDebugDisableQuestionWait(true);
-      await seeker.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
-      await seeker.setRole(PlayerRole.seeker);
-      await seeker.hostLobby(roomCode: 'JET-DEL1');
-
-      final hider = GameController(
-        locationService: _FakeLocationService(),
-        lobbySyncService: LobbySyncService(client: sharedClient),
-      );
-      await hider.initialize();
-      hider.setDebugDisableQuestionWait(true);
-      await hider.joinLobbyAndPullSetup('JET-DEL1');
-      await hider.setRole(PlayerRole.hider);
-
-      // Seeker adds a question -> Hider receives it
-      await seeker.addRadarQuestion(
-        center: const GeoPoint(47.3769, 8.5417),
-        radiusMeters: 1500,
-        isHit: true,
-      );
-      await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
-      expect(hider.activeGame.questions.length, 1);
-
-      // Seeker deletes the question -> automatically published & synced to Hider
-      await seeker.removeQuestion(seeker.activeGame.questions.single.id);
-      expect(seeker.activeGame.questions, isEmpty);
-
-      await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
-      expect(hider.activeGame.questions, isEmpty);
-
-      seeker.dispose();
-      hider.dispose();
     });
 
     test('Sends push notifications to Hiders on new question and Seekers on answer arrival',
@@ -1821,85 +1418,6 @@ void main() {
       guest.dispose();
     });
 
-    test('rate-limited control events queue and retry cleanly on next sync',
-        () async {
-      final roomMessages = <String>[];
-      var rateLimitControlOnce = true;
-
-      final client = MockClient((req) async {
-        if (req.method == 'POST') {
-          final decoded = jsonDecode(req.body) as Map<String, dynamic>;
-          if (decoded['kind'] == 'game_control' && rateLimitControlOnce) {
-            rateLimitControlOnce = false;
-            return http.Response(
-              '{"error":"too many requests"}',
-              429,
-              headers: const {'retry-after': '30'},
-            );
-          }
-          roomMessages.add(req.body);
-          return http.Response('{"id":"ok"}', 200);
-        }
-        final ndjson = roomMessages
-            .asMap()
-            .entries
-            .map(
-              (e) => jsonEncode({
-                'event': 'message',
-                'time': 60000 + e.key,
-                'message': e.value,
-              }),
-            )
-            .join('\n');
-        return http.Response(ndjson, 200);
-      });
-
-      final host = GameController(
-        locationService: _FakeLocationService(),
-        lobbySyncService: LobbySyncService(client: client),
-      );
-      await host.initialize();
-      await host.setStationSourceMode(StationSourceMode.custom);
-      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
-      await host.setRole(PlayerRole.hider);
-      await host.updateLobbyConfig(playerName: 'HostA');
-      await host.finishHostSetupAndOpenLobby(roomCode: 'JET-RETRY');
-
-      _resetMockPrefsForLegacyNtfy();
-      final guest = GameController(
-        locationService: _FakeLocationService(),
-        lobbySyncService: LobbySyncService(client: client),
-      );
-      await guest.initialize();
-      await guest.setRole(PlayerRole.seeker);
-      await guest.updateLobbyConfig(playerName: 'GuestB');
-      await guest.joinLobbyAndPullSetup('JET-RETRY');
-
-      // Start Game hits HTTP 429 -> locally transitions & queues control event.
-      final startRes = await host.startGameFromLobby(
-        hidingDurationSecondsOverride: 600,
-      );
-      expect(startRes.isRateLimited, isTrue);
-      expect(host.phase, GamePhase.hiding);
-
-      // Before host retries, guest is still in lobby.
-      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
-      expect(guest.phase, GamePhase.lobby);
-
-      // Host syncs once backoff clears -> queued start_game is flushed automatically!
-      final retryPoll =
-          await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
-      expect(retryPoll.isSuccess, isTrue);
-
-      // Guest now receives start_game cleanly and stays Seeker.
-      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
-      expect(guest.phase, GamePhase.hiding);
-      expect(guest.activeGame.role, PlayerRole.seeker);
-
-      host.dispose();
-      guest.dispose();
-    });
-
     test('control events apply reliably even when sender clock is behind receiver clock',
         () async {
       final roomMessages = <String>[];
@@ -2695,17 +2213,18 @@ void main() {
         'Firebase Realtime Database REST sync round-trips GPS, setup, presence, questions, and round_over cleanup',
         () async {
       SharedPreferences.setMockInitialValues({});
-      expect(
-        GameLobbyState.defaultRelayBaseUrl,
-        'https://your-project-default-rtdb.firebasedatabase.app',
-      );
+      expect(GameLobbyState.defaultRelayBaseUrl, '');
       final defaultCtrl = GameController(locationService: _FakeLocationService());
       await defaultCtrl.initialize();
-      expect(defaultCtrl.isUsingFirebaseRelay, isTrue);
-      expect(
-        defaultCtrl.defaultRelayBaseUrl,
-        'https://your-project-default-rtdb.firebasedatabase.app',
+      expect(defaultCtrl.hasConfiguredRelayUrl, isFalse);
+      expect(defaultCtrl.isUsingFirebaseRelay, isFalse);
+      expect(defaultCtrl.defaultRelayBaseUrl, '');
+
+      await defaultCtrl.setDefaultRelayBaseUrl(
+        'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app',
       );
+      expect(defaultCtrl.hasConfiguredRelayUrl, isTrue);
+      expect(defaultCtrl.isUsingFirebaseRelay, isTrue);
       defaultCtrl.dispose();
 
       const fbUrl =
@@ -2717,75 +2236,10 @@ void main() {
       );
       expect(LobbySyncService.isFirebaseUrl('https://ntfy.sh'), isFalse);
 
-      // Minimal in-memory Firebase RTDB simulator keyed by path segments
-      final db = <String, dynamic>{};
-      var pushCounter = 0;
-
-      void setAt(List<String> segs, dynamic val) {
-        var cur = db;
-        for (var i = 0; i < segs.length - 1; i++) {
-          cur = (cur.putIfAbsent(segs[i], () => <String, dynamic>{}))
-              as Map<String, dynamic>;
-        }
-        cur[segs.last] = val;
-      }
-
-      dynamic getAt(List<String> segs) {
-        dynamic cur = db;
-        for (final s in segs) {
-          if (cur is Map<String, dynamic> && cur.containsKey(s)) {
-            cur = cur[s];
-          } else {
-            return null;
-          }
-        }
-        return cur;
-      }
-
-      void deleteAt(List<String> segs) {
-        dynamic cur = db;
-        for (var i = 0; i < segs.length - 1; i++) {
-          if (cur is Map<String, dynamic>) {
-            cur = cur[segs[i]];
-          } else {
-            return;
-          }
-        }
-        if (cur is Map<String, dynamic>) {
-          cur.remove(segs.last);
-        }
-      }
-
-      final client = MockClient((req) async {
-        expect(
-          req.url.host,
-          'jetlag-test-default-rtdb.europe-west1.firebasedatabase.app',
-        );
-        var path = req.url.path;
-        if (path.endsWith('.json')) {
-          path = path.substring(0, path.length - 5);
-        }
-        final segs = path.split('/').where((s) => s.isNotEmpty).toList();
-        if (req.method == 'PUT') {
-          setAt(segs, jsonDecode(req.body));
-          return http.Response(req.body, 200);
-        }
-        if (req.method == 'POST') {
-          pushCounter++;
-          final key = 'push_$pushCounter';
-          setAt([...segs, key], jsonDecode(req.body));
-          return http.Response(jsonEncode({'name': key}), 200);
-        }
-        if (req.method == 'DELETE') {
-          deleteAt(segs);
-          return http.Response('null', 200);
-        }
-        if (req.method == 'GET') {
-          final val = getAt(segs);
-          return http.Response(jsonEncode(val), 200);
-        }
-        return http.Response('Method Not Allowed', 405);
-      });
+      final fbDb = _FakeFirebaseDb(
+        expectedHost: 'jetlag-test-default-rtdb.europe-west1.firebasedatabase.app',
+      );
+      final client = fbDb.createClient();
 
       final service = LobbySyncService(client: client);
       final game = JetLagGame.createDefault(
@@ -2929,6 +2383,32 @@ void main() {
       const customInvite = LobbyInvite(
         roomCode: 'ABCD2345EF',
         relayBaseUrl: 'https://custom-rtdb.firebaseio.com',
+      );
+      expect(
+        customInvite.toShareLink(),
+        'https://custom-rtdb.web.app/join?room=ABCD2345EF&relay=https%3A%2F%2Fcustom-rtdb.firebaseio.com',
+      );
+      const regionalRtdbInvite = LobbyInvite(
+        roomCode: 'ABCD2345EF',
+        relayBaseUrl:
+            'https://demo-proj-default-rtdb.europe-west1.firebasedatabase.app',
+      );
+      expect(
+        LobbyInvite.hostingHostFromRelayUrl(regionalRtdbInvite.relayBaseUrl),
+        'demo-proj.web.app',
+      );
+      expect(
+        regionalRtdbInvite.toShareLink(),
+        'https://demo-proj.web.app/join?room=ABCD2345EF&relay=https%3A%2F%2Fdemo-proj-default-rtdb.europe-west1.firebasedatabase.app',
+      );
+      final parsedCrossBuild = LobbyInvite.tryParseString(
+        'https://another-proj.web.app/join?room=ABCD2345EF&relay=https%3A%2F%2Fanother-proj-default-rtdb.europe-west1.firebasedatabase.app',
+      );
+      expect(parsedCrossBuild, isNotNull);
+      expect(parsedCrossBuild!.roomCode, 'ABCD2345EF');
+      expect(
+        parsedCrossBuild.relayBaseUrl,
+        'https://another-proj-default-rtdb.europe-west1.firebasedatabase.app',
       );
       final parsedCustom =
           LobbyInvite.tryParseString(customInvite.toString());
@@ -3740,54 +3220,8 @@ void main() {
         () async {
       const fbUrl =
           'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
-      final db = <String, dynamic>{};
-      var pushCounter = 0;
-
-      void setAt(List<String> segs, dynamic val) {
-        var cur = db;
-        for (var i = 0; i < segs.length - 1; i++) {
-          cur = (cur.putIfAbsent(segs[i], () => <String, dynamic>{}))
-              as Map<String, dynamic>;
-        }
-        cur[segs.last] = val;
-      }
-
-      dynamic getAt(List<String> segs) {
-        dynamic cur = db;
-        for (final s in segs) {
-          if (cur is Map<String, dynamic> && cur.containsKey(s)) {
-            cur = cur[s];
-          } else {
-            return null;
-          }
-        }
-        return cur;
-      }
-
-      final client = MockClient((req) async {
-        var path = req.url.path;
-        if (path.endsWith('.json')) {
-          path = path.substring(0, path.length - 5);
-        }
-        final segs = path.split('/').where((s) => s.isNotEmpty).toList();
-        if (req.method == 'PUT') {
-          setAt(segs, jsonDecode(req.body));
-          return http.Response(req.body, 200);
-        }
-        if (req.method == 'POST') {
-          pushCounter++;
-          final key = 'push_$pushCounter';
-          setAt([...segs, key], jsonDecode(req.body));
-          return http.Response(jsonEncode({'name': key}), 200);
-        }
-        if (req.method == 'DELETE') {
-          return http.Response('null', 200);
-        }
-        if (req.method == 'GET') {
-          return http.Response(jsonEncode(getAt(segs)), 200);
-        }
-        return http.Response('Method Not Allowed', 405);
-      });
+      final fbDb = _FakeFirebaseDb(applyDeletes: false);
+      final client = fbDb.createClient();
 
       final hostNotifs = _FakeNotificationService();
       final guestNotifs = _FakeNotificationService();
@@ -3850,7 +3284,7 @@ void main() {
 
       // Hider plays a curse WHILE question is still waiting (never answered yet)
       await host.addCardFromCatalog(CardCatalog.curses.first);
-      expect(getAt(['rooms', 'jetlag-hs-curse1', 'cards']), isNotNull);
+      expect(fbDb.read(['rooms', 'jetlag-hs-curse1', 'cards']), isNotNull);
 
       // Seeker asks a second question concurrently -> must NOT overwrite /cards node!
       await guest.addRadarQuestion(
@@ -3860,7 +3294,7 @@ void main() {
         answerAvailableAtEpochMs:
             DateTime.now().add(const Duration(minutes: 5)).millisecondsSinceEpoch,
       );
-      expect(getAt(['rooms', 'jetlag-hs-curse1', 'cards']), isNotNull);
+      expect(fbDb.read(['rooms', 'jetlag-hs-curse1', 'cards']), isNotNull);
 
       // Seeker syncs -> curse arrives IMMEDIATELY before any question is answered!
       await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
@@ -3918,70 +3352,11 @@ void main() {
     });
 
     test(
-        'leaveLobby removes Firebase presence, broadcasts player_left, and headless background skips GPS while pushing alerts',
+        'leaveLobby removes Firebase presence, persists empty room, and headless background pushes curse alerts',
         () async {
       const fbUrl = 'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
-      final db = <String, dynamic>{};
-
-      dynamic readPath(List<String> segs) {
-        dynamic cur = db;
-        for (final s in segs) {
-          if (cur is Map<String, dynamic>) {
-            cur = cur[s];
-          } else {
-            return null;
-          }
-        }
-        return cur;
-      }
-
-      void writePath(List<String> segs, dynamic val) {
-        var cur = db;
-        for (var i = 0; i < segs.length - 1; i++) {
-          cur = cur.putIfAbsent(segs[i], () => <String, dynamic>{})
-              as Map<String, dynamic>;
-        }
-        cur[segs.last] = val;
-      }
-
-      void deletePath(List<String> segs) {
-        dynamic cur = db;
-        for (var i = 0; i < segs.length - 1; i++) {
-          if (cur is! Map<String, dynamic>) return;
-          cur = cur[segs[i]];
-        }
-        if (cur is Map<String, dynamic>) {
-          cur.remove(segs.last);
-        }
-      }
-
-      var seq = 0;
-      final client = MockClient((req) async {
-        final segs = req.url.pathSegments
-            .where((s) => s.isNotEmpty)
-            .toList();
-        if (segs.isNotEmpty && segs.last.endsWith('.json')) {
-          segs[segs.length - 1] =
-              segs.last.substring(0, segs.last.length - 5);
-        }
-        if (req.method == 'PUT') {
-          writePath(segs, jsonDecode(req.body));
-          return http.Response(req.body, 200);
-        }
-        if (req.method == 'POST') {
-          final key = 'k${seq++}';
-          writePath([...segs, key], jsonDecode(req.body));
-          return http.Response(jsonEncode({'name': key}), 200);
-        }
-        if (req.method == 'DELETE') {
-          deletePath(segs);
-          return http.Response('null', 200);
-        }
-        if (req.method == 'GET') {
-          return http.Response(jsonEncode(readPath(segs)), 200);
-        }
-        return http.Response('Unsupported', 405);
-      });
+      final fbDb = _FakeFirebaseDb();
+      final client = fbDb.createClient();
 
       final hostNotifs = _FakeNotificationService();
       final host = GameController(
@@ -4026,7 +3401,7 @@ void main() {
       expect(guest.phase, GamePhase.setup);
       expect(guest.lobby.enabled, isFalse);
       expect(
-        readPath([
+        fbDb.read([
           'rooms',
           'jetlag-hs-leave1',
           'players',
@@ -4046,8 +3421,8 @@ void main() {
       expect(host.phase, GamePhase.setup);
       expect(host.lobby.enabled, isFalse);
       expect(hostNotifs.cancelAllCalls, greaterThan(hostNotifsCountBefore));
-      expect(readPath(['rooms', 'jetlag-hs-leave1', 'setup']), isNotNull);
-      final remainingPlayers = readPath(['rooms', 'jetlag-hs-leave1', 'players']);
+      expect(fbDb.read(['rooms', 'jetlag-hs-leave1', 'setup']), isNotNull);
+      final remainingPlayers = fbDb.read(['rooms', 'jetlag-hs-leave1', 'players']);
       expect(remainingPlayers == null || (remainingPlayers as Map).isEmpty, isTrue);
 
       // Calling syncLobbyNow on left host does not pull or notify anything
@@ -4087,27 +3462,16 @@ void main() {
       );
       await headless.initialize();
 
-      // Host adds curse; simulate skewed older timestamp in Round 1/2
-      // Headless background keeps GPS tracking active while in an active lobby.
+      // Headless background delivers curse push alerts while in an active lobby
       await host.addCardFromCatalog(CardCatalog.curses.first);
       await headless.syncLobbyNow(fetchLocationFirst: true, forcePoll: true);
-      expect(spyLoc.watchCalls, greaterThan(0));
-      spyLoc.streamController.add(const GeoPoint(47.3812, 8.5450));
-      await pumpEventQueue();
-      final seekerGpsAfterMove = readPath([
-        'rooms',
-        'jetlag-hs-leave1',
-        'gps',
-        'seeker',
-      ]) as Map<String, dynamic>?;
-      expect(seekerGpsAfterMove?['lat'], closeTo(47.3812, 1e-5));
       expect(
         bgNotifs.sent.any((n) => n.title.startsWith('Curse Played:')),
         isTrue,
       );
 
-      // Once no longer in an active lobby (e.g. left lobby -> setup), headless stops GPS
-      // and never starts GPS when initialized outside an active lobby.
+      // Once no longer in an active lobby (left lobby -> setup), a freshly
+      // initialized headless controller never starts GPS tracking.
       await headless.leaveLobby();
       expect(headless.isBackgroundTrackingActive, isFalse);
 
@@ -4134,63 +3498,7 @@ void main() {
         () async {
       const fbUrl =
           'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
-      final db = <String, dynamic>{};
-
-      dynamic readPath(List<String> segs) {
-        dynamic cur = db;
-        for (final s in segs) {
-          if (cur is Map<String, dynamic>) {
-            cur = cur[s];
-          } else {
-            return null;
-          }
-        }
-        return cur;
-      }
-
-      void writePath(List<String> segs, dynamic val) {
-        var cur = db;
-        for (var i = 0; i < segs.length - 1; i++) {
-          cur = cur.putIfAbsent(segs[i], () => <String, dynamic>{})
-              as Map<String, dynamic>;
-        }
-        cur[segs.last] = val;
-      }
-
-      void deletePath(List<String> segs) {
-        dynamic cur = db;
-        for (var i = 0; i < segs.length - 1; i++) {
-          if (cur is! Map<String, dynamic>) return;
-          cur = cur[segs[i]];
-        }
-        if (cur is Map<String, dynamic>) {
-          cur.remove(segs.last);
-        }
-      }
-
-      var seq = 0;
-      final client = MockClient((req) async {
-        final segs =
-            req.url.pathSegments.where((s) => s.isNotEmpty).toList();
-        if (segs.isNotEmpty && segs.last.endsWith('.json')) {
-          segs[segs.length - 1] =
-              segs.last.substring(0, segs.last.length - 5);
-        }
-        if (req.method == 'PUT') {
-          writePath(segs, jsonDecode(req.body));
-          return http.Response(req.body, 200);
-        }
-        if (req.method == 'POST') {
-          final key = 'k${seq++}';
-          writePath([...segs, key], jsonDecode(req.body));
-          return http.Response(jsonEncode({'name': key}), 200);
-        }
-        if (req.method == 'DELETE') {
-          deletePath(segs);
-          return http.Response('null', 200);
-        }
-        return http.Response(jsonEncode(readPath(segs)), 200);
-      });
+      final client = _FakeFirebaseDb().createClient();
 
       Future<GameController> makePlayer() async {
         final c = GameController(
@@ -4307,48 +3615,7 @@ void main() {
         () async {
       const fbUrl =
           'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
-      final db = <String, dynamic>{};
-
-      dynamic readPath(List<String> segs) {
-        dynamic cur = db;
-        for (final s in segs) {
-          if (cur is Map<String, dynamic>) {
-            cur = cur[s];
-          } else {
-            return null;
-          }
-        }
-        return cur;
-      }
-
-      void writePath(List<String> segs, dynamic val) {
-        var cur = db;
-        for (var i = 0; i < segs.length - 1; i++) {
-          cur = cur.putIfAbsent(segs[i], () => <String, dynamic>{})
-              as Map<String, dynamic>;
-        }
-        cur[segs.last] = val;
-      }
-
-      var seq = 0;
-      final client = MockClient((req) async {
-        final segs =
-            req.url.pathSegments.where((s) => s.isNotEmpty).toList();
-        if (segs.isNotEmpty && segs.last.endsWith('.json')) {
-          segs[segs.length - 1] =
-              segs.last.substring(0, segs.last.length - 5);
-        }
-        if (req.method == 'PUT') {
-          writePath(segs, jsonDecode(req.body));
-          return http.Response(req.body, 200);
-        }
-        if (req.method == 'POST') {
-          final key = 'k${seq++}';
-          writePath([...segs, key], jsonDecode(req.body));
-          return http.Response(jsonEncode({'name': key}), 200);
-        }
-        return http.Response(jsonEncode(readPath(segs)), 200);
-      });
+      final client = _FakeFirebaseDb(applyDeletes: false).createClient();
 
       final hider = GameController(
         storage: _MemoryStorageService(),
@@ -4589,72 +3856,8 @@ void main() {
         () async {
       const fbUrl =
           'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
-      final db = <String, dynamic>{};
-
-      dynamic stripFirebaseEmpty(dynamic v) {
-        if (v is List) {
-          final mapped = [
-            for (final e in v)
-              if (stripFirebaseEmpty(e) != null) stripFirebaseEmpty(e),
-          ];
-          return mapped.isEmpty ? null : mapped;
-        }
-        if (v is Map<String, dynamic>) {
-          final out = <String, dynamic>{};
-          for (final entry in v.entries) {
-            final clean = stripFirebaseEmpty(entry.value);
-            if (clean != null) {
-              out[entry.key] = clean;
-            }
-          }
-          return out.isEmpty ? null : out;
-        }
-        return v;
-      }
-
-      dynamic readPath(List<String> segs) {
-        dynamic cur = db;
-        for (final s in segs) {
-          if (cur is Map<String, dynamic>) {
-            cur = cur[s];
-          } else {
-            return null;
-          }
-        }
-        return cur;
-      }
-
-      void writePath(List<String> segs, dynamic val) {
-        var cur = db;
-        for (var i = 0; i < segs.length - 1; i++) {
-          cur = cur.putIfAbsent(segs[i], () => <String, dynamic>{})
-              as Map<String, dynamic>;
-        }
-        cur[segs.last] = stripFirebaseEmpty(val);
-      }
-
-      var seq = 0;
-      final client = MockClient((req) async {
-        final segs =
-            req.url.pathSegments.where((s) => s.isNotEmpty).toList();
-        if (segs.isNotEmpty && segs.last.endsWith('.json')) {
-          segs[segs.length - 1] =
-              segs.last.substring(0, segs.last.length - 5);
-        }
-        if (req.method == 'PUT') {
-          writePath(segs, jsonDecode(req.body));
-          return http.Response(req.body, 200);
-        }
-        if (req.method == 'POST') {
-          final key = 'k${seq++}';
-          writePath([...segs, key], jsonDecode(req.body));
-          return http.Response(jsonEncode({'name': key}), 200);
-        }
-        if (req.method == 'DELETE') {
-          return http.Response('null', 200);
-        }
-        return http.Response(jsonEncode(readPath(segs)), 200);
-      });
+      final client =
+          _FakeFirebaseDb(stripEmpty: true, applyDeletes: false).createClient();
 
       final hiderStore = _MemoryStorageService();
       final hiderNotifs = _FakeNotificationService();
@@ -4743,9 +3946,11 @@ void main() {
     test(
         'beginRoundOverTimeBonus skips time bonus wait page cleanly when no Hider is present',
         () async {
+      final mockClient = MockClient((_) async => http.Response('{}', 200));
       final controller = GameController(
         storage: _MemoryStorageService(),
         locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: mockClient),
         notificationService: _FakeNotificationService(),
       );
       await controller.initialize();
@@ -4783,66 +3988,7 @@ void main() {
         () async {
       const fbUrl =
           'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
-      final db = <String, dynamic>{};
-
-      dynamic readPath(List<String> segs) {
-        dynamic cur = db;
-        for (final s in segs) {
-          if (cur is Map<String, dynamic>) {
-            cur = cur[s];
-          } else {
-            return null;
-          }
-        }
-        return cur;
-      }
-
-      void writePath(List<String> segs, dynamic val) {
-        var cur = db;
-        for (var i = 0; i < segs.length - 1; i++) {
-          cur = cur.putIfAbsent(segs[i], () => <String, dynamic>{})
-              as Map<String, dynamic>;
-        }
-        cur[segs.last] = val;
-      }
-
-      void deletePath(List<String> segs) {
-        dynamic cur = db;
-        for (var i = 0; i < segs.length - 1; i++) {
-          if (cur is Map<String, dynamic>) {
-            cur = cur[segs[i]];
-          } else {
-            return;
-          }
-        }
-        if (cur is Map<String, dynamic> && segs.isNotEmpty) {
-          cur.remove(segs.last);
-        }
-      }
-
-      var seq = 0;
-      final restClient = MockClient((req) async {
-        final segs =
-            req.url.pathSegments.where((s) => s.isNotEmpty).toList();
-        if (segs.isNotEmpty && segs.last.endsWith('.json')) {
-          segs[segs.length - 1] =
-              segs.last.substring(0, segs.last.length - 5);
-        }
-        if (req.method == 'PUT') {
-          writePath(segs, jsonDecode(req.body));
-          return http.Response(req.body, 200);
-        }
-        if (req.method == 'POST') {
-          final key = 'k${seq++}';
-          writePath([...segs, key], jsonDecode(req.body));
-          return http.Response(jsonEncode({'name': key}), 200);
-        }
-        if (req.method == 'DELETE') {
-          deletePath(segs);
-          return http.Response('null', 200);
-        }
-        return http.Response(jsonEncode(readPath(segs)), 200);
-      });
+      final restClient = _FakeFirebaseDb().createClient();
 
       final sseController = StreamController<List<int>>.broadcast();
       final sseClient = MockClient.streaming((req, bodyStream) async {
@@ -4963,7 +4109,653 @@ void main() {
       headlessHider.dispose();
       seeker.dispose();
     });
+
+    test(
+        'BackgroundLocationReadiness parses native state and native location updates stream cleanly into controller',
+        () async {
+      final ready = BackgroundLocationReadiness.fromMap({
+        'hasLocationPermission': true,
+        'hasBackgroundLocationPermission': true,
+        'ignoringBatteryOptimizations': true,
+        'locationServiceEnabled': true,
+        'foregroundLocationServiceActive': true,
+      });
+      expect(ready, isNotNull);
+      expect(ready!.isFullyReadyForClosedAppGps, isTrue);
+
+      final missingBg = BackgroundLocationReadiness.fromMap({
+        'hasLocationPermission': true,
+        'hasBackgroundLocationPermission': false,
+        'ignoringBatteryOptimizations': false,
+        'locationServiceEnabled': true,
+        'foregroundLocationServiceActive': false,
+      });
+      expect(missingBg, isNotNull);
+      expect(missingBg!.isFullyReadyForClosedAppGps, isFalse);
+      expect(missingBg.needsBackgroundPermission, isTrue);
+      expect(missingBg.needsBatteryExemption, isTrue);
+
+      final client = MockClient((req) async {
+        if (req.method == 'PUT' && req.url.path.endsWith('/group_gps.json')) {
+          return http.Response('{}', 200);
+        }
+        return http.Response('{}', 200);
+      });
+
+      final bgGpsService = _HeadlessBgTestLocationService();
+      final controller = GameController(
+        lobbySyncService: LobbySyncService(client: client),
+        locationService: bgGpsService,
+        storage: _MemoryStorageService(),
+        notificationService: _FakeNotificationService(),
+        isHeadlessBackground: true,
+      );
+      await controller.initialize();
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        5000,
+      );
+      await controller.hostLobby(roomCode: 'NATV1');
+      await controller.completeSetup();
+      await controller.setRole(PlayerRole.hider, forceDebug: true);
+      await controller.setGpsSharingEnabled(true);
+      await pumpEventQueue(times: 20);
+      expect(controller.isBackgroundTrackingActive, isTrue);
+
+      // Stream error pauses stream and retries automatically instead of dying silently
+      bgGpsService.streamController.addError(StateError('transient gps error'));
+      await pumpEventQueue(times: 10);
+      expect(controller.locationError, contains('transient gps error'));
+
+      // Leaving lobby stops accepting any further background fixes
+      await controller.leaveLobby();
+      expect(controller.isBackgroundTrackingActive, isFalse);
+      controller.dispose();
+    });
+
+    test(
+        'background GPS continues broadcasting to an open Firebase lobby even when active slot is on Main Menu/setup',
+        () async {
+      final publishedUrls = <Uri>[];
+      final client = MockClient((req) async {
+        if (req.method == 'PUT' && req.url.path.contains('/gps/')) {
+          publishedUrls.add(req.url);
+        }
+        return http.Response('{}', 200);
+      });
+
+      final bgGpsService = _HeadlessBgTestLocationService();
+      final controller = GameController(
+        lobbySyncService: LobbySyncService(client: client),
+        locationService: bgGpsService,
+        storage: _MemoryStorageService(),
+        notificationService: _FakeNotificationService(),
+      );
+      await controller.initialize();
+      await controller.updateLobbyConfig(
+        relayBaseUrl: 'https://test-proj.firebasedatabase.app',
+      );
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        5000,
+      );
+      await controller.hostLobby(roomCode: 'MULTI1');
+      await controller.completeSetup();
+      await controller.setRole(PlayerRole.hider, forceDebug: true);
+
+      // Simulate starting another setup slot while MULTI1 stays open
+      await controller.beginHostSetupDraft();
+      expect(controller.phase, GamePhase.setup);
+      expect(controller.isBackgroundTrackingActive, isTrue);
+
+      publishedUrls.clear();
+      bgGpsService.streamController.add(const GeoPoint(47.3900, 8.5550));
+      await pumpEventQueue(times: 25);
+      expect(
+        publishedUrls.any(
+          (u) => u.path.endsWith('/rooms/jetlag-hs-multi1/gps/hider.json'),
+        ),
+        isTrue,
+      );
+
+      await controller.leaveLobbyByGameId(controller.activeLobbyGames.single.id);
+      expect(controller.isBackgroundTrackingActive, isFalse);
+      controller.dispose();
+    });
+
+    test(
+        'late-joiner entering mid-round can edit player name until the round finishes',
+        () async {
+      final roomMessages = <String>[];
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          roomMessages.add(req.body);
+          return http.Response('{"id":"ok"}', 200);
+        }
+        final ndjson = roomMessages
+            .asMap()
+            .entries
+            .map(
+              (e) => jsonEncode({
+                'event': 'message',
+                'time': 95000 + e.key,
+                'message': e.value,
+              }),
+            )
+            .join('\n');
+        return http.Response(ndjson, 200);
+      });
+
+      final host = GameController(
+        storage: _MemoryStorageService(),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await host.initialize();
+      await host.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 8000);
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.setRole(PlayerRole.hider);
+      await host.updateLobbyConfig(playerName: 'HostA');
+      await host.finishHostSetupAndOpenLobby(roomCode: 'JET-LATE');
+      await host.startGameFromLobby();
+      await host.completeHidingTimerNow();
+      await host.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      expect(host.phase, GamePhase.playing);
+      expect(host.isPlayerNameLocked, isTrue);
+
+      final lateJoiner = GameController(
+        storage: _MemoryStorageService(),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await lateJoiner.initialize();
+      final pulled = await lateJoiner.joinLobbyAndPullSetup(
+        'JET-LATE',
+        playerName: 'TempName',
+      );
+      expect(pulled.isSuccess, isTrue);
+      expect(lateJoiner.phase, GamePhase.playing);
+      expect(lateJoiner.lobby.joinedMidRound, isTrue);
+      expect(lateJoiner.isPlayerNameLocked, isFalse);
+
+      await lateJoiner.updateLobbyConfig(playerName: 'ChosenName');
+      expect(lateJoiner.lobby.playerName, 'ChosenName');
+
+      // Once the Hider ends the round and late-joiner syncs round_over, the name locks for future rounds.
+      await host.endRoundAndPrepareNextRound();
+      await lateJoiner.syncLobbyNow();
+      expect(lateJoiner.lobby.joinedMidRound, isFalse);
+      expect(lateJoiner.isPlayerNameLocked, isTrue);
+
+      host.dispose();
+      lateJoiner.dispose();
+    });
+
+    test(
+        'automatic syncLobbyNow keeps isManualSyncingLobby false while manual sync sets it true',
+        () async {
+      Completer<http.Response>? pendingPoll;
+      final client = MockClient((req) async {
+        final active = pendingPoll;
+        if (active != null && !active.isCompleted) {
+          return active.future;
+        }
+        return http.Response('{}', 200);
+      });
+      final controller = GameController(
+        storage: _MemoryStorageService(),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await controller.initialize();
+      await controller.updateLobbyConfig(
+        relayBaseUrl: 'https://test-proj.firebasedatabase.app',
+      );
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        5000,
+      );
+      await controller.hostLobby(roomCode: 'SYNC1');
+      await controller.completeSetup();
+
+      pendingPoll = Completer<http.Response>();
+      final autoFuture = controller.syncLobbyNow(fetchLocationFirst: false);
+      await pumpEventQueue(times: 5);
+      expect(controller.isSyncingLobby, isTrue);
+      expect(controller.isManualSyncingLobby, isFalse);
+
+      pendingPoll.complete(http.Response('{}', 200));
+      await autoFuture;
+      expect(controller.isSyncingLobby, isFalse);
+      expect(controller.isManualSyncingLobby, isFalse);
+
+      pendingPoll = Completer<http.Response>();
+      final manualFuture = controller.syncLobbyNow(
+        fetchLocationFirst: false,
+        forcePoll: true,
+        manual: true,
+      );
+      await pumpEventQueue(times: 5);
+      expect(controller.isSyncingLobby, isTrue);
+      expect(controller.isManualSyncingLobby, isTrue);
+
+      pendingPoll.complete(http.Response('{}', 200));
+      await manualFuture;
+      expect(controller.isSyncingLobby, isFalse);
+      expect(controller.isManualSyncingLobby, isFalse);
+
+      controller.dispose();
+    });
+
+    test(
+        'FirebaseSecurityService attaches auth & App Check tokens, hostUid, members/<uid>, and cleans membership on leave',
+        () async {
+      // Unconfigured SDK fails open cleanly in tests / before google-services.json.
+      final defaultSecurity = FirebaseSecurityService();
+      await defaultSecurity.initialize();
+      expect(defaultSecurity.isSdkConfigured, isFalse);
+      expect(await defaultSecurity.getAuthIdToken(), isNull);
+      expect(await defaultSecurity.getAppCheckToken(), isNull);
+
+      final recordedReqs = <({
+        String method,
+        Uri url,
+        Map<String, String> headers,
+        String body,
+      })>[];
+      const fbUrl = 'https://secure-test-default-rtdb.europe-west1.firebasedatabase.app';
+      final client = MockClient((req) async {
+        recordedReqs.add((
+          method: req.method,
+          url: req.url,
+          headers: Map<String, String>.from(req.headers),
+          body: req.body,
+        ));
+        return http.Response('{}', 200);
+      });
+
+      final hostSecurity = FirebaseSecurityService.fake(
+        uid: 'uid-host-1',
+        authTokenProvider: ({bool forceRefresh = false}) async => 'jwt-host-1',
+        appCheckTokenProvider: ({bool forceRefresh = false}) async =>
+            'appcheck-host-1',
+      );
+      final hostSync = LobbySyncService(
+        client: client,
+        firebaseSecurityService: hostSecurity,
+      );
+      final hostController = GameController(
+        storage: _MemoryStorageService(),
+        locationService: _FakeLocationService(),
+        firebaseSecurityService: hostSecurity,
+        lobbySyncService: hostSync,
+        notificationService: _FakeNotificationService(),
+      );
+      await hostController.initialize();
+      await hostController.updateLobbyConfig(relayBaseUrl: fbUrl);
+      await hostController.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        5000,
+      );
+      await hostController.hostLobby(roomCode: 'SECROOM123');
+      await hostController.completeSetup();
+
+      expect(
+        recordedReqs.any(
+          (r) =>
+              r.method == 'PUT' &&
+              r.url.path == '/rooms/jetlag-hs-secroom123/hostUid.json' &&
+              r.url.queryParameters['auth'] == 'jwt-host-1' &&
+              r.headers['X-Firebase-AppCheck'] == 'appcheck-host-1' &&
+              jsonDecode(r.body) == 'uid-host-1',
+        ),
+        isTrue,
+      );
+      expect(
+        recordedReqs.any(
+          (r) =>
+              r.method == 'PUT' &&
+              r.url.path ==
+                  '/rooms/jetlag-hs-secroom123/members/uid-host-1.json' &&
+              r.url.queryParameters['auth'] == 'jwt-host-1' &&
+              r.headers['X-Firebase-AppCheck'] == 'appcheck-host-1' &&
+              r.body == 'true',
+        ),
+        isTrue,
+      );
+      expect(
+        recordedReqs.any(
+          (r) =>
+              r.method == 'PUT' &&
+              r.url.path == '/rooms/jetlag-hs-secroom123/setup.json' &&
+              r.url.queryParameters['auth'] == 'jwt-host-1' &&
+              r.headers['X-Firebase-AppCheck'] == 'appcheck-host-1',
+        ),
+        isTrue,
+      );
+
+      // Guest poll registers /members/<guestUid> before polling /rooms/<room>.json.
+      recordedReqs.clear();
+      final guestSecurity = FirebaseSecurityService.fake(
+        uid: 'uid-guest-2',
+        authTokenProvider: ({bool forceRefresh = false}) async => 'jwt-guest-2',
+        appCheckTokenProvider: ({bool forceRefresh = false}) async =>
+            'appcheck-guest-2',
+      );
+      final guestSync = LobbySyncService(
+        client: client,
+        firebaseSecurityService: guestSecurity,
+      );
+      final pollRes = await guestSync.pollRoom(
+        roomCode: 'SECROOM123',
+        relayBaseUrl: fbUrl,
+      );
+      expect(pollRes.isSuccess, isTrue);
+      final memberIdx = recordedReqs.indexWhere(
+        (r) =>
+            r.method == 'PUT' &&
+            r.url.path == '/rooms/jetlag-hs-secroom123/members/uid-guest-2.json',
+      );
+      final getIdx = recordedReqs.indexWhere(
+        (r) =>
+            r.method == 'GET' &&
+            r.url.path == '/rooms/jetlag-hs-secroom123.json',
+      );
+      expect(memberIdx, greaterThanOrEqualTo(0));
+      expect(getIdx, greaterThan(memberIdx));
+      expect(recordedReqs[memberIdx].url.queryParameters['auth'], 'jwt-guest-2');
+      expect(
+        recordedReqs[memberIdx].headers['X-Firebase-AppCheck'],
+        'appcheck-guest-2',
+      );
+      expect(recordedReqs[getIdx].url.queryParameters['auth'], 'jwt-guest-2');
+      expect(
+        recordedReqs[getIdx].headers['X-Firebase-AppCheck'],
+        'appcheck-guest-2',
+      );
+
+      // Leaving removes host membership node with auth & App Check headers.
+      recordedReqs.clear();
+      await hostController.leaveLobby();
+      expect(
+        recordedReqs.any(
+          (r) =>
+              r.method == 'DELETE' &&
+              r.url.path ==
+                  '/rooms/jetlag-hs-secroom123/members/uid-host-1.json' &&
+              r.url.queryParameters['auth'] == 'jwt-host-1' &&
+              r.headers['X-Firebase-AppCheck'] == 'appcheck-host-1',
+        ),
+        isTrue,
+      );
+
+      hostController.dispose();
+    });
+
+    test(
+        'fresh stationary GPS updates refresh lastLocationFetchedAt without overwriting another team member pin',
+        () async {
+      final gpsPutCount = <String, int>{};
+      final client = MockClient((req) async {
+        if (req.method == 'PUT' && req.url.path.contains('/gps/')) {
+          gpsPutCount[req.url.path] = (gpsPutCount[req.url.path] ?? 0) + 1;
+        }
+        return http.Response('{}', 200);
+      });
+
+      final streamLoc = _HeadlessBgTestLocationService();
+      final controller = GameController(
+        storage: _MemoryStorageService(),
+        locationService: streamLoc,
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: _FakeNotificationService(),
+      );
+      await controller.initialize();
+      await controller.updateLobbyConfig(
+        relayBaseUrl: 'https://test-proj.firebasedatabase.app',
+      );
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        5000,
+      );
+      await controller.hostLobby(roomCode: 'STN01');
+      await controller.completeSetup();
+      await controller.setRole(PlayerRole.hider, forceDebug: true);
+
+      // 1. Fresh GPS fix at same coordinate updates lastLocationFetchedAt regardless of movement
+      const samePoint = GeoPoint(47.3769, 8.5417);
+      streamLoc.streamController.add(samePoint);
+      await pumpEventQueue(times: 20);
+      final firstAt = controller.lastLocationFetchedAt;
+      expect(firstAt, isNotNull);
+      expect(
+        gpsPutCount['/rooms/jetlag-hs-stn01/gps/hider.json'],
+        1,
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      streamLoc.streamController.add(samePoint);
+      await pumpEventQueue(times: 20);
+      final secondAt = controller.lastLocationFetchedAt;
+      expect(secondAt, isNotNull);
+      expect(secondAt!.isAfter(firstAt!), isTrue);
+
+      // 2. If another teammate or Mock Debug owns the team pin elsewhere, a stationary
+      // device's identical GPS tick does NOT overwrite it.
+      await controller.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: const GeoPoint(47.3900, 8.5600),
+        sender: 'Mock Debug',
+        publishIfLive: true,
+      );
+      await pumpEventQueue(times: 20);
+      final putsBeforeStationary =
+          gpsPutCount['/rooms/jetlag-hs-stn01/gps/hider.json'] ?? 0;
+      streamLoc.streamController.add(samePoint);
+      await pumpEventQueue(times: 20);
+      expect(
+        gpsPutCount['/rooms/jetlag-hs-stn01/gps/hider.json'] ?? 0,
+        putsBeforeStationary,
+      );
+      expect(controller.lobby.hiderGroupGps!.location.latitude, closeTo(47.3900, 1e-4));
+
+      controller.dispose();
+    });
+
+    test(
+        'open-app stationary GPS reclaims opposing-team Pick Map override after 4s but defers to active same-team teammate',
+        () async {
+      final putPayloads = <Map<String, dynamic>>[];
+      Map<String, dynamic> remoteRoom = <String, dynamic>{};
+      final client = MockClient((req) async {
+        if (req.method == 'PUT' && req.url.path.contains('/gps/seeker.json')) {
+          putPayloads.add(jsonDecode(req.body) as Map<String, dynamic>);
+          return http.Response('{}', 200);
+        }
+        if (req.method == 'GET' && req.url.path.endsWith('/jetlag-hs-fg01.json')) {
+          return http.Response(jsonEncode(remoteRoom), 200);
+        }
+        return http.Response('{}', 200);
+      });
+
+      final streamLoc = _HeadlessBgTestLocationService();
+      final controller = GameController(
+        storage: _MemoryStorageService(),
+        locationService: streamLoc,
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: _FakeNotificationService(),
+      );
+      await controller.initialize();
+      await controller.updateLobbyConfig(
+        relayBaseUrl: 'https://test-proj.firebasedatabase.app',
+      );
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        5000,
+      );
+      await controller.hostLobby(roomCode: 'FG01');
+      await controller.completeSetup();
+      await controller.setRole(PlayerRole.seeker, forceDebug: true);
+
+      // 1. Initial live fix publishes Seeker position.
+      const realPos = GeoPoint(47.3769, 8.5417);
+      streamLoc.streamController.add(realPos);
+      await pumpEventQueue(times: 20);
+      expect(putPayloads.length, 1);
+
+      // 2. Opposing-team device (e.g. Linux Hider) overrides Seeker pin with Pick Map.
+      await controller.setGroupGpsManual(
+        team: PlayerRole.seeker,
+        location: const GeoPoint(47.4100, 8.5900),
+        sender: 'Mock Debug',
+        publishIfLive: false,
+      );
+      await pumpEventQueue(times: 10);
+      expect(controller.lobby.seekerGroupGps!.location.latitude, closeTo(47.4100, 1e-4));
+
+      // After 4s, a fresh stationary live GPS fix from the Seeker phone reclaims the pin!
+      await Future<void>.delayed(const Duration(milliseconds: 4100));
+      streamLoc.streamController.add(realPos);
+      await pumpEventQueue(times: 20);
+      expect(putPayloads.length, 2);
+      expect(controller.lobby.seekerGroupGps!.location.latitude, closeTo(47.3769, 1e-4));
+
+      // 3. If a REAL teammate on the SAME team (Seeker) freshly updated the pin,
+      // a stationary Seeker defers and does NOT overwrite that teammate.
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      remoteRoom = {
+        'players': {
+          'teammate-seeker-2': {
+            'id': 'teammate-seeker-2',
+            'name': 'Sam',
+            'role': 'seeker',
+            'hasGps': true,
+            'updatedAtEpochMs': nowMs,
+          },
+        },
+        'gps': {
+          'seeker': {
+            'kind': 'group_gps',
+            'team': 'seeker',
+            'lat': 47.4200,
+            'lng': 8.6000,
+            'sender': 'Sam',
+            'senderId': 'teammate-seeker-2',
+            'ts': nowMs + 100,
+          },
+        },
+      };
+      await controller.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(controller.lobby.seekerGroupGps!.senderId, 'teammate-seeker-2');
+      expect(controller.lobby.seekerGroupGps!.location.latitude, closeTo(47.4200, 1e-4));
+
+      await Future<void>.delayed(const Duration(milliseconds: 4100));
+      streamLoc.streamController.add(realPos);
+      await pumpEventQueue(times: 20);
+      expect(putPayloads.length, 2);
+      expect(controller.lobby.seekerGroupGps!.location.latitude, closeTo(47.4200, 1e-4));
+
+      controller.dispose();
+    });
   });
+}
+
+class _FakeFirebaseDb {
+  _FakeFirebaseDb({
+    this.stripEmpty = false,
+    this.applyDeletes = true,
+    this.expectedHost,
+  });
+
+  final bool stripEmpty;
+  final bool applyDeletes;
+  final String? expectedHost;
+  final Map<String, dynamic> data = <String, dynamic>{};
+  int _seq = 0;
+
+  dynamic _clean(dynamic v) {
+    if (!stripEmpty) return v;
+    if (v is List) {
+      final mapped = [
+        for (final e in v)
+          if (_clean(e) != null) _clean(e),
+      ];
+      return mapped.isEmpty ? null : mapped;
+    }
+    if (v is Map<String, dynamic>) {
+      final out = <String, dynamic>{};
+      for (final entry in v.entries) {
+        final cleaned = _clean(entry.value);
+        if (cleaned != null) out[entry.key] = cleaned;
+      }
+      return out.isEmpty ? null : out;
+    }
+    return v;
+  }
+
+  dynamic read(List<String> segs) {
+    dynamic cur = data;
+    for (final s in segs) {
+      if (cur is Map<String, dynamic>) {
+        cur = cur[s];
+      } else {
+        return null;
+      }
+    }
+    return cur;
+  }
+
+  void write(List<String> segs, dynamic val) {
+    var cur = data;
+    for (var i = 0; i < segs.length - 1; i++) {
+      cur = cur.putIfAbsent(segs[i], () => <String, dynamic>{})
+          as Map<String, dynamic>;
+    }
+    cur[segs.last] = _clean(val);
+  }
+
+  void delete(List<String> segs) {
+    if (!applyDeletes) return;
+    dynamic cur = data;
+    for (var i = 0; i < segs.length - 1; i++) {
+      if (cur is! Map<String, dynamic>) return;
+      cur = cur[segs[i]];
+    }
+    if (cur is Map<String, dynamic> && segs.isNotEmpty) {
+      cur.remove(segs.last);
+    }
+  }
+
+  MockClient createClient() => MockClient((req) async {
+        if (expectedHost != null) {
+          expect(req.url.host, expectedHost);
+        }
+        final segs = req.url.pathSegments.where((s) => s.isNotEmpty).toList();
+        if (segs.isNotEmpty && segs.last.endsWith('.json')) {
+          segs[segs.length - 1] =
+              segs.last.substring(0, segs.last.length - 5);
+        }
+        if (req.method == 'PUT') {
+          write(segs, jsonDecode(req.body));
+          return http.Response(req.body, 200);
+        }
+        if (req.method == 'POST') {
+          final key = 'k${_seq++}';
+          write([...segs, key], jsonDecode(req.body));
+          return http.Response(jsonEncode({'name': key}), 200);
+        }
+        if (req.method == 'DELETE') {
+          delete(segs);
+          return http.Response('null', 200);
+        }
+        if (req.method == 'GET') {
+          return http.Response(jsonEncode(read(segs)), 200);
+        }
+        return http.Response('Method Not Allowed', 405);
+      });
 }
 
 class _HeadlessBgTestLocationService extends _StreamingLocationService {

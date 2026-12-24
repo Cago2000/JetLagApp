@@ -629,32 +629,49 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     GeoPoint point, {
     required bool publishIfLive,
     bool persist = true,
+    bool forceUpdateLocal = false,
   }) async {
-    final reading = GroupGpsReading(
-      location: point,
-      updatedAt: DateTime.now(),
-      updatedBy: _activeGame.lobby.playerName,
-    );
-    final rawNext = _activeGame.role == PlayerRole.seeker
-        ? _activeGame.lobby.copyWith(seekerGroupGps: reading)
-        : _activeGame.lobby.copyWith(hiderGroupGps: reading);
-    final nextLobby = _withLocalPlayerUpserted(rawNext);
-    final shouldRecomputePreview = _activeGame.role == PlayerRole.hider &&
-        _hiderPreviewPendingQuestionIds.isNotEmpty;
-    await _updateActiveGame(
-      _activeGame.copyWith(lobby: nextLobby),
-      recompute: shouldRecomputePreview,
-      persist: persist,
-    );
+    final currentPin = _activeGame.role == PlayerRole.seeker
+        ? _activeGame.lobby.seekerGroupGps
+        : _activeGame.lobby.hiderGroupGps;
+    final willPublish = publishIfLive &&
+        _activeGame.lobby.liveSyncEnabled &&
+        _activeGame.lobby.roomCode.trim().isNotEmpty &&
+        _shouldPublishLocation(
+          _activeGame.lobby.roomCode,
+          _activeGame.role,
+          point,
+          currentPinSenderId: currentPin?.senderId,
+        );
+    final ownsPin = currentPin == null ||
+        currentPin.senderId.isEmpty ||
+        currentPin.senderId == localPlayerId;
+    var nextLobby = _activeGame.lobby;
+    if (ownsPin || willPublish || forceUpdateLocal || !nextLobby.liveSyncEnabled) {
+      final reading = GroupGpsReading(
+        location: point,
+        updatedAt: DateTime.now(),
+        updatedBy: _activeGame.lobby.playerName,
+        senderId: localPlayerId,
+      );
+      final rawNext = _activeGame.role == PlayerRole.seeker
+          ? nextLobby.copyWith(seekerGroupGps: reading)
+          : nextLobby.copyWith(hiderGroupGps: reading);
+      nextLobby = _withLocalPlayerUpserted(rawNext);
+      final shouldRecomputePreview = _activeGame.role == PlayerRole.hider &&
+          _hiderPreviewPendingQuestionIds.isNotEmpty;
+      await _updateActiveGame(
+        _activeGame.copyWith(lobby: nextLobby),
+        recompute: shouldRecomputePreview,
+        persist: persist,
+      );
+    }
     if (_activeGame.role == PlayerRole.hider) {
       await _resolveAwaitingGpsQuestionsIfPossible(
         publishToLobby: publishIfLive,
       );
     }
-    if (publishIfLive &&
-        nextLobby.liveSyncEnabled &&
-        nextLobby.roomCode.trim().isNotEmpty &&
-        _shouldPublishLocation(nextLobby.roomCode, _activeGame.role, point)) {
+    if (willPublish) {
       await _publishGroupLocationWithBackoff(
         lobby: nextLobby,
         team: _activeGame.role,
@@ -1261,7 +1278,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
 
     GeoPoint? hiderPos = effectiveHiderGroupLocation;
     if (target.isAwaitingHiderGps && outcome == null && hiderPos == null) {
-      hiderPos = await fetchCurrentLocation();
+      hiderPos = await fetchCurrentLocation(silent: true);
       if (hiderPos == null) return false;
     }
 
@@ -1344,34 +1361,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
             );
           });
         }
-      case ThermometerQuestion t:
-        for (final dist in game.enabledThermometerPresetsMeters) {
-          if (t.targetDistanceMeters != null &&
-              (dist - t.targetDistanceMeters!).abs() <= 1.0) {
-            continue;
-          }
-          builders.add((waitMs, hiderPos) {
-            final isHotter = hiderPos != null &&
-                AutoAnswerEngine.evaluateThermometer(
-                  start: t.start,
-                  end: t.end,
-                  hiderPosition: hiderPos,
-                ).isHotter;
-            return ThermometerQuestion(
-              id: _uuid.v4(),
-              createdAt: createdAt,
-              isActive: true,
-              start: t.start,
-              end: t.end,
-              isHotter: isHotter,
-              targetDistanceMeters: dist,
-              answerAvailableAtEpochMs: waitMs,
-              isAwaitingHiderGps: hiderPos == null,
-              questionKey: TrackedQuestion.thermometerCostKey(dist),
-              isRandomizedReplacement: true,
-            );
-          });
-        }
+      case ThermometerQuestion _:
+        // Thermometer questions cannot be randomized (endpoints depend on movement).
+        break;
       case MeasuringQuestion m:
         final seeker = effectiveSeekerGroupLocation ?? m.seekerPosition;
         for (final cat in game.availableMeasuringCategories) {
@@ -1422,7 +1414,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
               borderPolygons: borders,
               waterPolylines: water,
               seekerElevationMeters: sElev,
-              elevationGrid: grid,
+              elevationGrid: seaPolys.isNotEmpty ? null : grid,
               seaLevelPolygons: seaPolys,
               category: cat,
               isCloser: eval?.isCloser ?? false,

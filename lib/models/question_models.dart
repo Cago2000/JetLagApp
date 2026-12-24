@@ -1179,33 +1179,43 @@ class MeasuringQuestion extends TrackedQuestion {
           ? customLabel.trim()
           : category.label;
 
+  static final Expando<double> _seekerNearestDistCache =
+      Expando<double>('measuringSeekerNearestDist');
+
   /// Seeker's minimum distance to sea level, the city border, water body, or any of [landmarks].
   double get seekerNearestDistanceMeters {
+    final cached = _seekerNearestDistCache[this];
+    if (cached != null) return cached;
+    final double computed;
     if (isSeaLevelMeasuring) {
-      return seekerElevationMeters!.abs();
-    }
-    if (borderPolygons.isNotEmpty) {
-      return GeoMath.nearestPointOnPolygonsBoundary(
+      computed = seekerElevationMeters!.abs();
+    } else if (borderPolygons.isNotEmpty) {
+      computed = GeoMath.nearestPointOnPolygonsBoundary(
             seekerPosition,
             borderPolygons,
           )?.distanceMeters ??
           0;
-    }
-    if (waterPolylines.isNotEmpty) {
-      return GeoMath.nearestPointOnPolylines(
+    } else if (waterPolylines.isNotEmpty) {
+      computed = GeoMath.nearestPointOnPolylines(
             seekerPosition,
             waterPolylines,
             closed: false,
           )?.distanceMeters ??
           0;
+    } else if (landmarks.isEmpty) {
+      computed = 0;
+    } else {
+      var minDist = double.infinity;
+      for (final landmark in landmarks) {
+        final d = GeoMath.haversineMeters(seekerPosition, landmark);
+        if (d < minDist) minDist = d;
+      }
+      computed = minDist.isFinite ? minDist : 0;
     }
-    if (landmarks.isEmpty) return 0;
-    var minDist = double.infinity;
-    for (final landmark in landmarks) {
-      final d = GeoMath.haversineMeters(seekerPosition, landmark);
-      if (d < minDist) minDist = d;
-    }
-    return minDist.isFinite ? minDist : 0;
+    try {
+      _seekerNearestDistCache[this] = computed;
+    } catch (_) {}
+    return computed;
   }
 
   @override
@@ -1427,8 +1437,13 @@ class MatchingQuestion extends TrackedQuestion {
           ? customLabel.trim()
           : category.label;
 
+  static final Expando<int> _nearestLandmarkIdxCache =
+      Expando<int>('matchingNearestLandmarkIdx');
+
   int? get seekerNearestLandmarkIndex {
     if (landmarks.isEmpty) return null;
+    final cached = _nearestLandmarkIdxCache[this];
+    if (cached != null) return cached;
     var bestIdx = 0;
     var bestDist = GeoMath.haversineMeters(seekerPosition, landmarks.first);
     for (var i = 1; i < landmarks.length; i++) {
@@ -1438,6 +1453,9 @@ class MatchingQuestion extends TrackedQuestion {
         bestIdx = i;
       }
     }
+    try {
+      _nearestLandmarkIdxCache[this] = bestIdx;
+    } catch (_) {}
     return bestIdx;
   }
 

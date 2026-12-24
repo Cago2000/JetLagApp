@@ -374,7 +374,7 @@ class _CustomQuestionsScreenState extends State<CustomQuestionsScreen> {
                     label: 'Draw',
                     value: draw,
                     isDark: isDark,
-                    accent: isModified ? const Color(0xFFF57A3C) : cs.primary,
+                    accent: isModified ? JetLagPalette.activeOrange : cs.primary,
                     decKey: Key('cost_draw_dec_${type.name}'),
                     incKey: Key('cost_draw_inc_${type.name}'),
                     onDecrement: draw > 1
@@ -395,7 +395,7 @@ class _CustomQuestionsScreenState extends State<CustomQuestionsScreen> {
                     label: 'Keep',
                     value: keep,
                     isDark: isDark,
-                    accent: isModified ? const Color(0xFFF57A3C) : cs.primary,
+                    accent: isModified ? JetLagPalette.activeOrange : cs.primary,
                     decKey: Key('cost_keep_dec_${type.name}'),
                     incKey: Key('cost_keep_inc_${type.name}'),
                     onDecrement: keep > 0

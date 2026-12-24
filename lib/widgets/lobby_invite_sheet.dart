@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -18,7 +19,9 @@ Future<void> showLobbyInviteSheet(
   GameController controller,
 ) {
   final lobby = controller.lobby;
-  final relay = lobby.relayBaseUrl.trim();
+  final rawRelay = lobby.relayBaseUrl.trim();
+  final relay =
+      rawRelay.isNotEmpty ? rawRelay : controller.defaultRelayBaseUrl.trim();
   final invite = LobbyInvite(
     roomCode: lobby.roomCode,
     // Only embed the server when it is not the built-in default.
@@ -46,7 +49,9 @@ class _LobbyInviteSheet extends StatefulWidget {
 class _LobbyInviteSheetState extends State<_LobbyInviteSheet> {
   bool _boostBrightness = false;
   bool _copiedCode = false;
+  bool _copiedLink = false;
   Timer? _copyFeedbackTimer;
+  Timer? _copyLinkFeedbackTimer;
 
   void _markCopiedCode() {
     _copyFeedbackTimer?.cancel();
@@ -58,23 +63,49 @@ class _LobbyInviteSheetState extends State<_LobbyInviteSheet> {
     });
   }
 
+  void _markCopiedLink() {
+    _copyLinkFeedbackTimer?.cancel();
+    setState(() => _copiedLink = true);
+    _copyLinkFeedbackTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) {
+        setState(() => _copiedLink = false);
+      }
+    });
+  }
+
+  Future<void> _copyInviteLinkFallback(String shareLink) async {
+    await Clipboard.setData(ClipboardData(text: shareLink)).catchError((_) {});
+    if (!mounted) return;
+    _markCopiedLink();
+    showAppSnackBar(context, 'Invite link copied to clipboard.');
+  }
+
   Future<void> _shareInviteLink(BuildContext buttonCtx) async {
     final shareLink = widget.invite.toShareLink();
+    final isDesktop = !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.linux ||
+            defaultTargetPlatform == TargetPlatform.macOS ||
+            defaultTargetPlatform == TargetPlatform.windows);
+    if (isDesktop) {
+      await _copyInviteLinkFallback(shareLink);
+      return;
+    }
     final box = buttonCtx.findRenderObject() as RenderBox?;
     final origin =
         box == null ? null : (box.localToGlobal(Offset.zero) & box.size);
     try {
-      await SharePlus.instance.share(
+      final result = await SharePlus.instance.share(
         ShareParams(
           text: shareLink,
           subject: widget.invite.shareHeadline,
           sharePositionOrigin: origin,
         ),
       );
+      if (result.status == ShareResultStatus.unavailable) {
+        await _copyInviteLinkFallback(shareLink);
+      }
     } catch (_) {
-      unawaited(
-        Clipboard.setData(ClipboardData(text: shareLink)).catchError((_) {}),
-      );
+      await _copyInviteLinkFallback(shareLink);
     }
   }
 
@@ -94,6 +125,7 @@ class _LobbyInviteSheetState extends State<_LobbyInviteSheet> {
   @override
   void dispose() {
     _copyFeedbackTimer?.cancel();
+    _copyLinkFeedbackTimer?.cancel();
     if (_boostBrightness) {
       unawaited(
         ScreenBrightness.instance
@@ -195,8 +227,8 @@ class _LobbyInviteSheetState extends State<_LobbyInviteSheet> {
                 child: Builder(
                   builder: (shareCtx) => FilledButton.icon(
                     onPressed: () => _shareInviteLink(shareCtx),
-                    icon: const Icon(Icons.share, size: 16),
-                    label: const Text('Share'),
+                    icon: Icon(_copiedLink ? Icons.check : Icons.share, size: 16),
+                    label: Text(_copiedLink ? 'Copied link!' : 'Share'),
                   ),
                 ),
               ),
