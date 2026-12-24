@@ -1011,26 +1011,23 @@ class MapActionButton extends StatelessWidget {
     final isJetLag = isJetLagHudTheme(theme);
     final tileAccent = accentColor ??
         (isJetLag ? JetLagPalette.activeOrange : theme.colorScheme.primary);
+    final useDarkSurfaceTint = isJetLag || isBlocked;
     final Widget iconWidget = Container(
       width: 34,
       height: 28,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: isBlocked
-            ? Colors.white.withValues(alpha: 0.14)
-            : tileAccent.withValues(alpha: isJetLag ? 0.20 : 0.12),
+        color: tileAccent.withValues(alpha: useDarkSurfaceTint ? 0.22 : 0.12),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
-          color: isBlocked
-              ? Colors.white.withValues(alpha: 0.30)
-              : tileAccent.withValues(alpha: isJetLag ? 0.45 : 0.28),
+          color: tileAccent.withValues(alpha: useDarkSurfaceTint ? 0.52 : 0.28),
         ),
       ),
       child: isBlocked
           ? Stack(
               alignment: Alignment.center,
               children: [
-                Icon(icon, size: 17, color: foregroundColor),
+                Icon(icon, size: 17, color: tileAccent),
                 const Icon(
                   Icons.block,
                   size: 22,

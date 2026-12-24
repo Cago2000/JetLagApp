@@ -314,6 +314,7 @@ class RegionSearchService {
   ) {
     final b = '${bbox.minLat},${bbox.minLng},${bbox.maxLat},${bbox.maxLng}';
     return 'relation["boundary"="administrative"]["admin_level"="8"]["name"]($b);'
+        'relation["boundary"="administrative"]["admin_level"="6"]["name"]($b);'
         'relation["boundary"="administrative"]["place"="city"]["name"]($b);'
         'relation["boundary"="administrative"]["place"="town"]["name"]($b);'
         'relation["boundary"="administrative"]["place"="municipality"]["name"]($b);';
@@ -397,7 +398,7 @@ class RegionSearchService {
   /// for fast Overpass district queries.
   static List<List<DistrictBoundary>> _clusterBoundaries(
     List<DistrictBoundary> items, {
-    int maxPerCluster = 6,
+    int maxPerCluster = 8,
     double maxLatSpan = 0.32,
     double maxLngSpan = 0.42,
   }) {
@@ -505,8 +506,44 @@ class RegionSearchService {
 
     // Large region (e.g. Ruhrgebiet): Step 1 — load constituent cities inside region
     onProgress?.call('Loading cities in region...');
-    final citiesQuery = '[out:json][timeout:45];(${_citiesClauses(bbox)});out geom qt;';
-    final (citiesDecoded, citiesElapsedMs) = await _postOverpassJson(citiesQuery);
+    final citiesQuery =
+        '[out:json][timeout:60];(${_citiesClauses(bbox)});out geom qt;';
+    var (citiesDecoded, citiesElapsedMs) = await _postOverpassJson(citiesQuery);
+    if (citiesDecoded == null) {
+      // Fallback for very large bboxes where a single-shot city query times out:
+      // query coarse tiles and merge elements before parent-county filtering.
+      final tiles = _tileBboxForLargeRegion(
+        bbox,
+        stepLat: 0.45,
+        stepLng: 0.65,
+      );
+      final mergedElements = <dynamic>[];
+      final seenElementKeys = <String>{};
+      for (var i = 0; i < tiles.length; i++) {
+        if (i > 0 && citiesElapsedMs > 50) {
+          await Future<void>.delayed(const Duration(milliseconds: 1100));
+        }
+        onProgress?.call('Loading cities (${i + 1}/${tiles.length})...');
+        final tileQuery =
+            '[out:json][timeout:45];(${_citiesClauses(tiles[i])});out geom qt;';
+        final (tileDecoded, elapsedMs) = await _postOverpassJson(tileQuery);
+        citiesElapsedMs = elapsedMs;
+        final tileEls = tileDecoded?['elements'];
+        if (tileEls is List) {
+          for (final el in tileEls) {
+            if (el is Map<String, dynamic>) {
+              final k = '${el['type']}_${el['id']}';
+              if (seenElementKeys.add(k)) {
+                mergedElements.add(el);
+              }
+            }
+          }
+        }
+      }
+      if (mergedElements.isNotEmpty) {
+        citiesDecoded = <String, dynamic>{'elements': mergedElements};
+      }
+    }
     final cities = citiesDecoded == null
         ? const <DistrictBoundary>[]
         : parseOverpassCities(citiesDecoded, validPolys);
@@ -671,6 +708,10 @@ class RegionSearchService {
   }
 
   /// Parses Overpass JSON `elements` into constituent city/town polygons inside [regionPolygons].
+  /// Includes `admin_level=8` municipalities, `place=city|town|municipality` boundaries,
+  /// and leaf `admin_level=6` independent cities (e.g. German Kreisfreie Städte like
+  /// Dortmund, Duisburg, Gelsenkirchen) while suppressing `admin_level=6` parent
+  /// counties/Kreise that contain `admin_level=8` municipalities.
   static List<DistrictBoundary> parseOverpassCities(
     Map<String, dynamic> json,
     List<List<GeoPoint>> regionPolygons,
@@ -678,8 +719,23 @@ class RegionSearchService {
     final elements = json['elements'];
     if (elements is! List) return const [];
 
-    final cities = <DistrictBoundary>[];
-    final seen = <String>{};
+    final primaryAll = <({
+      String id,
+      String name,
+      List<GeoPoint> rawRing,
+      GeoPoint centroid,
+      double spanSq,
+      bool insideRegion,
+    })>[];
+    final level6All = <({
+      String id,
+      String name,
+      List<GeoPoint> rawRing,
+      GeoPoint centroid,
+      double spanSq,
+      ({double minLat, double minLng, double maxLat, double maxLng})? bbox,
+      bool insideRegion,
+    })>[];
 
     for (final el in elements) {
       if (el is! Map<String, dynamic>) continue;
@@ -690,14 +746,17 @@ class RegionSearchService {
 
       final adminLevel = tags['admin_level']?.toString();
       final place = (tags['place'] as String?)?.trim().toLowerCase() ?? '';
+      final isSubCityPlace = place == 'suburb' ||
+          place == 'quarter' ||
+          place == 'city_district' ||
+          place == 'borough';
+      if (isSubCityPlace) continue;
+
       final isCityPlaceTag =
           place == 'city' || place == 'town' || place == 'municipality';
-      final isCityAdmin = adminLevel == '8' &&
-          place != 'suburb' &&
-          place != 'quarter' &&
-          place != 'city_district' &&
-          place != 'borough';
-      if (!isCityPlaceTag && !isCityAdmin) continue;
+      final isPrimaryCity = isCityPlaceTag || adminLevel == '8';
+      final isLevel6Candidate = !isPrimaryCity && adminLevel == '6';
+      if (!isPrimaryCity && !isLevel6Candidate) continue;
 
       List<GeoPoint>? ring;
       if (el['type'] == 'relation' && el['members'] is List) {
@@ -711,20 +770,83 @@ class RegionSearchService {
       final inside = regionPolygons.any(
         (poly) => MapGeometryEngine.isPointInRing(centroid, poly),
       );
-      if (!inside) continue;
+      final id = 'city_${el['type'] ?? 'rel'}_${el['id'] ?? name}';
+      final spanSq = _approxRingSpanSq(ring);
 
-      final simplified = MapGeometryEngine.simplifyRing(ring, maxPoints: 90);
-      if (simplified.length < 3) continue;
+      if (isPrimaryCity) {
+        primaryAll.add((
+          id: id,
+          name: name,
+          rawRing: ring,
+          centroid: centroid,
+          spanSq: spanSq,
+          insideRegion: inside,
+        ));
+      } else {
+        level6All.add((
+          id: id,
+          name: name,
+          rawRing: ring,
+          centroid: centroid,
+          spanSq: spanSq,
+          bbox: MapGeometryEngine.boundingBox(ring),
+          insideRegion: inside,
+        ));
+      }
+    }
 
+    final cities = <DistrictBoundary>[];
+    final seen = <String>{};
+
+    void addCandidate(String id, String name, List<GeoPoint> rawRing) {
       final key = name.toLowerCase();
-      if (seen.add(key)) {
-        cities.add(
-          DistrictBoundary(
-            id: 'city_${el['type'] ?? 'rel'}_${el['id'] ?? name}',
-            name: name,
-            points: simplified,
-          ),
-        );
+      if (!seen.add(key)) return;
+      final simplified = MapGeometryEngine.simplifyRing(rawRing, maxPoints: 64);
+      if (simplified.length < 3) {
+        seen.remove(key);
+        return;
+      }
+      cities.add(
+        DistrictBoundary(
+          id: id,
+          name: name,
+          points: simplified,
+        ),
+      );
+    }
+
+    for (final c in primaryAll) {
+      if (c.insideRegion) {
+        addCandidate(c.id, c.name, c.rawRing);
+      }
+    }
+
+    for (final l6 in level6All) {
+      if (!l6.insideRegion) continue;
+      final bb = l6.bbox;
+      var childCount = 0;
+      var isParentWrapper = false;
+      final l6Lower = l6.name.toLowerCase();
+      for (final p in primaryAll) {
+        final pt = p.centroid;
+        if (bb != null &&
+            (pt.latitude < bb.minLat ||
+                pt.latitude > bb.maxLat ||
+                pt.longitude < bb.minLng ||
+                pt.longitude > bb.maxLng)) {
+          continue;
+        }
+        if (!MapGeometryEngine.isPointInRing(pt, l6.rawRing)) continue;
+        childCount++;
+        if (childCount >= 2 ||
+            p.name.toLowerCase() == l6Lower ||
+            p.spanSq >= l6.spanSq * 0.12) {
+          isParentWrapper = true;
+          break;
+        }
+      }
+      if (!isParentWrapper) {
+        addCandidate(l6.id, l6.name, l6.rawRing);
       }
     }
 
@@ -771,53 +893,73 @@ class RegionSearchService {
     }
     if (segments.isEmpty) return null;
 
-    final ring = List<GeoPoint>.from(segments.removeAt(0));
+    final rings = <List<GeoPoint>>[];
     while (segments.isNotEmpty) {
-      final tail = ring.last;
-      final head = ring.first;
-      var matchedIndex = -1;
-      var appendAtEnd = true;
-      var reverse = false;
-      for (var i = 0; i < segments.length; i++) {
-        final seg = segments[i];
-        if (_closePoints(tail, seg.first)) {
-          matchedIndex = i;
-          appendAtEnd = true;
-          reverse = false;
+      final ring = List<GeoPoint>.from(segments.removeAt(0));
+      while (segments.isNotEmpty) {
+        if (ring.length >= 4 && _closePoints(ring.first, ring.last)) {
           break;
         }
-        if (_closePoints(tail, seg.last)) {
-          matchedIndex = i;
-          appendAtEnd = true;
-          reverse = true;
-          break;
+        final tail = ring.last;
+        final head = ring.first;
+        var matchedIndex = -1;
+        var appendAtEnd = true;
+        var reverse = false;
+        for (var i = 0; i < segments.length; i++) {
+          final seg = segments[i];
+          if (_closePoints(tail, seg.first)) {
+            matchedIndex = i;
+            appendAtEnd = true;
+            reverse = false;
+            break;
+          }
+          if (_closePoints(tail, seg.last)) {
+            matchedIndex = i;
+            appendAtEnd = true;
+            reverse = true;
+            break;
+          }
+          if (_closePoints(head, seg.last)) {
+            matchedIndex = i;
+            appendAtEnd = false;
+            reverse = false;
+            break;
+          }
+          if (_closePoints(head, seg.first)) {
+            matchedIndex = i;
+            appendAtEnd = false;
+            reverse = true;
+            break;
+          }
         }
-        if (_closePoints(head, seg.last)) {
-          matchedIndex = i;
-          appendAtEnd = false;
-          reverse = false;
-          break;
-        }
-        if (_closePoints(head, seg.first)) {
-          matchedIndex = i;
-          appendAtEnd = false;
-          reverse = true;
-          break;
+        if (matchedIndex == -1) break;
+        final next = segments.removeAt(matchedIndex);
+        final ordered = reverse ? next.reversed.toList() : next;
+        if (appendAtEnd) {
+          ring.addAll(ordered.skip(1));
+        } else {
+          ring.insertAll(0, ordered.sublist(0, ordered.length - 1));
         }
       }
-      if (matchedIndex == -1) break;
-      final next = segments.removeAt(matchedIndex);
-      final ordered = reverse ? next.reversed.toList() : next;
-      if (appendAtEnd) {
-        ring.addAll(ordered.skip(1));
-      } else {
-        ring.insertAll(0, ordered.sublist(0, ordered.length - 1));
+      if (ring.length >= 2 && _closePoints(ring.first, ring.last)) {
+        ring.removeLast();
+      }
+      if (ring.length >= 3) {
+        rings.add(ring);
       }
     }
-    if (ring.length >= 2 && _closePoints(ring.first, ring.last)) {
-      ring.removeLast();
+    if (rings.isEmpty) return null;
+    if (rings.length == 1) return rings.first;
+    var largest = rings.first;
+    var largestSpan = _approxRingSpanSq(largest);
+    for (var i = 1; i < rings.length; i++) {
+      final span = _approxRingSpanSq(rings[i]);
+      if (span > largestSpan) {
+        largestSpan = span;
+        largest = rings[i];
+      }
     }
-    return ring.length >= 3 ? ring : null;
+    return largest;
   }
 
   static bool _closePoints(GeoPoint a, GeoPoint b) =>

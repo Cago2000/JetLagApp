@@ -112,27 +112,35 @@
         return;
       }
 
-      let deepLink = 'jetlag://join?room=' + encodeURIComponent(room);
+      let query = 'room=' + encodeURIComponent(room);
       if (relay && /^https?:\/\//i.test(relay)) {
-        deepLink += '&relay=' + encodeURIComponent(relay);
+        query += '&relay=' + encodeURIComponent(relay);
       }
+      const deepLink = 'jetlag://join?' + query;
+      const isAndroid = /Android/i.test(navigator.userAgent || '');
+      const launchHref = isAndroid
+        ? 'intent://join?' +
+            query +
+            '#Intent;scheme=jetlag;package=com.example.jetlag_app;end'
+        : deepLink;
 
       codeBox.textContent = room;
       codeBox.classList.remove('hidden');
-      openBtn.setAttribute('href', deepLink);
+      openBtn.setAttribute('href', launchHref);
       openBtn.classList.remove('hidden');
       copyBtn.classList.remove('hidden');
 
       copyBtn.addEventListener('click', function () {
+        const textToCopy = window.location.href || room;
         if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(room).then(function () {
-            copyBtn.textContent = 'Copied!';
+          navigator.clipboard.writeText(textToCopy).then(function () {
+            copyBtn.textContent = 'Copied Invite Link!';
           });
         }
       });
 
       setTimeout(function () {
-        window.location.replace(deepLink);
+        window.location.href = launchHref;
       }, 150);
     })();
   </script>

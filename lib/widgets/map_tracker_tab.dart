@@ -8,11 +8,13 @@ import '../models/map_layer_models.dart';
 import '../models/question_models.dart';
 import '../models/station_models.dart';
 import '../state/game_controller.dart';
+import 'fast_map_layers.dart';
 import 'gps_info_popup.dart';
 import 'map_hud_widgets.dart';
 import 'map_overlays_builder.dart';
 import 'question_sheets.dart';
 import 'sea_level_overlay.dart';
+import 'station_sheet.dart';
 
 typedef MapCanvasBuilder = Widget Function(
   BuildContext context, {
@@ -48,14 +50,28 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
   );
 
   final MapController _mapController = MapController();
+  final ValueNotifier<double> _mapRotationNotifier = ValueNotifier<double>(0.0);
   LatLng _cameraCenter = _defaultCenter;
   bool _hasAutoCentered = false;
   bool _mapReady = false;
   bool _mockGpsExpanded = false;
-  double _mapRotationDegrees = 0.0;
 
   MapOverlayBundle? _cachedOverlays;
   int? _cachedOverlayRevision;
+  MapOverlayBundle? _cachedDynamicOverlays;
+  int? _cachedDynamicOverlayRevision;
+
+  List<FastStationPin> _cachedStationPins = const [];
+  List<TrainStation>? _stationPinsStationsRef;
+  RegionAnalysis? _stationPinsAnalysisRef;
+  List<SelectedRegion>? _stationPinsSelectedRef;
+  List<DistrictBoundary>? _stationPinsCitiesRef;
+  bool? _stationPinsShowStations;
+  bool? _stationPinsShowZones;
+  GeoPoint? _stationPinsHiding;
+  GeoPoint? _stationPinsEndgame;
+  double? _stationPinsRadius;
+  bool? _stationPinsHasArea;
 
   @override
   void initState() {
@@ -67,6 +83,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
 
   @override
   void dispose() {
+    _mapRotationNotifier.dispose();
     _mapController.dispose();
     super.dispose();
   }
@@ -95,8 +112,8 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     if (_mapReady) {
       _mapController.rotate(0.0);
     }
-    if (_mapRotationDegrees != 0.0) {
-      setState(() => _mapRotationDegrees = 0.0);
+    if (_mapRotationNotifier.value != 0.0) {
+      _mapRotationNotifier.value = 0.0;
     }
   }
 
@@ -267,6 +284,67 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     return built;
   }
 
+  MapOverlayBundle _getOrBuildDynamicOverlays(BuildContext context) {
+    final rev = widget.controller.mapOverlayRevision;
+    if (_cachedDynamicOverlays != null && _cachedDynamicOverlayRevision == rev) {
+      return _cachedDynamicOverlays!;
+    }
+    final built = buildMapOverlays(
+      context: context,
+      controller: widget.controller,
+      includeRegionPolygonsAndBorders: false,
+      includeStationOverlays: false,
+      onGpsPinTap: _onGpsPinTap,
+      onShowMessage: (msg) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      },
+    );
+    _cachedDynamicOverlays = built;
+    _cachedDynamicOverlayRevision = rev;
+    return built;
+  }
+
+  List<FastStationPin> _getOrBuildStationPins() {
+    final game = widget.controller.activeGame;
+    final analysis = widget.controller.analysis;
+    final stations = game.activeStations;
+    final hidingStation = (game.role == PlayerRole.hider ||
+            widget.controller.debugRevealHiderToSeeker)
+        ? game.hidingStation
+        : null;
+    final endgameStation =
+        game.role == PlayerRole.seeker ? game.endgameStation : null;
+    final radius = game.effectiveHidingZoneRadiusMeters;
+    final hasArea = game.hasGameArea;
+
+    final unchanged = identical(_stationPinsStationsRef, stations) &&
+        identical(_stationPinsAnalysisRef, analysis) &&
+        identical(_stationPinsSelectedRef, game.selectedRegions) &&
+        identical(_stationPinsCitiesRef, game.cities) &&
+        _stationPinsShowStations == game.showStationsOnMap &&
+        _stationPinsShowZones == game.showStationHidingZones &&
+        _stationPinsHiding == hidingStation &&
+        _stationPinsEndgame == endgameStation &&
+        _stationPinsRadius == radius &&
+        _stationPinsHasArea == hasArea;
+    if (unchanged) {
+      return _cachedStationPins;
+    }
+    _cachedStationPins = buildMainMapStationPins(widget.controller);
+    _stationPinsStationsRef = stations;
+    _stationPinsAnalysisRef = analysis;
+    _stationPinsSelectedRef = game.selectedRegions;
+    _stationPinsCitiesRef = game.cities;
+    _stationPinsShowStations = game.showStationsOnMap;
+    _stationPinsShowZones = game.showStationHidingZones;
+    _stationPinsHiding = hidingStation;
+    _stationPinsEndgame = endgameStation;
+    _stationPinsRadius = radius;
+    _stationPinsHasArea = hasArea;
+    return _cachedStationPins;
+  }
+
   Widget _buildPlacementBanner(BuildContext context, MapPlacementTool tool) =>
       PlacementBanner(
         tool: tool,
@@ -310,7 +388,13 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                 (activePreview == QuestionMapPreviewType.measuring &&
                     widget.controller.previewLandmarkCategory ==
                         MeasuringCategory.seaLevel));
-        final overlays = _getOrBuildOverlays(context);
+        final useCustomBuilder = widget.mapBuilder != null;
+        final overlays =
+            useCustomBuilder ? _getOrBuildOverlays(context) : null;
+        final dynamicOverlays =
+            useCustomBuilder ? null : _getOrBuildDynamicOverlays(context);
+        final stationPins =
+            useCustomBuilder ? const <FastStationPin>[] : _getOrBuildStationPins();
         final safePad = MediaQuery.paddingOf(context);
         final isCursedBlocked =
             !hideBottomPanel && widget.controller.isCursedQuestionBlocked;
@@ -341,12 +425,12 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
           children: [
             Positioned.fill(
               child: RepaintBoundary(
-                child: widget.mapBuilder != null
+                child: useCustomBuilder
                     ? widget.mapBuilder!(
                         context,
                         mapController: _mapController,
                         initialCenter: _cameraCenter,
-                        polygons: overlays.polygons,
+                        polygons: overlays!.polygons,
                         polylines: overlays.polylines,
                         circles: overlays.circles,
                         markers: overlays.markers,
@@ -366,14 +450,33 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                           },
                           onPositionChanged: (camera, hasGesture) {
                             _cameraCenter = camera.center;
-                            if ((camera.rotation - _mapRotationDegrees).abs() >
+                            if ((camera.rotation - _mapRotationNotifier.value)
+                                    .abs() >
                                 0.1) {
-                              setState(
-                                () => _mapRotationDegrees = camera.rotation,
-                              );
+                              _mapRotationNotifier.value = camera.rotation;
                             }
                           },
-                          onTap: (_, latLng) => _onMapTap(latLng),
+                          onTap: (_, latLng) {
+                            if (widget.controller.activeTool ==
+                                    MapPlacementTool.none &&
+                                stationPins.isNotEmpty &&
+                                _mapReady) {
+                              final hit = hitTestFastStation(
+                                camera: _mapController.camera,
+                                tapLatLng: latLng,
+                                pins: stationPins,
+                              );
+                              if (hit != null) {
+                                showStationDetailSheet(
+                                  context,
+                                  widget.controller,
+                                  hit,
+                                );
+                                return;
+                              }
+                            }
+                            _onMapTap(latLng);
+                          },
                         ),
                         children: [
                           TileLayer(
@@ -386,10 +489,36 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                               grid: game.elevationGrid!,
                               areaPolygons: game.effectiveRegionPolygons,
                             ),
-                          PolygonLayer(polygons: overlays.polygons),
-                          CircleLayer(circles: overlays.circles),
-                          PolylineLayer(polylines: overlays.polylines),
-                          MarkerLayer(markers: overlays.markers),
+                          FastRegionOverlayLayer(
+                            cityRegions: game.effectiveCityRegions,
+                            fallbackPolygons: game.effectiveRegionPolygons,
+                            analysis: analysis,
+                            isJetLagTheme: isJetLagTheme,
+                          ),
+                          if (dynamicOverlays!.polygons.isNotEmpty)
+                            PolygonLayer(
+                              polygons: dynamicOverlays.polygons,
+                              painterFillMethod:
+                                  PolygonPainterFillMethod.evenOdd,
+                              polygonLabels: false,
+                              drawInSingleWorld: true,
+                              simplificationTolerance: 1.0,
+                            ),
+                          if (dynamicOverlays.circles.isNotEmpty)
+                            CircleLayer(
+                              circles: dynamicOverlays.circles,
+                              optimizeRadiusInMeters: true,
+                            ),
+                          if (dynamicOverlays.polylines.isNotEmpty)
+                            PolylineLayer(
+                              polylines: dynamicOverlays.polylines,
+                              drawInSingleWorld: true,
+                              simplificationTolerance: 1.0,
+                            ),
+                          if (stationPins.isNotEmpty)
+                            FastStationsLayer(pins: stationPins),
+                          if (dynamicOverlays.markers.isNotEmpty)
+                            MarkerLayer(markers: dynamicOverlays.markers),
                         ],
                       ),
               ),
@@ -425,37 +554,43 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  AreaStatusCard(
-                    gameAreaDefined: game.hasGameArea,
-                    analysis: analysis,
-                    totalStationCount: game.activeStations.length,
-                    validStationCount: widget.controller.validActiveStationCount,
-                    isFetchingStations: widget.controller.isFetchingStations,
-                    mapRotationDegrees: _mapRotationDegrees,
-                    onResetNorth: _resetNorth,
-                    onCenterGps: _centerOnGps,
-                    useMockGps: widget.controller.useMockGps,
-                    isLocating: widget.controller.isLocating,
-                    mockGpsLocation: widget.controller.mockGpsLocation,
-                    mockGpsExpanded: _mockGpsExpanded,
-                    onToggleMockGpsExpanded: () {
-                      setState(() => _mockGpsExpanded = !_mockGpsExpanded);
-                    },
-                    onTapMapToMoveMock: () {
-                      widget.controller.setActiveTool(MapPlacementTool.mockGps);
-                    },
-                    showSyncButton: widget.controller.lobby.enabled,
-                    isSyncingLobby: widget.controller.isManualSyncingLobby,
-                    onSyncLobby: () => widget.controller.syncLobbyNow(
-                      forcePoll: true,
-                      manual: true,
+                  ValueListenableBuilder<double>(
+                    valueListenable: _mapRotationNotifier,
+                    builder: (context, mapRotationDegrees, _) => AreaStatusCard(
+                      gameAreaDefined: game.hasGameArea,
+                      analysis: analysis,
+                      totalStationCount: game.activeStations.length,
+                      validStationCount:
+                          widget.controller.validActiveStationCount,
+                      isFetchingStations: widget.controller.isFetchingStations,
+                      mapRotationDegrees: mapRotationDegrees,
+                      onResetNorth: _resetNorth,
+                      onCenterGps: _centerOnGps,
+                      useMockGps: widget.controller.useMockGps,
+                      isLocating: widget.controller.isLocating,
+                      mockGpsLocation: widget.controller.mockGpsLocation,
+                      mockGpsExpanded: _mockGpsExpanded,
+                      onToggleMockGpsExpanded: () {
+                        setState(() => _mockGpsExpanded = !_mockGpsExpanded);
+                      },
+                      onTapMapToMoveMock: () {
+                        widget.controller
+                            .setActiveTool(MapPlacementTool.mockGps);
+                      },
+                      showSyncButton: widget.controller.lobby.enabled,
+                      isSyncingLobby: widget.controller.isManualSyncingLobby,
+                      onSyncLobby: () => widget.controller.syncLobbyNow(
+                        forcePoll: true,
+                        manual: true,
+                      ),
+                      roundElapsedSecondsProvider: () =>
+                          widget.controller.effectiveRunElapsedSeconds,
+                      clockTickListenable:
+                          widget.controller.clockTickListenable,
+                      showRoundTime: game.phase == GamePhase.hiding ||
+                          game.phase == GamePhase.selectingZone ||
+                          game.phase == GamePhase.playing,
                     ),
-                    roundElapsedSecondsProvider: () =>
-                        widget.controller.effectiveRunElapsedSeconds,
-                    clockTickListenable: widget.controller.clockTickListenable,
-                    showRoundTime: game.phase == GamePhase.hiding ||
-                        game.phase == GamePhase.selectingZone ||
-                        game.phase == GamePhase.playing,
                   ),
                   if ((widget.controller.isQuestionWaitActive ||
                           widget.controller.hasQuestionHeldForGps) &&
@@ -614,7 +749,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                       label: label,
                                       accentColor: questionTypeAccentColor(
                                         type,
-                                        isDark: isJetLagTheme ||
+                                        isDark: questionPanelInvert ||
                                             Theme.of(context).brightness ==
                                                 Brightness.dark,
                                       ),

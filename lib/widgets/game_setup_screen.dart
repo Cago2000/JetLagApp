@@ -10,6 +10,7 @@ import '../services/landmark_search_service.dart';
 import '../state/game_controller.dart';
 import 'custom_questions_screen.dart';
 import 'debug_menu_sheet.dart';
+import 'fast_map_layers.dart';
 import 'map_hud_widgets.dart';
 import 'map_overlays_builder.dart';
 import 'map_tracker_tab.dart';
@@ -142,14 +143,16 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
     MeasuringCategory.museum,
     MeasuringCategory.library,
   };
-  List<List<GeoPoint>>? _cachedPreviewPolysSrc;
-  List<SelectedRegion>? _cachedPreviewRegionsSrc;
+  List<SelectedRegion>? _cachedPreviewSelectedSrc;
+  List<DistrictBoundary>? _cachedPreviewCitiesSrc;
+  List<GeoPoint>? _cachedPreviewAreaPtsSrc;
   List<TrainStation>? _cachedPreviewStationsSrc;
   bool? _cachedPreviewShowStations;
   bool? _cachedPreviewJetLag;
   List<Polygon> _cachedPreviewPolygons = const [];
   List<Polyline> _cachedPreviewPolylines = const [];
   List<Marker> _cachedPreviewMarkers = const [];
+  List<FastStationPin> _cachedPreviewStationPins = const [];
 
   @override
   void initState() {
@@ -314,54 +317,74 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
           final radiusLabel =
               GeoMath.formatMeters(game.effectiveHidingZoneRadiusMeters);
           final polysSrc = game.effectiveRegionPolygons;
-          final regionsSrc = game.selectedRegions;
+          final regionsSrc = game.effectiveCityRegions;
           final stationsSrc = stations;
           final showStationsSrc = game.showStationsOnMap;
-          if (!identical(_cachedPreviewPolysSrc, polysSrc) ||
-              !identical(_cachedPreviewRegionsSrc, regionsSrc) ||
+          final useCustomBuilder = widget.mapBuilder != null;
+          if (!identical(_cachedPreviewSelectedSrc, game.selectedRegions) ||
+              !identical(_cachedPreviewCitiesSrc, game.cities) ||
+              !identical(_cachedPreviewAreaPtsSrc, game.gameAreaPoints) ||
               !identical(_cachedPreviewStationsSrc, stationsSrc) ||
               _cachedPreviewShowStations != showStationsSrc ||
               _cachedPreviewJetLag != isJetLagTheme) {
-            final hasMultipleCities = regionsSrc.length > 1;
-            _cachedPreviewPolygons = [
-              for (final poly in polysSrc)
-                Polygon(
-                  points: poly
-                      .map((p) => LatLng(p.latitude, p.longitude))
-                      .toList(),
-                  color: Colors.teal.withValues(alpha: 0.14),
-                  borderColor: hasMultipleCities
-                      ? Colors.transparent
-                      : singleCityBorderColor(isJetLagTheme: isJetLagTheme),
-                  borderStrokeWidth: hasMultipleCities ? 0 : 2.5,
-                ),
-            ];
-            _cachedPreviewPolylines =
-                buildMultiCityBorderPolylines(regionsSrc);
-            _cachedPreviewMarkers = [
-              if (showStationsSrc)
-                for (final s in stationsSrc)
-                  Marker(
-                    point: LatLng(s.location.latitude, s.location.longitude),
-                    width: 22,
-                    height: 22,
-                    child: Container(
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: stationPinColor(s, regionsSrc),
-                        shape: BoxShape.circle,
-                        border: Border.all(color: Colors.white, width: 1.5),
-                      ),
-                      child: const Icon(
-                        Icons.train,
-                        color: Colors.white,
-                        size: 12,
+            if (useCustomBuilder) {
+              final hasMultipleCities = regionsSrc.length > 1;
+              _cachedPreviewPolygons = hasMultipleCities
+                  ? buildMultiCityFillPolygons(regionsSrc, alpha: 0.14)
+                  : [
+                      for (final poly in polysSrc)
+                        Polygon(
+                          points: poly
+                              .map((p) => LatLng(p.latitude, p.longitude))
+                              .toList(),
+                          color: Colors.teal.withValues(alpha: 0.14),
+                          borderColor: singleCityBorderColor(
+                            isJetLagTheme: isJetLagTheme,
+                          ),
+                          borderStrokeWidth: 2.5,
+                        ),
+                    ];
+              _cachedPreviewPolylines =
+                  buildMultiCityBorderPolylines(regionsSrc);
+              _cachedPreviewMarkers = [
+                if (showStationsSrc)
+                  for (final s in stationsSrc)
+                    Marker(
+                      point: LatLng(s.location.latitude, s.location.longitude),
+                      width: 22,
+                      height: 22,
+                      child: Container(
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: stationPinColor(s, regionsSrc),
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.white, width: 1.5),
+                        ),
+                        child: const Icon(
+                          Icons.train,
+                          color: Colors.white,
+                          size: 12,
+                        ),
                       ),
                     ),
-                  ),
-            ];
-            _cachedPreviewPolysSrc = polysSrc;
-            _cachedPreviewRegionsSrc = regionsSrc;
+              ];
+            } else {
+              _cachedPreviewStationPins = [
+                if (showStationsSrc)
+                  for (final s in stationsSrc)
+                    FastStationPin(
+                      station: s,
+                      fillColor: stationPinColor(s, regionsSrc),
+                      borderColor: Colors.white,
+                      borderWidth: 1.5,
+                      radiusPx: 11.0,
+                      iconSizePx: 12.0,
+                    ),
+              ];
+            }
+            _cachedPreviewSelectedSrc = game.selectedRegions;
+            _cachedPreviewCitiesSrc = game.cities;
+            _cachedPreviewAreaPtsSrc = game.gameAreaPoints;
             _cachedPreviewStationsSrc = stationsSrc;
             _cachedPreviewShowStations = showStationsSrc;
             _cachedPreviewJetLag = isJetLagTheme;
@@ -370,6 +393,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
           final previewPolylines = _cachedPreviewPolylines;
           final previewCircles = const <CircleMarker>[];
           final previewMarkers = _cachedPreviewMarkers;
+          final previewStationPins = _cachedPreviewStationPins;
 
         return Scaffold(
           appBar: AppBar(
@@ -471,10 +495,18 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                     userAgentPackageName:
                                         'com.example.jetlag_app',
                                   ),
-                                  PolygonLayer(polygons: previewPolygons),
-                                  PolylineLayer(polylines: previewPolylines),
-                                  CircleLayer(circles: previewCircles),
-                                  MarkerLayer(markers: previewMarkers),
+                                  FastRegionOverlayLayer(
+                                    cityRegions: regionsSrc,
+                                    fallbackPolygons: polysSrc,
+                                    isJetLagTheme: isJetLagTheme,
+                                    multiCityFillAlpha: 0.14,
+                                    singleCityFillAlpha: 0.14,
+                                    singleCityBorderWidth: 2.5,
+                                  ),
+                                  if (previewStationPins.isNotEmpty)
+                                    FastStationsLayer(
+                                      pins: previewStationPins,
+                                    ),
                                 ],
                               ),
                         ),

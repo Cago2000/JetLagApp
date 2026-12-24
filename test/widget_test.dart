@@ -1662,7 +1662,7 @@ void main() {
     controller.setShowLandmarkPreviewsOnMap(false);
     await tester.pumpAndSettle();
 
-    // Undo, Redo, and Debug Menu are hidden until Host enables Debug Mode
+    // Debug Menu stays hidden until Host enables Debug Mode; Undo/Redo live on Questions tab for Seekers
     expect(controller.activeGame.questions.length, 3);
     expect(find.byTooltip('Undo last question'), findsNothing);
     expect(find.byTooltip('Redo question'), findsNothing);
@@ -1670,8 +1670,9 @@ void main() {
 
     await tester.tap(find.text('Questions'));
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Undo last question'), findsNothing);
-    expect(find.byTooltip('Redo question'), findsNothing);
+    expect(find.byTooltip('Undo last question'), findsOneWidget);
+    expect(find.byTooltip('Redo question'), findsOneWidget);
+    expect(find.byTooltip('Debug Menu'), findsNothing);
 
     await controller.updateLobbyConfig(
       enabled: true,
@@ -3844,16 +3845,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.activeGame.questions.length, 2);
 
-    // Question delete, undo, and redo buttons are hidden when Debug Mode is off
-    expect(find.byIcon(Icons.delete_outline), findsNothing);
-    expect(find.byTooltip('Undo last question'), findsNothing);
-    expect(find.byTooltip('Redo question'), findsNothing);
+    // Seekers can delete, undo, and redo questions without Debug Mode
+    expect(find.byIcon(Icons.delete_outline), findsNWidgets(2));
+    expect(find.byTooltip('Undo last question'), findsOneWidget);
+    expect(find.byTooltip('Redo question'), findsOneWidget);
 
-    // Turning Debug Mode on in Lobby reveals the delete option on question cards
-    await controller.updateLobbyConfig(enabled: true, debugModeEnabled: true);
-    await tester.pumpAndSettle();
-
-    // Delete every question using the per-card trash icon until empty
+    // Delete every question using the per-card trash icon until empty (Debug Mode off)
     await tester.tap(find.byIcon(Icons.delete_outline).first);
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.delete_outline).first);

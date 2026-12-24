@@ -12,9 +12,10 @@ class LobbyInvite {
 
   static const String scheme = 'jetlag';
   static const String host = 'join';
+  static const String _placeholderWebShareHost = 'your-project.web.app';
   static const String webShareHost = String.fromEnvironment(
     'FIREBASE_INVITE_HOST',
-    defaultValue: 'your-project.web.app',
+    defaultValue: _placeholderWebShareHost,
   );
   static const String webShareAltHost = String.fromEnvironment(
     'FIREBASE_INVITE_ALT_HOST',
@@ -22,6 +23,40 @@ class LobbyInvite {
   );
   static const String webSharePath = '/join';
   static const String webShareHtmlPath = '/join.html';
+
+  /// Derives the Firebase Hosting domain (`<project>.web.app`) directly from a
+  /// Firebase Realtime Database URL so invite links work even when
+  /// `FIREBASE_INVITE_HOST` was not supplied at compile time.
+  static String? hostingHostFromRelayUrl(String? relayUrl) {
+    final trimmed = relayUrl?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    final uri = Uri.tryParse(trimmed);
+    final host = uri?.host.toLowerCase() ?? '';
+    if (host.isEmpty) return null;
+    String? subdomain;
+    if (host.endsWith('.firebasedatabase.app')) {
+      subdomain = host.split('.').first;
+    } else if (host.endsWith('.firebaseio.com')) {
+      subdomain = host.split('.').first;
+    }
+    if (subdomain == null || subdomain.isEmpty) return null;
+    const rtdbSuffix = '-default-rtdb';
+    final projectId = subdomain.endsWith(rtdbSuffix)
+        ? subdomain.substring(0, subdomain.length - rtdbSuffix.length)
+        : subdomain;
+    if (projectId.isEmpty) return null;
+    return '$projectId.web.app';
+  }
+
+  /// Effective HTTPS host used by [toShareUri]: prefers an explicit compile-time
+  /// `FIREBASE_INVITE_HOST`, otherwise derives `<project>.web.app` from
+  /// [relayBaseUrl], and falls back to [webShareHost].
+  String get resolvedWebShareHost {
+    if (webShareHost.isNotEmpty && webShareHost != _placeholderWebShareHost) {
+      return webShareHost;
+    }
+    return hostingHostFromRelayUrl(relayBaseUrl) ?? webShareHost;
+  }
 
   final String roomCode;
 
@@ -44,13 +79,13 @@ class LobbyInvite {
         queryParameters: _queryParams,
       );
 
-  /// HTTPS Firebase Hosting URL (`https://your-project.web.app/join?room=...`)
-  /// so messaging apps like WhatsApp turn the copied invite into a tappable link.
+  /// HTTPS Firebase Hosting URL (`https://<project>.web.app/join?room=...`)
+  /// so messaging apps like WhatsApp turn the shared invite into a tappable link.
   Uri toShareUri() {
     final cleanName = lobbyName?.trim() ?? '';
     return Uri(
       scheme: 'https',
-      host: webShareHost,
+      host: resolvedWebShareHost,
       path: webSharePath,
       queryParameters: {
         ..._queryParams,
@@ -91,8 +126,12 @@ class LobbyInvite {
     final h = uri.host.toLowerCase();
     final isCustomScheme = s == scheme && h == host;
     final normalizedPath = uri.path.toLowerCase();
+    final isFirebaseHostingHost = h == webShareHost ||
+        h == webShareAltHost ||
+        h.endsWith('.web.app') ||
+        h.endsWith('.firebaseapp.com');
     final isWebShareLink = (s == 'https' || s == 'http') &&
-        (h == webShareHost || h == webShareAltHost) &&
+        isFirebaseHostingHost &&
         (normalizedPath == webSharePath ||
             normalizedPath == webShareHtmlPath);
     if (!isCustomScheme && !isWebShareLink) {

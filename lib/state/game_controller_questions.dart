@@ -127,7 +127,9 @@ mixin _GameControllerQuestions on _GameControllerBase {
           .map((line) => List<GeoPoint>.from(line))
           .toList(),
       seekerElevationMeters: effectiveSeekerElevation,
-      elevationGrid: effectiveGrid,
+      // Avoid duplicating the full elevation grid inside each question when
+      // pre-traced seaLevelPolygons are already available.
+      elevationGrid: seaLevelPolygons.isNotEmpty ? null : effectiveGrid,
       seaLevelPolygons: seaLevelPolygons,
       category: category,
       isCloser: isCloser,

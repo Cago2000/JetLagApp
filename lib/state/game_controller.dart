@@ -297,10 +297,11 @@ abstract class _GameControllerBase extends ChangeNotifier {
   Timer? _ticker;
   Timer? _lobbyTimer;
   int _mapOverlayRevision = 0;
-  int? _cachedValidStationCount;
+  Set<String>? _cachedValidStationIds;
   RegionAnalysis? _cachedValidStationAnalysis;
   List<TrainStation>? _cachedValidStationList;
   double? _cachedValidStationRadiusMeters;
+  GeoPoint? _cachedValidStationEndgame;
   final ValueNotifier<AppThemeMode> _themeModeNotifier =
       ValueNotifier<AppThemeMode>(AppThemeMode.jetLag);
   final ValueNotifier<int> _clockTickNotifier = ValueNotifier<int>(0);
@@ -1121,8 +1122,46 @@ abstract class _GameControllerBase extends ChangeNotifier {
 
   List<TrainStation> get activeStations => _activeGame.activeStations;
 
+  Set<String> _ensureValidStationIds() {
+    final stations = activeStations;
+    final radiusMeters = _activeGame.effectiveHidingZoneRadiusMeters;
+    final endgame = _activeGame.endgameStation;
+    if (_cachedValidStationIds != null &&
+        identical(_cachedValidStationAnalysis, _analysis) &&
+        identical(_cachedValidStationList, stations) &&
+        _cachedValidStationRadiusMeters == radiusMeters &&
+        _cachedValidStationEndgame == endgame) {
+      return _cachedValidStationIds!;
+    }
+    final valid = <String>{};
+    for (final s in stations) {
+      if (endgame != null &&
+          GeoMath.haversineMeters(s.location, endgame) >= 1.0) {
+        continue;
+      }
+      if (MapGeometryEngine.isCircleIntersectingValidRegion(
+        s.location,
+        radiusMeters,
+        _analysis,
+      )) {
+        valid.add(s.id);
+      }
+    }
+    _cachedValidStationIds = valid;
+    _cachedValidStationAnalysis = _analysis;
+    _cachedValidStationList = stations;
+    _cachedValidStationRadiusMeters = radiusMeters;
+    _cachedValidStationEndgame = endgame;
+    return valid;
+  }
+
   bool isStationInValidRegion(TrainStation station) {
     if (!_activeGame.hasGameArea) return true;
+    final stations = activeStations;
+    // Fast O(1) lookup for active stations; direct geometry fallback for ad-hoc instances.
+    final validIds = _ensureValidStationIds();
+    if (validIds.contains(station.id)) return true;
+    if (stations.any((s) => s.id == station.id)) return false;
     final endgame = _activeGame.endgameStation;
     if (endgame != null &&
         GeoMath.haversineMeters(station.location, endgame) >= 1.0) {
@@ -1149,19 +1188,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   int get validActiveStationCount {
     final stations = activeStations;
     if (!_activeGame.hasGameArea) return stations.length;
-    final radiusMeters = _activeGame.effectiveHidingZoneRadiusMeters;
-    if (identical(_cachedValidStationAnalysis, _analysis) &&
-        identical(_cachedValidStationList, stations) &&
-        _cachedValidStationRadiusMeters == radiusMeters &&
-        _cachedValidStationCount != null) {
-      return _cachedValidStationCount!;
-    }
-    final count = stations.where(isStationInValidRegion).length;
-    _cachedValidStationAnalysis = _analysis;
-    _cachedValidStationList = stations;
-    _cachedValidStationRadiusMeters = radiusMeters;
-    _cachedValidStationCount = count;
-    return count;
+    return _ensureValidStationIds().length;
   }
 
   bool isRegionPlaceSelected(RegionPlace place) =>
@@ -1595,6 +1622,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   void _recomputeRegion() {
+    _cachedValidStationIds = null;
     _cachedValidStationAnalysis = null;
     try {
       _analysis = MapGeometryEngine.analyze(

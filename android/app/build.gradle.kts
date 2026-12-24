@@ -62,6 +62,13 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+
+    lint {
+        // AGP 9.0's Android Lint calls Java 21's List.removeLast() on third-party
+        // plugins when building release APKs under JDK 17.
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
 }
 
 dependencies {

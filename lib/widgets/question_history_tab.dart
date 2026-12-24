@@ -24,7 +24,7 @@ class QuestionHistoryTab extends StatelessWidget {
             controller.activeGame.role == PlayerRole.seeker &&
                 !controller.debugRevealHiderToSeeker;
         final isJetLag = controller.themeMode == AppThemeMode.jetLag;
-        final canDebugEditQuestions = !isHider && controller.isDebugModeEnabled;
+        final canEditQuestions = !isHider;
 
         Widget buildContent(BuildContext tabCtx) {
           final displayEntries = <({int index, int? linkedOriginalIndex})>[];
@@ -138,7 +138,7 @@ class QuestionHistoryTab extends StatelessWidget {
                 }
                 controller.toggleQuestionActive(q.id);
               },
-              onDelete: canDebugEditQuestions
+              onDelete: canEditQuestions
                   ? () => controller.removeQuestion(q.id)
                   : null,
               clockTickListenable:
@@ -150,7 +150,7 @@ class QuestionHistoryTab extends StatelessWidget {
             showRadarRings: false,
             child: Column(
             children: [
-              if (canDebugEditQuestions)
+              if (canEditQuestions)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
                   child: Row(

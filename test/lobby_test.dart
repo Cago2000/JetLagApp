@@ -2384,6 +2384,32 @@ void main() {
         roomCode: 'ABCD2345EF',
         relayBaseUrl: 'https://custom-rtdb.firebaseio.com',
       );
+      expect(
+        customInvite.toShareLink(),
+        'https://custom-rtdb.web.app/join?room=ABCD2345EF&relay=https%3A%2F%2Fcustom-rtdb.firebaseio.com',
+      );
+      const regionalRtdbInvite = LobbyInvite(
+        roomCode: 'ABCD2345EF',
+        relayBaseUrl:
+            'https://demo-proj-default-rtdb.europe-west1.firebasedatabase.app',
+      );
+      expect(
+        LobbyInvite.hostingHostFromRelayUrl(regionalRtdbInvite.relayBaseUrl),
+        'demo-proj.web.app',
+      );
+      expect(
+        regionalRtdbInvite.toShareLink(),
+        'https://demo-proj.web.app/join?room=ABCD2345EF&relay=https%3A%2F%2Fdemo-proj-default-rtdb.europe-west1.firebasedatabase.app',
+      );
+      final parsedCrossBuild = LobbyInvite.tryParseString(
+        'https://another-proj.web.app/join?room=ABCD2345EF&relay=https%3A%2F%2Fanother-proj-default-rtdb.europe-west1.firebasedatabase.app',
+      );
+      expect(parsedCrossBuild, isNotNull);
+      expect(parsedCrossBuild!.roomCode, 'ABCD2345EF');
+      expect(
+        parsedCrossBuild.relayBaseUrl,
+        'https://another-proj-default-rtdb.europe-west1.firebasedatabase.app',
+      );
       final parsedCustom =
           LobbyInvite.tryParseString(customInvite.toString());
       expect(parsedCustom, isNotNull);

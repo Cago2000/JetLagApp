@@ -1414,7 +1414,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
               borderPolygons: borders,
               waterPolylines: water,
               seekerElevationMeters: sElev,
-              elevationGrid: grid,
+              elevationGrid: seaPolys.isNotEmpty ? null : grid,
               seaLevelPolygons: seaPolys,
               category: cat,
               isCloser: eval?.isCloser ?? false,

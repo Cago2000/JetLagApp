@@ -904,11 +904,22 @@ void main() {
     final actionButtons = tester
         .widgetList<MapActionButton>(find.byType(MapActionButton))
         .toList();
+    final blockedIconColors = <int>{};
     for (final btn in actionButtons) {
       expect(btn.onPressed, isNull);
       expect(btn.foregroundColor, Colors.white);
       expect(btn.isBlocked, isTrue);
+      expect(btn.accentColor, isNotNull);
+      final qIcon = tester.widget<Icon>(
+        find.descendant(
+          of: find.byWidget(btn),
+          matching: find.byIcon(btn.icon),
+        ),
+      );
+      expect(qIcon.color, btn.accentColor);
+      blockedIconColors.add(qIcon.color!.toARGB32());
     }
+    expect(blockedIconColors.length, actionButtons.length);
     expect(
       find.descendant(
         of: cursedPanelFinder,

@@ -291,7 +291,13 @@ mixin _GameControllerRegions on _GameControllerBase {
     void Function(String status)? onProgress,
   }) async {
     if (isSetupLocked || _isFetchingDistricts) return _activeGame.districts;
-    final polys = _activeGame.effectiveRegionPolygons;
+    final selectedPolys = _activeGame.selectedRegions
+        .where((r) => r.points.length >= 3)
+        .map((r) => r.points)
+        .toList();
+    final polys = selectedPolys.isNotEmpty
+        ? selectedPolys
+        : _activeGame.effectiveRegionPolygons;
     if (polys.isEmpty) return const [];
 
     _isFetchingDistricts = true;
@@ -308,6 +314,8 @@ mixin _GameControllerRegions on _GameControllerBase {
             districts: fetched.districts,
             cities: fetched.cities,
           ),
+          recompute:
+              fetched.cities.isNotEmpty || _activeGame.cities.isNotEmpty,
         );
         await _syncActiveRegionsToCache();
       }
@@ -332,6 +340,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         districts: districts,
         cities: cities,
       ),
+      recompute: cities != null,
     );
     await _syncActiveRegionsToCache();
     notifyListeners();
@@ -1346,10 +1355,12 @@ mixin _GameControllerRegions on _GameControllerBase {
               waterFeatures: nextWaterFeatures,
               elevationGrid: nextElevationGrid,
             ),
+            persist: false,
           );
-          await _syncActiveRegionsToCache();
           notifyListeners();
         }
+        await _persist();
+        await _syncActiveRegionsToCache();
         _isFetchingLandmarks = false;
         _landmarkFetchStatus = null;
       }
@@ -1380,6 +1391,7 @@ mixin _GameControllerRegions on _GameControllerBase {
     if (isSetupLocked) return;
     _stationsNeedsReload = false;
     _loadedEmptyRegionAspects.clear();
+    final hadCities = _activeGame.cities.isNotEmpty;
     await _updateActiveGame(
       _activeGame.copyWith(
         apiStations: const [],
@@ -1390,6 +1402,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         clearElevationGrid: true,
         clearStationsFetchedAt: true,
       ),
+      recompute: hadCities,
     );
     _regionDataLoadErrors = const [];
     notifyListeners();
@@ -1664,6 +1677,10 @@ mixin _GameControllerRegions on _GameControllerBase {
     if (!touchesActive) return;
 
     final restored = _restoreDataFromCachedRegions(updatedRegions);
+    final citiesChanged = restored.cities.length != _activeGame.cities.length ||
+        !restored.cities.every(
+          (c) => _activeGame.cities.any((prev) => prev.id == c.id),
+        );
     await _updateActiveGame(
       _activeGame.copyWith(
         selectedRegions: updatedRegions,
@@ -1675,6 +1692,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         elevationGrid: restored.elevationGrid,
         clearElevationGrid: restored.elevationGrid == null,
       ),
+      recompute: citiesChanged,
     );
   }
 
@@ -1721,6 +1739,7 @@ mixin _GameControllerRegions on _GameControllerBase {
           elevationGrid: restored.elevationGrid,
           clearElevationGrid: restored.elevationGrid == null,
         ),
+        recompute: _activeGame.cities.isNotEmpty || restored.cities.isNotEmpty,
       );
     }
     notifyListeners();
@@ -1733,6 +1752,7 @@ mixin _GameControllerRegions on _GameControllerBase {
     await _storage.saveCachedRegions(const []);
     await _apiCache.clearAll();
     if (!isSetupLocked && _activeGame.hasGameArea) {
+      final hadCities = _activeGame.cities.isNotEmpty;
       await _updateActiveGame(
         _activeGame.copyWith(
           apiStations: const [],
@@ -1743,6 +1763,7 @@ mixin _GameControllerRegions on _GameControllerBase {
           clearElevationGrid: true,
           clearStationsFetchedAt: true,
         ),
+        recompute: hadCities,
       );
       notifyListeners();
     }

@@ -84,9 +84,31 @@ class GameStorageService {
     }
   }
 
+  final Map<String, ({CachedRegionData ref, int updatedAtUs, String jsonChunk})>
+      _serializedRegionCache = {};
+
+  String _encodeRegionCached(CachedRegionData r) {
+    final tsUs = r.updatedAt.microsecondsSinceEpoch;
+    final cached = _serializedRegionCache[r.id];
+    if (cached != null &&
+        identical(cached.ref, r) &&
+        cached.updatedAtUs == tsUs) {
+      return cached.jsonChunk;
+    }
+    final encoded = jsonEncode(r.toJson());
+    _serializedRegionCache[r.id] = (
+      ref: r,
+      updatedAtUs: tsUs,
+      jsonChunk: encoded,
+    );
+    return encoded;
+  }
+
   Future<void> saveCachedRegions(List<CachedRegionData> regions) async {
     final prefs = await SharedPreferences.getInstance();
-    final encoded = jsonEncode(regions.map((r) => r.toJson()).toList());
+    final activeIds = {for (final r in regions) r.id};
+    _serializedRegionCache.removeWhere((id, _) => !activeIds.contains(id));
+    final encoded = '[${regions.map(_encodeRegionCached).join(',')}]';
     await prefs.setString(_cachedRegionsKey, encoded);
   }
 

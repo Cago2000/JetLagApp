@@ -615,11 +615,24 @@ mixin _GameControllerLobby on _GameControllerBase {
   /// Joins the lobby from a scanned/opened invite link. If a game is already
   /// running, the join happens in a temporary game so the running game
   /// is restored untouched when the join fails.
-  Future<GameImportResult> joinLobbyFromInvite(LobbyInvite invite) =>
-      joinLobbyFromCode(
-        invite.roomCode,
-        relayBaseUrl: invite.relayBaseUrl,
-      );
+  Future<GameImportResult> joinLobbyFromInvite(LobbyInvite invite) async {
+    final res = await joinLobbyFromCode(
+      invite.roomCode,
+      relayBaseUrl: invite.relayBaseUrl,
+    );
+    if (res.isSuccess &&
+        !_isDisposed &&
+        _defaultRelayBaseUrl.trim().isEmpty &&
+        invite.relayBaseUrl != null &&
+        invite.relayBaseUrl!.trim().isNotEmpty) {
+      final cleaned = normalizeRelayUrlInput(invite.relayBaseUrl!);
+      if (cleaned.isNotEmpty) {
+        _defaultRelayBaseUrl = cleaned;
+        await _storage.saveDefaultRelayUrl(cleaned);
+      }
+    }
+    return res;
+  }
 
   bool _isActiveLobbyGame(JetLagGame g) =>
       g.lobby.enabled &&

@@ -9,6 +9,7 @@ import '../models/geo_models.dart';
 import '../models/station_models.dart';
 import '../state/game_controller.dart';
 import 'debug_menu_sheet.dart';
+import 'fast_map_layers.dart';
 import 'lobby_sheet.dart';
 import 'map_hud_widgets.dart';
 import 'map_overlays_builder.dart';
@@ -38,6 +39,11 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
   String? _selectedStationId;
   bool _mapReady = false;
   bool _isConfirming = false;
+  List<FastStationPin> _cachedStationPins = const [];
+  List<TrainStation>? _cachedStationPinsSrc;
+  List<SelectedRegion>? _cachedStationPinsSelectedSrc;
+  List<DistrictBoundary>? _cachedStationPinsCitiesSrc;
+  String? _cachedStationPinsSelectedId;
 
   @override
   void initState() {
@@ -287,19 +293,28 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
     final center = _initialCenter(selectedStation);
     final isJetLagTheme =
         widget.controller.themeMode == AppThemeMode.jetLag;
-    final hasMultipleCities = game.selectedRegions.length > 1;
-    final polygons = <Polygon>[
-      for (final poly in game.effectiveRegionPolygons)
-        Polygon(
-          points: poly.map((p) => LatLng(p.latitude, p.longitude)).toList(),
-          color: Colors.teal.withValues(alpha: 0.12),
-          borderColor: hasMultipleCities
-              ? Colors.transparent
-              : singleCityBorderColor(isJetLagTheme: isJetLagTheme),
-          borderStrokeWidth: hasMultipleCities ? 0 : 2.5,
-        ),
-    ];
-    final polylines = buildMultiCityBorderPolylines(game.selectedRegions);
+    final cityRegions = game.effectiveCityRegions;
+    final useCustomBuilder = widget.mapBuilder != null;
+    final hasMultipleCities = cityRegions.length > 1;
+    final polygons = !useCustomBuilder
+        ? const <Polygon>[]
+        : (hasMultipleCities
+            ? buildMultiCityFillPolygons(cityRegions, alpha: 0.12)
+            : <Polygon>[
+                for (final poly in game.effectiveRegionPolygons)
+                  Polygon(
+                    points: poly
+                        .map((p) => LatLng(p.latitude, p.longitude))
+                        .toList(),
+                    color: Colors.teal.withValues(alpha: 0.12),
+                    borderColor:
+                        singleCityBorderColor(isJetLagTheme: isJetLagTheme),
+                    borderStrokeWidth: 2.5,
+                  ),
+              ]);
+    final polylines = !useCustomBuilder
+        ? const <Polyline>[]
+        : buildMultiCityBorderPolylines(cityRegions);
 
     final circles = <CircleMarker>[
       if (selectedStation != null)
@@ -322,66 +337,96 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
         ? Colors.amber.shade700
         : Colors.green.shade700;
 
-    final markers = <Marker>[
-      for (final s in stations)
-        Marker(
-          point: LatLng(s.location.latitude, s.location.longitude),
-          width: selectedStation?.id == s.id ? 32 : 24,
-          height: selectedStation?.id == s.id ? 32 : 24,
-          child: GestureDetector(
-            onTap: () => _selectStation(s),
+    final liveGpsMarker = liveGps == null
+        ? null
+        : Marker(
+            point: LatLng(liveGps.latitude, liveGps.longitude),
+            width: 44,
+            height: 44,
             child: Tooltip(
-              message: s.name,
-              child: Container(
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: selectedStation?.id == s.id
-                      ? Colors.blue.shade700
-                      : stationPinColor(s, game.selectedRegions),
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: Colors.white,
-                    width: selectedStation?.id == s.id ? 2.5 : 1.5,
+              key: const Key('hiding_zone_live_gps_pin'),
+              message: 'Your Position',
+              child: Center(
+                child: Container(
+                  width: 24,
+                  height: 24,
+                  decoration: BoxDecoration(
+                    color: liveGpsColor,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white, width: 3),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Colors.black26,
+                        blurRadius: 4,
+                        offset: Offset(0, 1),
+                      ),
+                    ],
                   ),
                 ),
-                child: const Icon(
-                  Icons.train,
-                  color: Colors.white,
-                  size: 13,
-                ),
               ),
             ),
+          );
+
+    if (!useCustomBuilder &&
+        (!identical(_cachedStationPinsSrc, stations) ||
+            !identical(_cachedStationPinsSelectedSrc, game.selectedRegions) ||
+            !identical(_cachedStationPinsCitiesSrc, game.cities) ||
+            _cachedStationPinsSelectedId != selectedStation?.id)) {
+      _cachedStationPins = [
+        for (final s in stations)
+          FastStationPin(
+            station: s,
+            fillColor: selectedStation?.id == s.id
+                ? Colors.blue.shade700
+                : stationPinColor(s, cityRegions),
+            borderColor: Colors.white,
+            borderWidth: selectedStation?.id == s.id ? 2.5 : 1.5,
+            radiusPx: selectedStation?.id == s.id ? 16.0 : 12.0,
+            iconSizePx: 13.0,
+            priority: selectedStation?.id == s.id ? 2 : 0,
           ),
-        ),
-      if (liveGps != null)
-        Marker(
-          point: LatLng(liveGps.latitude, liveGps.longitude),
-          width: 44,
-          height: 44,
-          child: Tooltip(
-            key: const Key('hiding_zone_live_gps_pin'),
-            message: 'Your Position',
-            child: Center(
-              child: Container(
-                width: 24,
-                height: 24,
-                decoration: BoxDecoration(
-                  color: liveGpsColor,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: Colors.white, width: 3),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Colors.black26,
-                      blurRadius: 4,
-                      offset: Offset(0, 1),
+      ];
+      _cachedStationPinsSrc = stations;
+      _cachedStationPinsSelectedSrc = game.selectedRegions;
+      _cachedStationPinsCitiesSrc = game.cities;
+      _cachedStationPinsSelectedId = selectedStation?.id;
+    }
+
+    final markers = !useCustomBuilder
+        ? <Marker>[?liveGpsMarker]
+        : <Marker>[
+            for (final s in stations)
+              Marker(
+                point: LatLng(s.location.latitude, s.location.longitude),
+                width: selectedStation?.id == s.id ? 32 : 24,
+                height: selectedStation?.id == s.id ? 32 : 24,
+                child: GestureDetector(
+                  onTap: () => _selectStation(s),
+                  child: Tooltip(
+                    message: s.name,
+                    child: Container(
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: selectedStation?.id == s.id
+                            ? Colors.blue.shade700
+                            : stationPinColor(s, cityRegions),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: Colors.white,
+                          width: selectedStation?.id == s.id ? 2.5 : 1.5,
+                        ),
+                      ),
+                      child: const Icon(
+                        Icons.train,
+                        color: Colors.white,
+                        size: 13,
+                      ),
                     ),
-                  ],
+                  ),
                 ),
               ),
-            ),
-          ),
-        ),
-    ];
+            ?liveGpsMarker,
+          ];
 
     final infoCard = Card(
       margin: EdgeInsets.zero,
@@ -444,6 +489,18 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
                       _mapReady = true;
                       _fitRegionIfReady();
                     },
+                    onTap: (_, latLng) {
+                      if (_mapReady && _cachedStationPins.isNotEmpty) {
+                        final hit = hitTestFastStation(
+                          camera: _mapController.camera,
+                          tapLatLng: latLng,
+                          pins: _cachedStationPins,
+                        );
+                        if (hit != null) {
+                          _selectStation(hit);
+                        }
+                      }
+                    },
                   ),
                   children: [
                     TileLayer(
@@ -451,10 +508,22 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
                           'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                       userAgentPackageName: 'com.example.jetlag_app',
                     ),
-                    PolygonLayer(polygons: polygons),
-                    PolylineLayer(polylines: polylines),
-                    CircleLayer(circles: circles),
-                    MarkerLayer(markers: markers),
+                    FastRegionOverlayLayer(
+                      cityRegions: cityRegions,
+                      fallbackPolygons: game.effectiveRegionPolygons,
+                      isJetLagTheme: isJetLagTheme,
+                      multiCityFillAlpha: 0.12,
+                      singleCityFillAlpha: 0.12,
+                      singleCityBorderWidth: 2.5,
+                    ),
+                    if (circles.isNotEmpty)
+                      CircleLayer(
+                        circles: circles,
+                        optimizeRadiusInMeters: true,
+                      ),
+                    if (_cachedStationPins.isNotEmpty)
+                      FastStationsLayer(pins: _cachedStationPins),
+                    if (markers.isNotEmpty) MarkerLayer(markers: markers),
                   ],
                 ),
           Positioned(

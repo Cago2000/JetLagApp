@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart' hide Path;
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +11,7 @@ import '../models/lobby_models.dart' show GroupGpsReading;
 import '../models/question_models.dart';
 import '../models/station_models.dart';
 import '../state/game_controller.dart';
+import 'fast_map_layers.dart';
 import 'station_sheet.dart';
 import 'ui_kit.dart';
 
@@ -40,42 +43,465 @@ const _multiCityPalette = <Color>[
 Color cityColorForIndex(int index) =>
     _multiCityPalette[index % _multiCityPalette.length];
 
+const _adjacencyToleranceMeters = 650.0;
+
+typedef _GeoBBox = ({
+  double minLat,
+  double minLng,
+  double maxLat,
+  double maxLng,
+});
+
+final Expando<List<_GeoBBox?>> _regionBBoxCache =
+    Expando<List<_GeoBBox?>>('regionBBoxes');
+
+final Expando<List<Color>> _regionColorsCache =
+    Expando<List<Color>>('regionColors');
+
+List<_GeoBBox?> _bboxesForRegions(List<SelectedRegion> regions) {
+  final cached = _regionBBoxCache[regions];
+  if (cached != null && cached.length == regions.length) return cached;
+  final boxes = [
+    for (final r in regions) MapGeometryEngine.boundingBox(r.points),
+  ];
+  try {
+    _regionBBoxCache[regions] = boxes;
+  } catch (_) {
+    // Unmodifiable const list fallback
+  }
+  return boxes;
+}
+
+double _pointToSegmentDistSqMeters(
+  double px,
+  double py,
+  double ax,
+  double ay,
+  double bx,
+  double by,
+) {
+  final dx = bx - ax;
+  final dy = by - ay;
+  final lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1e-12) {
+    final ex = px - ax;
+    final ey = py - ay;
+    return ex * ex + ey * ey;
+  }
+  final t = (((px - ax) * dx + (py - ay) * dy) / lenSq).clamp(0.0, 1.0);
+  final cx = ax + t * dx;
+  final cy = ay + t * dy;
+  final ex = px - cx;
+  final ey = py - cy;
+  return ex * ex + ey * ey;
+}
+
+double _cross2d(
+  double ax,
+  double ay,
+  double bx,
+  double by,
+  double cx,
+  double cy,
+) =>
+    (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+
+bool _segmentsIntersect2d(
+  double ax,
+  double ay,
+  double bx,
+  double by,
+  double cx,
+  double cy,
+  double dx,
+  double dy,
+) {
+  final d1 = _cross2d(cx, cy, dx, dy, ax, ay);
+  final d2 = _cross2d(cx, cy, dx, dy, bx, by);
+  final d3 = _cross2d(ax, ay, bx, by, cx, cy);
+  final d4 = _cross2d(ax, ay, bx, by, dx, dy);
+  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) &&
+      ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+}
+
+bool _areRegionsAdjacent(
+  List<GeoPoint> ringA,
+  _GeoBBox bbA,
+  List<GeoPoint> ringB,
+  _GeoBBox bbB,
+) {
+  if (ringA.length < 3 || ringB.length < 3) return false;
+  final midLat = (bbA.minLat + bbA.maxLat + bbB.minLat + bbB.maxLat) * 0.25;
+  final cosLat = math.cos(midLat * math.pi / 180.0).abs().clamp(0.05, 1.0);
+  const metersPerDegLat = 111320.0;
+  final metersPerDegLng = metersPerDegLat * cosLat;
+  final padLat = _adjacencyToleranceMeters / metersPerDegLat;
+  final padLng = _adjacencyToleranceMeters / metersPerDegLng;
+
+  if (bbA.maxLat + padLat < bbB.minLat ||
+      bbB.maxLat + padLat < bbA.minLat ||
+      bbA.maxLng + padLng < bbB.minLng ||
+      bbB.maxLng + padLng < bbA.minLng) {
+    return false;
+  }
+
+  final bMinLat = bbB.minLat - padLat;
+  final bMaxLat = bbB.maxLat + padLat;
+  final bMinLng = bbB.minLng - padLng;
+  final bMaxLng = bbB.maxLng + padLng;
+  final edgesA = <int>[];
+  for (var i = 0; i < ringA.length; i++) {
+    final p1 = ringA[i];
+    final p2 = ringA[(i + 1) % ringA.length];
+    if (math.max(p1.latitude, p2.latitude) >= bMinLat &&
+        math.min(p1.latitude, p2.latitude) <= bMaxLat &&
+        math.max(p1.longitude, p2.longitude) >= bMinLng &&
+        math.min(p1.longitude, p2.longitude) <= bMaxLng) {
+      edgesA.add(i);
+    }
+  }
+
+  final aMinLat = bbA.minLat - padLat;
+  final aMaxLat = bbA.maxLat + padLat;
+  final aMinLng = bbA.minLng - padLng;
+  final aMaxLng = bbA.maxLng + padLng;
+  final edgesB = <int>[];
+  for (var j = 0; j < ringB.length; j++) {
+    final p1 = ringB[j];
+    final p2 = ringB[(j + 1) % ringB.length];
+    if (math.max(p1.latitude, p2.latitude) >= aMinLat &&
+        math.min(p1.latitude, p2.latitude) <= aMaxLat &&
+        math.max(p1.longitude, p2.longitude) >= aMinLng &&
+        math.min(p1.longitude, p2.longitude) <= aMaxLng) {
+      edgesB.add(j);
+    }
+  }
+
+  final refLat = midLat;
+  final refLng = (bbA.minLng + bbA.maxLng + bbB.minLng + bbB.maxLng) * 0.25;
+  const tolSq = _adjacencyToleranceMeters * _adjacencyToleranceMeters;
+
+  for (final i in edgesA) {
+    final a1 = ringA[i];
+    final a2 = ringA[(i + 1) % ringA.length];
+    final ax1 = (a1.longitude - refLng) * metersPerDegLng;
+    final ay1 = (a1.latitude - refLat) * metersPerDegLat;
+    final ax2 = (a2.longitude - refLng) * metersPerDegLng;
+    final ay2 = (a2.latitude - refLat) * metersPerDegLat;
+    final aMinX = math.min(ax1, ax2) - _adjacencyToleranceMeters;
+    final aMaxX = math.max(ax1, ax2) + _adjacencyToleranceMeters;
+    final aMinY = math.min(ay1, ay2) - _adjacencyToleranceMeters;
+    final aMaxY = math.max(ay1, ay2) + _adjacencyToleranceMeters;
+
+    for (final j in edgesB) {
+      final b1 = ringB[j];
+      final b2 = ringB[(j + 1) % ringB.length];
+      final bx1 = (b1.longitude - refLng) * metersPerDegLng;
+      final by1 = (b1.latitude - refLat) * metersPerDegLat;
+      final bx2 = (b2.longitude - refLng) * metersPerDegLng;
+      final by2 = (b2.latitude - refLat) * metersPerDegLat;
+
+      if (math.max(bx1, bx2) < aMinX ||
+          math.min(bx1, bx2) > aMaxX ||
+          math.max(by1, by2) < aMinY ||
+          math.min(by1, by2) > aMaxY) {
+        continue;
+      }
+
+      if (_segmentsIntersect2d(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2) ||
+          _pointToSegmentDistSqMeters(ax1, ay1, bx1, by1, bx2, by2) <= tolSq ||
+          _pointToSegmentDistSqMeters(ax2, ay2, bx1, by1, bx2, by2) <= tolSq ||
+          _pointToSegmentDistSqMeters(bx1, by1, ax1, ay1, ax2, ay2) <= tolSq ||
+          _pointToSegmentDistSqMeters(bx2, by2, ax1, ay1, ax2, ay2) <= tolSq) {
+        return true;
+      }
+    }
+  }
+
+  // Enclave / full containment check (one city completely inside another).
+  return MapGeometryEngine.isPointInRing(ringA.first, ringB) ||
+      MapGeometryEngine.isPointInRing(ringB.first, ringA);
+}
+
+int _tryRecolorSingleNeighbor(
+  int node,
+  int numColors,
+  List<List<int>> adj,
+  List<int> colorOf,
+  List<int> usedCount,
+  List<int> neighborColorMask,
+  List<int> saturation,
+) {
+  final colorHolder = List<int>.filled(numColors, -1);
+  final colorHolderCount = List<int>.filled(numColors, 0);
+  for (final nb in adj[node]) {
+    final c = colorOf[nb];
+    if (c >= 0) {
+      colorHolder[c] = nb;
+      colorHolderCount[c]++;
+    }
+  }
+  for (var c = 0; c < numColors; c++) {
+    if (colorHolderCount[c] != 1) continue;
+    final w = colorHolder[c];
+    for (var alt = 0; alt < numColors; alt++) {
+      if (alt == c) continue;
+      if ((neighborColorMask[w] & (1 << alt)) != 0) continue;
+      usedCount[c]--;
+      usedCount[alt]++;
+      colorOf[w] = alt;
+      for (final u in adj[w]) {
+        var mask = 0;
+        var sat = 0;
+        for (final nb in adj[u]) {
+          final nc = colorOf[nb];
+          if (nc >= 0) {
+            final bit = 1 << nc;
+            if ((mask & bit) == 0) {
+              mask |= bit;
+              sat++;
+            }
+          }
+        }
+        neighborColorMask[u] = mask;
+        saturation[u] = sat;
+      }
+      return c;
+    }
+  }
+  return -1;
+}
+
+({List<int> colors, int conflicts}) _dsaturColor(
+  List<List<int>> adj,
+  int numColors, {
+  required bool preferLeastUsed,
+}) {
+  final n = adj.length;
+  final colorOf = List<int>.filled(n, -1);
+  final usedCount = List<int>.filled(numColors, 0);
+  final neighborColorMask = List<int>.filled(n, 0);
+  final saturation = List<int>.filled(n, 0);
+  var conflicts = 0;
+
+  for (var step = 0; step < n; step++) {
+    var best = -1;
+    var bestSat = -1;
+    var bestDeg = -1;
+    for (var u = 0; u < n; u++) {
+      if (colorOf[u] >= 0) continue;
+      final sat = saturation[u];
+      final deg = adj[u].length;
+      if (best < 0 ||
+          sat > bestSat ||
+          (sat == bestSat && deg > bestDeg)) {
+        best = u;
+        bestSat = sat;
+        bestDeg = deg;
+      }
+    }
+
+    var chosen = -1;
+    var bestStarved = 1 << 30;
+    var bestMetric = 1 << 30;
+    final mask = neighborColorMask[best];
+
+    for (var c = 0; c < numColors; c++) {
+      if ((mask & (1 << c)) != 0) continue;
+      var starved = 0;
+      final cBit = 1 << c;
+      for (final nb in adj[best]) {
+        if (colorOf[nb] < 0 &&
+            saturation[nb] == numColors - 1 &&
+            (neighborColorMask[nb] & cBit) == 0) {
+          starved++;
+        }
+      }
+      final metric = preferLeastUsed ? usedCount[c] : c;
+      if (chosen < 0 ||
+          starved < bestStarved ||
+          (starved == bestStarved && metric < bestMetric)) {
+        chosen = c;
+        bestStarved = starved;
+        bestMetric = metric;
+      }
+    }
+
+    if (chosen < 0) {
+      chosen = _tryRecolorSingleNeighbor(
+        best,
+        numColors,
+        adj,
+        colorOf,
+        usedCount,
+        neighborColorMask,
+        saturation,
+      );
+    }
+
+    if (chosen < 0) {
+      conflicts++;
+      var minConf = 1 << 30;
+      for (var c = 0; c < numColors; c++) {
+        var conf = 0;
+        for (final nb in adj[best]) {
+          if (colorOf[nb] == c) conf++;
+        }
+        if (chosen < 0 || conf < minConf) {
+          chosen = c;
+          minConf = conf;
+        }
+      }
+    }
+
+    colorOf[best] = chosen;
+    usedCount[chosen]++;
+    final chosenBit = 1 << chosen;
+    for (final nb in adj[best]) {
+      if ((neighborColorMask[nb] & chosenBit) == 0) {
+        neighborColorMask[nb] |= chosenBit;
+        saturation[nb]++;
+      }
+    }
+  }
+
+  return (colors: colorOf, conflicts: conflicts);
+}
+
+/// Assigns a palette color to each region in [regions] so that adjacent or
+/// overlapping cities do not share the same color.
+List<Color> cityColorsForRegions(List<SelectedRegion> regions) {
+  final n = regions.length;
+  if (n == 0) return const [];
+  if (n <= _multiCityPalette.length) {
+    return List<Color>.generate(n, (i) => _multiCityPalette[i], growable: false);
+  }
+  final cached = _regionColorsCache[regions];
+  if (cached != null && cached.length == n) return cached;
+
+  final bboxes = _bboxesForRegions(regions);
+  final adj = List<List<int>>.generate(n, (_) => <int>[], growable: false);
+  for (var i = 0; i < n; i++) {
+    final bbI = bboxes[i];
+    if (bbI == null) continue;
+    final ringI = regions[i].points;
+    for (var j = i + 1; j < n; j++) {
+      final bbJ = bboxes[j];
+      if (bbJ == null) continue;
+      if (_areRegionsAdjacent(ringI, bbI, regions[j].points, bbJ)) {
+        adj[i].add(j);
+        adj[j].add(i);
+      }
+    }
+  }
+
+  final k = _multiCityPalette.length;
+  var result = _dsaturColor(adj, k, preferLeastUsed: true);
+  if (result.conflicts > 0) {
+    final compact = _dsaturColor(adj, k, preferLeastUsed: false);
+    if (compact.conflicts <= result.conflicts) {
+      result = compact;
+    }
+  }
+
+  final colors = List<Color>.generate(
+    n,
+    (i) => _multiCityPalette[result.colors[i]],
+    growable: false,
+  );
+  try {
+    _regionColorsCache[regions] = colors;
+  } catch (_) {
+    // Unmodifiable const list fallback
+  }
+  return colors;
+}
+
 /// Returns the city color matching [point] when multiple cities are selected,
 /// or null when only one (or zero) city is active.
 Color? cityColorForPoint(GeoPoint point, List<SelectedRegion> regions) {
   if (regions.length <= 1) return null;
+  final bboxes = _bboxesForRegions(regions);
+  final colors = cityColorsForRegions(regions);
   for (var i = 0; i < regions.length; i++) {
+    final bb = bboxes[i];
+    if (bb != null &&
+        (point.latitude < bb.minLat ||
+            point.latitude > bb.maxLat ||
+            point.longitude < bb.minLng ||
+            point.longitude > bb.maxLng)) {
+      continue;
+    }
     final ring = regions[i].points;
     if (ring.length >= 3 && MapGeometryEngine.isPointInRing(point, ring)) {
-      return cityColorForIndex(i);
+      return colors[i];
     }
   }
+  // Fallback for points slightly outside simplified boundaries: pick nearest city bbox center/vertex.
   var bestIdx = -1;
-  var bestDist = double.infinity;
+  var bestDistSq = double.infinity;
   for (var i = 0; i < regions.length; i++) {
+    final bb = bboxes[i];
+    if (bb != null) {
+      final dLat = point.latitude < bb.minLat
+          ? bb.minLat - point.latitude
+          : (point.latitude > bb.maxLat ? point.latitude - bb.maxLat : 0.0);
+      final dLng = point.longitude < bb.minLng
+          ? bb.minLng - point.longitude
+          : (point.longitude > bb.maxLng ? point.longitude - bb.maxLng : 0.0);
+      final bbDistSq = dLat * dLat + dLng * dLng;
+      if (bbDistSq > bestDistSq) continue;
+    }
     for (final v in regions[i].points) {
-      final d = GeoMath.haversineMeters(point, v);
-      if (d < bestDist) {
-        bestDist = d;
+      final dLat = point.latitude - v.latitude;
+      final dLng = point.longitude - v.longitude;
+      final dSq = dLat * dLat + dLng * dLng;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
         bestIdx = i;
       }
     }
   }
-  return bestIdx >= 0 ? cityColorForIndex(bestIdx) : null;
+  return bestIdx >= 0 ? colors[bestIdx] : null;
 }
 
 /// Returns the single-region border color for the active theme.
 Color singleCityBorderColor({required bool isJetLagTheme}) =>
     isJetLagTheme ? JetLagPalette.navy : Colors.teal.shade700;
 
+/// Builds subtle per-city tinted fill polygons when multiple cities are active.
+List<Polygon> buildMultiCityFillPolygons(
+  List<SelectedRegion> regions, {
+  double alpha = 0.09,
+}) {
+  if (regions.length <= 1) return const [];
+  final colors = cityColorsForRegions(regions);
+  final out = <Polygon>[];
+  for (var i = 0; i < regions.length; i++) {
+    final region = regions[i];
+    if (region.points.length < 3) continue;
+    final cityColor = colors[i];
+    out.add(
+      Polygon(
+        points: region.points.map(_toLatLng).toList(),
+        color: cityColor.withValues(alpha: alpha),
+        borderColor: Colors.transparent,
+        borderStrokeWidth: 0,
+      ),
+    );
+  }
+  return out;
+}
+
 /// Builds closed per-city border polylines when multiple cities are active.
 List<Polyline> buildMultiCityBorderPolylines(List<SelectedRegion> regions) {
   if (regions.length <= 1) return const [];
+  final colors = cityColorsForRegions(regions);
   final polylines = <Polyline>[];
   for (var i = 0; i < regions.length; i++) {
     final region = regions[i];
     if (region.points.length < 3) continue;
-    final cityColor = cityColorForIndex(i);
+    final cityColor = colors[i];
     final ringPts = region.points.map(_toLatLng).toList();
     ringPts.add(ringPts.first);
     polylines.add(
@@ -109,6 +535,12 @@ LatLng _midpointLatLng(GeoPoint a, GeoPoint b) => LatLng(
 
 /// Builds all map polygons, polylines, circles, and interactive markers for the
 /// current [controller] snapshot.
+///
+/// When [includeRegionPolygonsAndBorders] is `false`, static multi-city fills,
+/// outside mask, eliminated polygons, and city borders are omitted (rendered
+/// instead by [FastRegionOverlayLayer]). When [includeStationOverlays] is
+/// `false`, per-station pins and station hiding-zone circles are omitted
+/// (rendered instead by [FastStationsLayer]).
 MapOverlayBundle buildMapOverlays({
   required BuildContext context,
   required GameController controller,
@@ -120,6 +552,8 @@ MapOverlayBundle buildMapOverlays({
     DateTime? Function()? updatedAtProvider,
   }) onGpsPinTap,
   required void Function(String message) onShowMessage,
+  bool includeRegionPolygonsAndBorders = true,
+  bool includeStationOverlays = true,
 }) {
   final polygons = <Polygon>[];
   final polylines = <Polyline>[];
@@ -136,6 +570,7 @@ MapOverlayBundle buildMapOverlays({
     tool: tool,
     isJetLagTheme: controller.themeMode == AppThemeMode.jetLag,
     draftAreaPoints: controller.draftAreaPoints,
+    includeRegionPolygonsAndBorders: includeRegionPolygonsAndBorders,
     polygons: polygons,
     polylines: polylines,
     markers: markers,
@@ -182,6 +617,7 @@ MapOverlayBundle buildMapOverlays({
     context: context,
     controller: controller,
     game: game,
+    includeStationOverlays: includeStationOverlays,
     circles: circles,
     markers: markers,
   );
@@ -207,53 +643,61 @@ void _addRegionAndDraftAreaOverlays({
   required MapPlacementTool tool,
   required bool isJetLagTheme,
   required List<GeoPoint> draftAreaPoints,
+  required bool includeRegionPolygonsAndBorders,
   required List<Polygon> polygons,
   required List<Polyline> polylines,
   required List<Marker> markers,
 }) {
-  for (final poly in analysis.outsideMaskPolygons) {
-    polygons.add(
-      Polygon(
-        points: poly.outer.map(_toLatLng).toList(),
-        holePointsList:
-            poly.holes.map((ring) => ring.map(_toLatLng).toList()).toList(),
-        color: Colors.black.withValues(alpha: 0.40),
-        borderStrokeWidth: 0,
-      ),
-    );
-  }
+  if (includeRegionPolygonsAndBorders) {
+    final cityRegions = game.effectiveCityRegions;
+    final hasMultipleCities = cityRegions.length > 1;
+    if (hasMultipleCities) {
+      polygons.addAll(buildMultiCityFillPolygons(cityRegions, alpha: 0.08));
+    }
 
-  for (final poly in analysis.eliminatedPolygons) {
-    polygons.add(
-      Polygon(
-        points: poly.outer.map(_toLatLng).toList(),
-        holePointsList:
-            poly.holes.map((ring) => ring.map(_toLatLng).toList()).toList(),
-        color: Colors.red.withValues(alpha: 0.32),
-        borderColor: Colors.red.shade700.withValues(alpha: 0.75),
-        borderStrokeWidth: 1.2,
-      ),
-    );
-  }
+    for (final poly in analysis.outsideMaskPolygons) {
+      polygons.add(
+        Polygon(
+          points: poly.outer.map(_toLatLng).toList(),
+          holePointsList:
+              poly.holes.map((ring) => ring.map(_toLatLng).toList()).toList(),
+          color: Colors.black.withValues(alpha: 0.40),
+          borderStrokeWidth: 0,
+        ),
+      );
+    }
 
-  final hasMultipleCities = game.selectedRegions.length > 1;
-  for (final poly in analysis.validPolygons) {
-    polygons.add(
-      Polygon(
-        points: poly.outer.map(_toLatLng).toList(),
-        holePointsList:
-            poly.holes.map((ring) => ring.map(_toLatLng).toList()).toList(),
-        color: Colors.teal.withValues(alpha: 0.06),
-        borderColor: hasMultipleCities
-            ? Colors.transparent
-            : singleCityBorderColor(isJetLagTheme: isJetLagTheme),
-        borderStrokeWidth: hasMultipleCities ? 0 : 3.0,
-      ),
-    );
-  }
+    for (final poly in analysis.eliminatedPolygons) {
+      polygons.add(
+        Polygon(
+          points: poly.outer.map(_toLatLng).toList(),
+          holePointsList:
+              poly.holes.map((ring) => ring.map(_toLatLng).toList()).toList(),
+          color: Colors.red.withValues(alpha: 0.32),
+          borderColor: Colors.red.shade700.withValues(alpha: 0.75),
+          borderStrokeWidth: 1.2,
+        ),
+      );
+    }
 
-  if (hasMultipleCities) {
-    polylines.addAll(buildMultiCityBorderPolylines(game.selectedRegions));
+    if (!hasMultipleCities) {
+      for (final poly in analysis.validPolygons) {
+        polygons.add(
+          Polygon(
+            points: poly.outer.map(_toLatLng).toList(),
+            holePointsList:
+                poly.holes.map((ring) => ring.map(_toLatLng).toList()).toList(),
+            color: Colors.teal.withValues(alpha: 0.06),
+            borderColor: singleCityBorderColor(isJetLagTheme: isJetLagTheme),
+            borderStrokeWidth: 3.0,
+          ),
+        );
+      }
+    }
+
+    if (hasMultipleCities) {
+      polylines.addAll(buildMultiCityBorderPolylines(cityRegions));
+    }
   }
 
   if (tool == MapPlacementTool.drawGameArea) {
@@ -285,6 +729,36 @@ void _addRegionAndDraftAreaOverlays({
       );
     }
   }
+}
+
+final Expando<({GeoPoint? point})> _measuringNearestPointCache =
+    Expando<({GeoPoint? point})>('measuringNearestPoint');
+
+GeoPoint? _nearestPointForMeasuringQuestion(MeasuringQuestion m) {
+  final cached = _measuringNearestPointCache[m];
+  if (cached != null) return cached.point;
+  final nearest = m.borderPolygons.isNotEmpty
+      ? GeoMath.nearestPointOnPolygonsBoundary(
+          m.seekerPosition,
+          m.borderPolygons,
+        )?.point
+      : (m.waterPolylines.isNotEmpty
+          ? GeoMath.nearestPointOnPolylines(
+              m.seekerPosition,
+              m.waterPolylines,
+              closed: false,
+            )?.point
+          : (m.landmarks.isNotEmpty
+              ? _nearestByLocation(
+                  m.seekerPosition,
+                  m.landmarks,
+                  (lm) => lm,
+                )
+              : null));
+  try {
+    _measuringNearestPointCache[m] = (point: nearest);
+  } catch (_) {}
+  return nearest;
 }
 
 void _addActiveQuestionOverlays({
@@ -372,24 +846,7 @@ void _addActiveQuestionOverlays({
             color: Colors.indigo,
           ),
         );
-        final nearest = m.borderPolygons.isNotEmpty
-            ? GeoMath.nearestPointOnPolygonsBoundary(
-                m.seekerPosition,
-                m.borderPolygons,
-              )?.point
-            : (m.waterPolylines.isNotEmpty
-                ? GeoMath.nearestPointOnPolylines(
-                    m.seekerPosition,
-                    m.waterPolylines,
-                    closed: false,
-                  )?.point
-                : (m.landmarks.isNotEmpty
-                    ? _nearestByLocation(
-                        m.seekerPosition,
-                        m.landmarks,
-                        (lm) => lm,
-                      )
-                    : null));
+        final nearest = _nearestPointForMeasuringQuestion(m);
         if (nearest != null) {
           matchedPairs.add((seeker: m.seekerPosition, nearest: nearest));
           _addMatchedLandmarkOverlay(
@@ -895,6 +1352,7 @@ void _addDraftAndPreviewOverlays({
     }
   }
 
+  final compactPreviewLandmarks = allPreviewLandmarks.length > 80;
   for (final lm in allPreviewLandmarks) {
     if (matchedLocations
         .any((p) => GeoMath.haversineMeters(p, lm.location) < 5.0)) {
@@ -907,6 +1365,7 @@ void _addDraftAndPreviewOverlays({
         category: lm.category,
         seekerLoc: effectiveSeeker,
         hiderLoc: previewHiderLoc,
+        compact: compactPreviewLandmarks,
         onShowMessage: onShowMessage,
       ),
     );
@@ -1104,10 +1563,75 @@ void _addDraftAndPreviewOverlays({
   }
 }
 
+/// Builds canvas-painted [FastStationPin] specs for the main tracker map,
+/// visually matching the station `Marker` + hiding-zone style while avoiding
+/// hundreds of Flutter widget subtrees.
+List<FastStationPin> buildMainMapStationPins(GameController controller) {
+  final game = controller.activeGame;
+  if (!game.showStationsOnMap) return const [];
+  final stations = game.activeStations;
+  if (stations.isEmpty) return const [];
+
+  final hidingStation =
+      (game.role == PlayerRole.hider || controller.debugRevealHiderToSeeker)
+          ? game.hidingStation
+          : null;
+  final endgameStation =
+      game.role == PlayerRole.seeker ? game.endgameStation : null;
+  final hasArea = game.hasGameArea;
+  final zoneRadius = game.effectiveHidingZoneRadiusMeters;
+  final cityRegions = game.effectiveCityRegions;
+  final drawShadow = stations.length <= 120;
+
+  final pins = <FastStationPin>[];
+  for (final station in stations) {
+    final isValid = controller.isStationInValidRegion(station);
+    final isCustom = station.source == StationSource.custom;
+    final isHidingZone = hidingStation != null &&
+        GeoMath.haversineMeters(station.location, hidingStation) < 1.0;
+    final isEndgameZone = endgameStation != null &&
+        GeoMath.haversineMeters(station.location, endgameStation) < 1.0;
+    final cityColor = cityColorForPoint(station.location, cityRegions);
+    final zoneColor = cityColor ?? Colors.teal;
+    final showZone = game.showStationHidingZones && (!hasArea || isValid);
+    final activeColor = cityColor ??
+        (isCustom ? Colors.deepPurple.shade600 : Colors.teal.shade700);
+    final markerColor = (!hasArea || isValid)
+        ? activeColor
+        : Colors.grey.shade500.withValues(alpha: 0.72);
+    final borderColor = isHidingZone
+        ? Colors.blue.shade600
+        : isEndgameZone
+            ? Colors.deepOrange.shade500
+            : (isCustom ? Colors.amber.shade200 : Colors.white);
+
+    pins.add(
+      FastStationPin(
+        station: station,
+        fillColor: markerColor,
+        borderColor: borderColor,
+        borderWidth: (isHidingZone || isEndgameZone) ? 3.2 : 1.8,
+        radiusPx: isHidingZone ? 16.0 : 14.0,
+        iconSizePx: 15.0,
+        showHidingZone: showZone,
+        hidingZoneFillColor:
+            zoneColor.withValues(alpha: cityColor != null ? 0.07 : 0.05),
+        hidingZoneBorderColor:
+            zoneColor.withValues(alpha: cityColor != null ? 0.45 : 0.30),
+        hidingZoneRadiusMeters: zoneRadius,
+        drawShadow: drawShadow,
+        priority: (isHidingZone || isEndgameZone) ? 2 : (isValid ? 1 : 0),
+      ),
+    );
+  }
+  return pins;
+}
+
 void _addStationAndHidingZoneOverlays({
   required BuildContext context,
   required GameController controller,
   required JetLagGame game,
+  required bool includeStationOverlays,
   required List<CircleMarker> circles,
   required List<Marker> markers,
 }) {
@@ -1117,18 +1641,20 @@ void _addStationAndHidingZoneOverlays({
           : null;
   final endgameStation =
       game.role == PlayerRole.seeker ? game.endgameStation : null;
-  if (game.showStationsOnMap) {
+  if (includeStationOverlays && game.showStationsOnMap) {
     final hasArea = game.hasGameArea;
     final zoneRadius = game.effectiveHidingZoneRadiusMeters;
-    for (final station in game.activeStations) {
+    final cityRegions = game.effectiveCityRegions;
+    final stations = game.activeStations;
+    final useLightStationStyle = stations.length > 120;
+    for (final station in stations) {
       final isValid = controller.isStationInValidRegion(station);
       final isCustom = station.source == StationSource.custom;
       final isHidingZone = hidingStation != null &&
           GeoMath.haversineMeters(station.location, hidingStation) < 1.0;
       final isEndgameZone = endgameStation != null &&
           GeoMath.haversineMeters(station.location, endgameStation) < 1.0;
-      final cityColor =
-          cityColorForPoint(station.location, game.selectedRegions);
+      final cityColor = cityColorForPoint(station.location, cityRegions);
       final zoneColor = cityColor ?? Colors.teal;
 
       if (game.showStationHidingZones && (!hasArea || isValid)) {
@@ -1145,10 +1671,37 @@ void _addStationAndHidingZoneOverlays({
         );
       }
 
-      final activeColor = stationPinColor(station, game.selectedRegions);
+      final activeColor = cityColor ??
+          (isCustom ? Colors.deepPurple.shade600 : Colors.teal.shade700);
       final markerColor = (!hasArea || isValid)
           ? activeColor
           : Colors.grey.shade500.withValues(alpha: 0.72);
+
+      final pinBody = Container(
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: markerColor,
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: isHidingZone
+                ? Colors.blue.shade600
+                : isEndgameZone
+                    ? Colors.deepOrange.shade500
+                    : (isCustom ? Colors.amber.shade200 : Colors.white),
+            width: (isHidingZone || isEndgameZone) ? 3.2 : 1.8,
+          ),
+          boxShadow: useLightStationStyle
+              ? null
+              : const [
+                  BoxShadow(
+                    color: Colors.black26,
+                    blurRadius: 2,
+                    offset: Offset(0, 1),
+                  ),
+                ],
+        ),
+        child: const Icon(Icons.train, color: Colors.white, size: 15),
+      );
 
       markers.add(
         Marker(
@@ -1157,32 +1710,9 @@ void _addStationAndHidingZoneOverlays({
           height: isHidingZone ? 32 : 28,
           child: GestureDetector(
             onTap: () => showStationDetailSheet(context, controller, station),
-            child: Tooltip(
-              message: station.name,
-              child: Container(
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: markerColor,
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: isHidingZone
-                        ? Colors.blue.shade600
-                        : isEndgameZone
-                            ? Colors.deepOrange.shade500
-                            : (isCustom ? Colors.amber.shade200 : Colors.white),
-                    width: (isHidingZone || isEndgameZone) ? 3.2 : 1.8,
-                  ),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Colors.black26,
-                      blurRadius: 2,
-                      offset: Offset(0, 1),
-                    ),
-                  ],
-                ),
-                child: const Icon(Icons.train, color: Colors.white, size: 15),
-              ),
-            ),
+            child: useLightStationStyle
+                ? pinBody
+                : Tooltip(message: station.name, child: pinBody),
           ),
         ),
       );
@@ -1443,24 +1973,47 @@ Marker _landmarkPreviewMarker({
   required MeasuringCategory category,
   GeoPoint? seekerLoc,
   GeoPoint? hiderLoc,
+  bool compact = false,
   required void Function(String message) onShowMessage,
 }) {
   final geo = GeoPoint(point.latitude, point.longitude);
   final icon = _landmarkCategoryIcon(category);
+  void handleTap() {
+    final seekerPart = seekerLoc == null
+        ? ''
+        : ' · Seeker ${GeoMath.formatMeters(GeoMath.haversineMeters(seekerLoc, geo))}';
+    final hiderPart = hiderLoc == null
+        ? ''
+        : ' · Hider ${GeoMath.formatMeters(GeoMath.haversineMeters(hiderLoc, geo))}';
+    onShowMessage('${category.label}: $name$seekerPart$hiderPart');
+  }
+
+  if (compact) {
+    return Marker(
+      point: point,
+      width: 24,
+      height: 24,
+      child: GestureDetector(
+        onTap: handleTap,
+        child: Container(
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: Colors.deepPurple.shade700,
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white, width: 1.5),
+          ),
+          child: Icon(icon, color: Colors.white, size: 12),
+        ),
+      ),
+    );
+  }
+
   return Marker(
     point: point,
     width: 148,
     height: 48,
     child: GestureDetector(
-      onTap: () {
-        final seekerPart = seekerLoc == null
-            ? ''
-            : ' · Seeker ${GeoMath.formatMeters(GeoMath.haversineMeters(seekerLoc, geo))}';
-        final hiderPart = hiderLoc == null
-            ? ''
-            : ' · Hider ${GeoMath.formatMeters(GeoMath.haversineMeters(hiderLoc, geo))}';
-        onShowMessage('${category.label}: $name$seekerPart$hiderPart');
-      },
+      onTap: handleTap,
       child: Tooltip(
         message: '${category.label}: $name',
         child: Column(
