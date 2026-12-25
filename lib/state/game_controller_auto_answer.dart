@@ -772,7 +772,10 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
       setRetryTimer: (t) => _questionsRetryTimer = t,
       publish: (lobby, batchId) => _lobbySyncService.publishQuestions(
         roomCode: lobby.roomCode,
-        questions: List<TrackedQuestion>.from(_activeGame.questions),
+        questions: LobbySyncService.compactQuestionsForSync(
+          _activeGame.questions,
+          _activeGame,
+        ),
         clientId: _lobbyClientId,
         batchId: batchId,
         roundNumber: _activeGame.roundNumber,

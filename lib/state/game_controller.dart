@@ -200,8 +200,12 @@ abstract class _GameControllerBase extends ChangeNotifier {
   String _defaultRelayBaseUrl = GameLobbyState.defaultRelayBaseUrl;
   bool _isSyncingLobby = false;
   int _manualLobbySyncDepth = 0;
-  StreamSubscription<void>? _firebaseStreamSub;
+  StreamSubscription<FirebaseRoomStreamEvent>? _firebaseStreamSub;
   String? _firebaseStreamKey;
+  bool _isFirebaseLiveStreamConnected = false;
+  bool _applyingStreamSnapshot = false;
+  LobbyPollResult? _queuedStreamSnapshot;
+  DateTime? _lastFirebaseFallbackPollAt;
   Timer? _firebaseDebounceTimer;
   Timer? _firebaseReconnectTimer;
   String? _lobbySyncError;
@@ -1601,6 +1605,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
     String? since,
     bool manual = false,
   });
+  Future<void> _applyLiveStreamSnapshot(LobbyPollResult snapshot);
+  Future<void> _flushOutboundAndGpsOnly();
   List<LandmarkPin> tentacleCandidatesInRange({
     required GeoPoint seekerPosition,
     required TentacleCategory category,
@@ -1696,6 +1702,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
     _firebaseStreamSub?.cancel();
     _firebaseStreamSub = null;
     _firebaseStreamKey = null;
+    _isFirebaseLiveStreamConnected = false;
+    _queuedStreamSnapshot = null;
   }
 
   void _syncFirebaseStream(GameLobbyState l, bool needsLobbyPoll) {
@@ -1719,9 +1727,16 @@ abstract class _GameControllerBase extends ChangeNotifier {
           relayBaseUrl: l.relayBaseUrl,
         )
         .listen(
-      (_) {
+      (event) {
         if (_isDisposed) return;
-        // Skip redundant immediate sync on initial SSE connect if already syncing,
+        if (event.hasSnapshot) {
+          _isFirebaseLiveStreamConnected = true;
+          sawInitialEvent = true;
+          unawaited(_applyLiveStreamSnapshot(event.snapshot!));
+          return;
+        }
+        // Fallback for notification-only stream events without inline data:
+        // skip redundant immediate sync on initial SSE connect if already syncing,
         // but queue a resync if updates arrive while a sync is already in flight.
         if (!sawInitialEvent) {
           sawInitialEvent = true;
@@ -1739,6 +1754,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
       },
       onDone: () {
         _firebaseStreamSub = null;
+        _isFirebaseLiveStreamConnected = false;
         if (_isDisposed) return;
         _firebaseReconnectTimer?.cancel();
         _firebaseReconnectTimer = Timer(const Duration(seconds: 3), () {
@@ -1749,6 +1765,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
       },
       onError: (_) {
         _firebaseStreamSub = null;
+        _isFirebaseLiveStreamConnected = false;
         if (_isDisposed) return;
         _firebaseReconnectTimer?.cancel();
         _firebaseReconnectTimer = Timer(const Duration(seconds: 3), () {
@@ -1832,15 +1849,27 @@ abstract class _GameControllerBase extends ChangeNotifier {
     _syncForegroundLobbyService(l, needsLobbyPoll);
     _syncFirebaseStream(l, needsLobbyPoll);
     if (needsLobbyPoll && _lobbyTimer == null) {
-      // Firebase uses real-time SSE streaming with a gentle 15s fallback heartbeat;
+      // Firebase uses real-time subpath SSE streaming; when connected, 15s ticks
+      // only flush outbound queues/GPS and run a lightweight safety poll every 60s.
       // ntfy.sh uses a jittered 24-29s interval to stay within public rate limits.
-      final intervalSecs = LobbySyncService.isFirebaseUrl(l.relayBaseUrl)
-          ? 15
-          : (24 + math.Random().nextInt(6));
+      final isFirebase = LobbySyncService.isFirebaseUrl(l.relayBaseUrl);
+      final intervalSecs =
+          isFirebase ? 15 : (24 + math.Random().nextInt(6));
       _lobbyTimer = Timer.periodic(Duration(seconds: intervalSecs), (_) {
-        if (!_isSyncingLobby && !_isLobbyBackedOff) {
-          unawaited(syncLobbyNow());
+        if (_isSyncingLobby || _isLobbyBackedOff) return;
+        if (isFirebase &&
+            _isFirebaseLiveStreamConnected &&
+            !_awaitingInitialLobbyQuestionPull) {
+          final lastFallback = _lastFirebaseFallbackPollAt;
+          final fallbackRecent = lastFallback != null &&
+              DateTime.now().difference(lastFallback) <
+                  const Duration(seconds: 60);
+          if (fallbackRecent) {
+            unawaited(_flushOutboundAndGpsOnly());
+            return;
+          }
         }
+        unawaited(syncLobbyNow());
       });
     } else if (!needsLobbyPoll) {
       _lobbyTimer?.cancel();

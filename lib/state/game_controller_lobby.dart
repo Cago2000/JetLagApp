@@ -866,12 +866,16 @@ mixin _GameControllerLobby on _GameControllerBase {
     bool? hideHiderPinFromSeeker,
     bool? debugModeEnabled,
   }) async {
+    final normalizedRoom = roomCode == null
+        ? null
+        : LobbySyncService.normalizeRoomCode(roomCode);
+    final roomChanged = normalizedRoom != null &&
+        normalizedRoom != _activeGame.lobby.roomCode;
     final rawNext = _activeGame.lobby.copyWith(
       enabled: enabled,
       isHost: isHost,
-      roomCode: roomCode == null
-          ? null
-          : LobbySyncService.normalizeRoomCode(roomCode),
+      roomCode: normalizedRoom,
+      clearLastSetupSyncedAtMs: roomChanged,
       playerName: isPlayerNameLocked ? null : playerName,
       relayBaseUrl: relayBaseUrl,
       liveSyncEnabled: liveSyncEnabled,
@@ -1207,6 +1211,7 @@ mixin _GameControllerLobby on _GameControllerBase {
     bool forcePoll = false,
     String? since,
     bool manual = false,
+    bool forceFetchSetup = false,
   }) async {
     if (!_activeGame.lobby.enabled ||
         _activeGame.lobby.roomCode.trim().isEmpty) {
@@ -1254,14 +1259,95 @@ mixin _GameControllerLobby on _GameControllerBase {
               .toString()
           : '30m';
       _pollStartedQuestionsEpoch = _localQuestionsMutationEpoch;
+      final isHostWithArea =
+          _activeGame.lobby.isHost && _activeGame.hasGameArea;
       final poll = await _lobbySyncService.pollRoom(
         roomCode: _activeGame.lobby.roomCode,
         relayBaseUrl: _activeGame.lobby.relayBaseUrl,
         since: since ?? overlapSince,
+        knownSetupTs:
+            forceFetchSetup ? null : _activeGame.lobby.lastSetupSyncedAtMs,
+        includeSetup: forceFetchSetup || !isHostWithArea,
+        checkSetupUpdates: forceFetchSetup || !_activeGame.lobby.isHost,
       );
+      if (poll.isSuccess &&
+          LobbySyncService.isFirebaseUrl(_activeGame.lobby.relayBaseUrl)) {
+        _lastFirebaseFallbackPollAt = DateTime.now();
+      }
       return poll;
     } finally {
       _isSyncingLobby = false;
+    }
+  }
+
+  @override
+  Future<void> _applyLiveStreamSnapshot(LobbyPollResult snapshot) async {
+    if (_applyingStreamSnapshot) {
+      _queuedStreamSnapshot = snapshot;
+      return;
+    }
+    final sessionEpoch = _lobbySessionEpoch;
+    _applyingStreamSnapshot = true;
+    try {
+      var current = snapshot;
+      while (!_isDisposed &&
+          sessionEpoch == _lobbySessionEpoch &&
+          _activeGame.lobby.enabled) {
+        await _applySuccessfulLobbyPoll(current);
+        _awaitingInitialLobbyQuestionPull = false;
+        _lastFirebaseFallbackPollAt ??= DateTime.now();
+        if (!_isDisposed &&
+            _activeGame.questions.any(
+              (q) =>
+                  q.answerAvailableAtEpochMs != null &&
+                  DateTime.now().millisecondsSinceEpoch >=
+                      q.answerAvailableAtEpochMs!,
+            )) {
+          await revealPendingQuestionAnswersNow();
+        }
+        notifyListeners();
+        final next = _queuedStreamSnapshot;
+        _queuedStreamSnapshot = null;
+        if (next == null) break;
+        current = next;
+      }
+    } finally {
+      _applyingStreamSnapshot = false;
+    }
+  }
+
+  @override
+  Future<void> _flushOutboundAndGpsOnly() async {
+    if (_isDisposed ||
+        !_activeGame.lobby.enabled ||
+        _activeGame.lobby.roomCode.trim().isEmpty ||
+        _activeGame.lobby.relayBaseUrl.trim().isEmpty ||
+        _isSyncingLobby ||
+        _isLobbyBackedOff) {
+      return;
+    }
+    _isSyncingLobby = true;
+    try {
+      final flushFailure = await _flushPendingLobbyOutbound();
+      if (flushFailure != null && flushFailure.isRateLimited) {
+        _applyLobbyRateLimit(flushFailure.retryAfterSeconds);
+        return;
+      }
+      final locFailure = await _republishLocationForSync();
+      if (locFailure != null && locFailure.isRateLimited) {
+        _applyLobbyRateLimit(locFailure.retryAfterSeconds);
+      }
+    } finally {
+      _isSyncingLobby = false;
+    }
+    if (!_isDisposed &&
+        _activeGame.questions.any(
+          (q) =>
+              q.answerAvailableAtEpochMs != null &&
+              DateTime.now().millisecondsSinceEpoch >=
+                  q.answerAvailableAtEpochMs!,
+        )) {
+      await revealPendingQuestionAnswersNow();
     }
   }
 
@@ -1489,6 +1575,7 @@ mixin _GameControllerLobby on _GameControllerBase {
     bool suppressHistoricalResolvedNotifications = false,
     bool forceReplayOwnControls = false,
     bool ignoreStaleQuestions = false,
+    bool applySharedSetup = true,
   }) async {
     _consecutiveLobby429s = 0;
     _lobbyBackoffUntil = null;
@@ -1855,6 +1942,55 @@ mixin _GameControllerLobby on _GameControllerBase {
     );
     _markPresencePendingIfChanged(nextLobby);
 
+    final prevSetupSyncedAtMs = nextLobby.lastSetupSyncedAtMs;
+    final hasNewerFirebaseSetup = poll.sharedSetupTs != null &&
+        (prevSetupSyncedAtMs == null ||
+            poll.sharedSetupTs! > prevSetupSyncedAtMs);
+    if (poll.sharedSetupTs != null &&
+        poll.sharedSetupTs != nextLobby.lastSetupSyncedAtMs) {
+      nextLobby = nextLobby.copyWith(lastSetupSyncedAtMs: poll.sharedSetupTs);
+    }
+    if (applySharedSetup &&
+        hasNewerFirebaseSetup &&
+        poll.sharedGameJson != null &&
+        !nextLobby.isHost &&
+        _activeGame.phase == GamePhase.lobby &&
+        !forceReplayOwnControls) {
+      final decodedSetup = _transferService.decodeGames(
+        poll.sharedGameJson!,
+        idGenerator: _uuid.v4,
+      );
+      if (decodedSetup.isSuccess) {
+        final shared = decodedSetup.games.first;
+        _activeGame = shared.copyWith(
+          id: _activeGame.id,
+          role: _activeGame.role,
+          questions: _activeGame.questions,
+          undoQuestionHistory: _activeGame.undoQuestionHistory,
+          redoQuestionHistory: _activeGame.redoQuestionHistory,
+          cards: _activeGame.cards,
+          lobby: nextLobby.copyWith(
+            autoAnswerEnabled: shared.lobby.autoAnswerEnabled,
+            hideHiderPinFromSeeker: shared.lobby.hideHiderPinFromSeeker,
+          ),
+          isSetupComplete: _activeGame.isSetupComplete,
+          phase: _activeGame.phase,
+          roundNumber: _activeGame.roundNumber,
+          roundHistory: _activeGame.roundHistory,
+          hidingStation: _activeGame.hidingStation,
+          hidingTimer: _activeGame.hidingTimer,
+          questionTimer: _activeGame.questionTimer,
+          runElapsedSeconds: _activeGame.runElapsedSeconds,
+          runTimerRunning: _activeGame.runTimerRunning,
+          runLastStartedAtEpochMs: _activeGame.runLastStartedAtEpochMs,
+          vetoTokens: _activeGame.vetoTokens,
+          randomizeTokens: _activeGame.randomizeTokens,
+        );
+        nextLobby = _activeGame.lobby;
+        forceRecompute = true;
+      }
+    }
+
     final incomingQuestions = poll.sharedQuestions;
     final incomingTs = poll.sharedQuestionsUpdatedAtMs ?? 0;
     final incomingBatchId = poll.sharedQuestionsBatchId;
@@ -1875,7 +2011,10 @@ mixin _GameControllerLobby on _GameControllerBase {
       if (hasBatchId) {
         _appliedQuestionsBatchIds.add(incomingBatchId);
       }
-      nextQuestions = incomingQuestions;
+      nextQuestions = LobbySyncService.hydrateQuestionsFromGame(
+        incomingQuestions,
+        _activeGame,
+      );
       questionsChanged = true;
     }
 
@@ -2321,6 +2460,17 @@ mixin _GameControllerLobby on _GameControllerBase {
       } else {
         _hasPendingSetupPublish = false;
         _lastLobbySyncAt = DateTime.now();
+        if (res.setupTs != null &&
+            res.setupTs != _activeGame.lobby.lastSetupSyncedAtMs) {
+          await _updateActiveGame(
+            _activeGame.copyWith(
+              lobby: _activeGame.lobby.copyWith(
+                lastSetupSyncedAtMs: res.setupTs,
+              ),
+            ),
+            persist: false,
+          );
+        }
       }
       notifyListeners();
       return res;
@@ -2334,6 +2484,7 @@ mixin _GameControllerLobby on _GameControllerBase {
         forcePoll: true,
         since: '12h',
         manual: manual,
+        forceFetchSetup: true,
       );
       if (_isDisposed) {
         return const GameImportResult.failure('Disposed');
@@ -2371,6 +2522,7 @@ mixin _GameControllerLobby on _GameControllerBase {
           autoAnswerEnabled: shared.lobby.autoAnswerEnabled,
           hideHiderPinFromSeeker: shared.lobby.hideHiderPinFromSeeker,
           debugModeEnabled: shared.lobby.debugModeEnabled,
+          lastSetupSyncedAtMs: poll.sharedSetupTs,
         ),
       );
       // Apply host's static setup configuration (size, hiding duration, stations,
@@ -2412,6 +2564,7 @@ mixin _GameControllerLobby on _GameControllerBase {
         forceRecompute: true,
         suppressHistoricalResolvedNotifications: wasSetup,
         forceReplayOwnControls: wasSetup,
+        applySharedSetup: false,
       );
       if (wasSetup && hasFirstRoundStarted && !_activeGame.lobby.joinedMidRound) {
         await _updateActiveGame(

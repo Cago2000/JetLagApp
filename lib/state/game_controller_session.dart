@@ -290,6 +290,7 @@ mixin _GameControllerSession on _GameControllerBase {
         roomCode: nextLobby.roomCode,
         relayBaseUrl: nextLobby.relayBaseUrl,
         since: '5m',
+        includeSetup: false,
       );
       if (_isDisposed) return const LobbyPublishResult.failure('Disposed');
       if (quickPoll.isSuccess) {
