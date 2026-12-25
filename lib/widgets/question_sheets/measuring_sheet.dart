@@ -274,7 +274,7 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
             : (isWater
                 ? waterPolylines.isNotEmpty
                 : (isSeaLevel
-                    ? widget.controller.activeGame.hasGameArea
+                    ? widget.controller.activeGame.hasElevationGrid
                     : landmarks.isNotEmpty));
         final canSubmit = enabledCategories.isNotEmpty &&
             seeker != null &&

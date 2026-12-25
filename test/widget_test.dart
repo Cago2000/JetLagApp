@@ -28,6 +28,7 @@ import 'package:jetlag_app/state/game_controller.dart';
 import 'package:jetlag_app/widgets/cached_data_screen.dart';
 import 'package:jetlag_app/widgets/custom_questions_screen.dart';
 import 'package:jetlag_app/widgets/gps_info_popup.dart';
+import 'package:jetlag_app/widgets/lobby_invite_sheet.dart';
 import 'package:jetlag_app/widgets/map_hud_widgets.dart';
 import 'package:jetlag_app/widgets/question_sheets/question_sheet_common.dart';
 import 'package:jetlag_app/widgets/settings_tab.dart';
@@ -3396,7 +3397,7 @@ void main() {
     // 3. Matching District: outlines current district ("Kreis 1"), hides panel & layers, Return returns to District
     await tester.tap(find.text('Matching'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('District & City'));
+    await tester.tap(find.text('District'));
     await tester.pumpAndSettle();
     expect(find.text('Matching: District'), findsOneWidget);
     expect(find.textContaining('Seeker district: Kreis 1'), findsOneWidget);
@@ -4930,12 +4931,13 @@ void main() {
     final info = controller.localLocationInfo(const GeoPoint(51.445, 6.99));
     expect(info.placeLabel, 'Essen-Frohnhausen');
 
-    // Open Matching sheet -> District (1 entry) is omitted so District & City opens City directly -> Preview on Map shows City outline & title
+    // Open Matching sheet -> District (1 entry) is omitted so card shows City only -> Preview on Map shows City outline & title
     await tester.tap(find.text('Matching'));
     await tester.pumpAndSettle();
-    expect(find.text('District & City'), findsOneWidget);
-    expect(find.text('City'), findsNothing);
-    await tester.tap(find.text('District & City'));
+    expect(find.text('District & City'), findsNothing);
+    expect(find.text('District'), findsNothing);
+    expect(find.text('City'), findsOneWidget);
+    await tester.tap(find.text('City'));
     await tester.pumpAndSettle();
     expect(find.text('Matching: City'), findsOneWidget);
     expect(find.text('Seeker city: Essen'), findsOneWidget);
@@ -6360,6 +6362,150 @@ void main() {
     await tester.pumpAndSettle();
     controller.dispose();
   });
+
+  testWidgets(
+    'Unloaded Sea Level is removed from Measuring, Thermometer requires target range to submit, and QR invite embeds Firebase URL',
+    (tester) async {
+      final controller = GameController(locationService: _FakeLocationService());
+      await controller.initialize();
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        8000,
+      );
+      await controller.setStationsAndDistrictsForTest(
+        stations: const [
+          TrainStation(
+            id: 's1',
+            name: 'Zurich HB',
+            location: GeoPoint(47.3779, 8.5402),
+            source: StationSource.api,
+          ),
+        ],
+      );
+      await controller.completeSetup();
+      await controller.setRole(PlayerRole.seeker, forceDebug: true);
+
+      // 1. Sea Level is NOT available in Measuring when elevationGrid is not loaded
+      expect(controller.activeGame.hasElevationGrid, isFalse);
+      expect(
+        controller.activeGame.availableMeasuringCategories,
+        isNot(contains(MeasuringCategory.seaLevel)),
+      );
+
+      await tester.pumpWidget(
+        JetLagApp(
+          controller: controller,
+          startOnMainMenu: false,
+          mapBuilder: (
+            context, {
+            required mapController,
+            required initialCenter,
+            required polygons,
+            required polylines,
+            required circles,
+            required markers,
+            required onCameraCenterChanged,
+            required onTap,
+          }) =>
+              const SizedBox.expand(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open Measuring sheet -> open category selector -> Sea Level is absent
+      await tester.tap(find.text('Measure'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('measuring_category_selector')));
+      await tester.pumpAndSettle();
+      expect(find.text('Sea Level'), findsNothing);
+      await tester.tap(find.byTooltip('Close').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Close').last);
+      await tester.pumpAndSettle();
+
+      // 2. Thermometer requires A->B distance >= target range to submit
+      const pointA = GeoPoint(47.3769, 8.5417);
+      // ~300 m north (less than 800 m minimum preset!)
+      final shortPointB = GeoMath.destinationPoint(pointA, 300, 0);
+      // ~900 m north (meets 800 m minimum preset!)
+      final validPointB = GeoMath.destinationPoint(pointA, 900, 0);
+      controller.setDraftThermoStart(pointA);
+      controller.setDraftThermoEnd(shortPointB);
+
+      await tester.tap(find.text('Thermo'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Need'), findsOneWidget);
+
+      final hotterDisabled = tester.widget<FilledButton>(
+        find.ancestor(
+          of: find.text('HOTTER (Near B)'),
+          matching: find.byType(FilledButton),
+        ),
+      );
+      final colderDisabled = tester.widget<FilledButton>(
+        find.ancestor(
+          of: find.text('COLDER (Near A)'),
+          matching: find.byType(FilledButton),
+        ),
+      );
+      expect(hotterDisabled.onPressed, isNull);
+      expect(colderDisabled.onPressed, isNull);
+
+      // Once B meets the 800 m target range, HOTTER/COLDER submit buttons become enabled
+      controller.setDraftThermoEnd(validPointB);
+      await tester.pumpAndSettle();
+      final hotterEnabled = tester.widget<FilledButton>(
+        find.ancestor(
+          of: find.text('HOTTER (Near B)'),
+          matching: find.byType(FilledButton),
+        ),
+      );
+      expect(hotterEnabled.onPressed, isNotNull);
+      await tester.tap(find.byTooltip('Close').last);
+      await tester.pumpAndSettle();
+
+      // 3. QR code invite always embeds the active Firebase URL
+      const fbUrl =
+          'https://demo-proj-default-rtdb.europe-west1.firebasedatabase.app';
+      await controller.updateLobbyConfig(
+        enabled: true,
+        isHost: true,
+        roomCode: 'QRTEST1234',
+        relayBaseUrl: fbUrl,
+      );
+      await tester.pumpAndSettle();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () => showLobbyInviteSheet(ctx, controller),
+                child: const Text('Open QR'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open QR'));
+      await tester.pumpAndSettle();
+
+      final builtInvite = buildLobbyInviteForController(controller);
+      expect(builtInvite.relayBaseUrl, fbUrl);
+      final parsedQr = LobbyInvite.tryParse(Uri.parse(builtInvite.toString()));
+      expect(parsedQr, isNotNull);
+      expect(parsedQr!.roomCode, 'QRTEST1234');
+      expect(parsedQr.relayBaseUrl, fbUrl);
+
+      final qrWidget = tester.widget<QrImageView>(find.byType(QrImageView));
+      expect(qrWidget, isNotNull);
+      expect(find.text('QRTEST1234'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Close').last);
+      await tester.pumpAndSettle();
+      controller.dispose();
+    },
+  );
 }
 
 class _MockBackgroundLocationService extends _FakeLocationService {
