@@ -21,6 +21,10 @@ Jet Lag: Hide & Seek uses **Firebase Realtime Database** to sync lobbies, live G
   "rules": {
     ".read": false,
     ".write": false,
+    "room-metadata": {
+      ".read": true,
+      ".write": true
+    },
     "rooms": {
       "$room": {
         ".read": "$room.matches(/^jetlag-hs-[a-z0-9]{10,}$/)",
@@ -31,7 +35,7 @@ Jet Lag: Hide & Seek uses **Firebase Realtime Database** to sync lobbies, live G
 }
 ```
 
-This blocks reading or listing `/` and `/rooms`, while allowing players with a generated 10-character room code to sync their lobby.
+This blocks reading or listing `/` and `/rooms`, lets players with a generated 10-character room code sync their lobby, and allows `room-metadata` to track active rooms so old rooms are automatically cleaned up past the 5-room limit.
 
 ## 3. Add the URL in the App
 

@@ -4013,6 +4013,7 @@ void main() {
       await fgHider.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
       await fgHider.setRole(PlayerRole.hider);
       await fgHider.finishHostSetupAndOpenLobby(roomCode: 'BGALL1');
+      await fgHider.setBackgroundGpsEnabled(true);
       await fgHider.setGpsSharingEnabled(true);
       await fgHider.startGameFromLobby(hidingDurationSecondsOverride: 0);
       await fgHider.setHidingStation(const GeoPoint(47.3779, 8.5402));
@@ -4159,6 +4160,7 @@ void main() {
       await controller.hostLobby(roomCode: 'NATV1');
       await controller.completeSetup();
       await controller.setRole(PlayerRole.hider, forceDebug: true);
+      await controller.setBackgroundGpsEnabled(true);
       await controller.setGpsSharingEnabled(true);
       await pumpEventQueue(times: 20);
       expect(controller.isBackgroundTrackingActive, isTrue);
@@ -5058,6 +5060,209 @@ void main() {
 
       controller.dispose();
     });
+
+    test(
+        'Firebase room limit keeps at most 5 rooms and deletes older rooms when new ones are created',
+        () async {
+      const fbUrl =
+          'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
+      final fbDb = _FakeFirebaseDb();
+      final sync = LobbySyncService(client: fbDb.createClient());
+      final sampleGame = JetLagGame.createDefault(
+        id: 'g_limit',
+        name: 'Ruhrgebiet',
+        size: GameSize.medium,
+      );
+
+      Set<String> activeRoomTopics() {
+        final rooms = fbDb.read(const ['rooms']) as Map<String, dynamic>? ?? {};
+        return rooms.keys.toSet();
+      }
+
+      Map<String, dynamic> metadataMap() =>
+          fbDb.read([LobbySyncService.firebaseRoomMetadataNode])
+              as Map<String, dynamic>? ??
+          {};
+
+      // Create 5 rooms -> all 5 remain intact under /rooms, tracked in /room-metadata
+      const codes = [
+        'ROOM22222A',
+        'ROOM22222B',
+        'ROOM22222C',
+        'ROOM22222D',
+        'ROOM22222E',
+      ];
+      for (final code in codes) {
+        final res = await sync.publishGameSetup(
+          roomCode: code,
+          game: sampleGame,
+          relayBaseUrl: fbUrl,
+        );
+        expect(res.isSuccess, isTrue);
+      }
+      expect(activeRoomTopics().length, 5);
+      expect(metadataMap().keys.toSet(), activeRoomTopics());
+
+      // Republishing an existing room refreshes it and does NOT evict anything
+      final repub = await sync.publishGameSetup(
+        roomCode: 'ROOM22222A',
+        game: sampleGame,
+        relayBaseUrl: fbUrl,
+      );
+      expect(repub.isSuccess, isTrue);
+      expect(activeRoomTopics().length, 5);
+
+      // Creating a 6th room deletes the oldest room (ROOM22222B, since A was refreshed)
+      final r6 = await sync.publishGameSetup(
+        roomCode: 'ROOM22222F',
+        game: sampleGame,
+        relayBaseUrl: fbUrl,
+      );
+      expect(r6.isSuccess, isTrue);
+      expect(activeRoomTopics().length, 5);
+      expect(activeRoomTopics(), isNot(contains('jetlag-hs-room22222b')));
+      expect(metadataMap().containsKey('jetlag-hs-room22222b'), isFalse);
+      expect(activeRoomTopics(), contains('jetlag-hs-room22222a'));
+      expect(activeRoomTopics(), contains('jetlag-hs-room22222f'));
+
+      // Creating a 7th room deletes the next oldest (ROOM22222C)
+      final r7 = await sync.publishGameSetup(
+        roomCode: 'ROOM22222G',
+        game: sampleGame,
+        relayBaseUrl: fbUrl,
+      );
+      expect(r7.isSuccess, isTrue);
+      expect(activeRoomTopics().length, 5);
+      expect(activeRoomTopics(), isNot(contains('jetlag-hs-room22222c')));
+      expect(activeRoomTopics(), contains('jetlag-hs-room22222g'));
+
+      // Ending / deleting a room frees a slot in /room-metadata so the next create evicts nothing
+      final del = await sync.deleteFirebaseRoom(
+        roomCode: 'ROOM22222D',
+        relayBaseUrl: fbUrl,
+      );
+      expect(del.isSuccess, isTrue);
+      expect(activeRoomTopics().length, 4);
+      expect(metadataMap().containsKey('jetlag-hs-room22222d'), isFalse);
+
+      final r8 = await sync.publishGameSetup(
+        roomCode: 'ROOM22222H',
+        game: sampleGame,
+        relayBaseUrl: fbUrl,
+      );
+      expect(r8.isSuccess, isTrue);
+      expect(activeRoomTopics(), {
+        'jetlag-hs-room22222a',
+        'jetlag-hs-room22222e',
+        'jetlag-hs-room22222f',
+        'jetlag-hs-room22222g',
+        'jetlag-hs-room22222h',
+      });
+      expect(metadataMap().keys.toSet(), activeRoomTopics());
+    });
+
+    test(
+        'Background GPS setting defaults to off, suspends GPS when backgrounded or closed, and resumes when enabled or foregrounded',
+        () async {
+      const fbUrl =
+          'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
+      final gpsPuts = <String>[];
+      final fbDb = _FakeFirebaseDb();
+      final innerClient = fbDb.createClient();
+      final client = MockClient((req) async {
+        if (req.method == 'PUT' && req.url.path.contains('/gps/')) {
+          gpsPuts.add(req.url.path);
+        }
+        final forwarded = http.Request(req.method, req.url)
+          ..headers.addAll(req.headers)
+          ..bodyBytes = req.bodyBytes;
+        return innerClient.send(forwarded).then(http.Response.fromStream);
+      });
+
+      final store = _MemoryStorageService();
+      final loc = _HeadlessBgTestLocationService();
+      final fg = GameController(
+        storage: store,
+        locationService: loc,
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: _FakeNotificationService(),
+      );
+      await fg.initialize();
+      // Fresh install default: background GPS is OFF
+      expect(fg.backgroundGpsEnabled, isFalse);
+
+      await fg.updateLobbyConfig(relayBaseUrl: fbUrl);
+      await fg.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 5000);
+      await fg.hostLobby(roomCode: 'BGSET001');
+      await fg.completeSetup();
+      await fg.setRole(PlayerRole.hider, forceDebug: true);
+      await fg.setGpsSharingEnabled(true);
+      await pumpEventQueue(times: 20);
+      // Foreground tracking works while app is open
+      expect(fg.isBackgroundTrackingActive, isTrue);
+      expect(gpsPuts, isNotEmpty);
+
+      // Minimizing / backgrounding the app suspends GPS sending immediately when Background GPS is OFF
+      gpsPuts.clear();
+      fg.onAppPaused();
+      await pumpEventQueue(times: 20);
+      expect(fg.isBackgroundTrackingActive, isFalse);
+
+      loc.backgroundFix = const GeoPoint(47.3900, 8.5600);
+      await fg.syncLobbyNow(fetchLocationFirst: true, forcePoll: true);
+      loc.streamController.add(const GeoPoint(47.3950, 8.5650));
+      await pumpEventQueue(times: 20);
+      expect(gpsPuts, isEmpty);
+
+      // Closed-app headless isolate with Background GPS OFF does NOT track or send GPS
+      fg.dispose();
+      final bgLoc = _HeadlessBgTestLocationService();
+      final headlessOff = GameController(
+        storage: store,
+        locationService: bgLoc,
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: _FakeNotificationService(),
+        isHeadlessBackground: true,
+      );
+      await headlessOff.initialize();
+      await pumpEventQueue(times: 20);
+      expect(headlessOff.backgroundGpsEnabled, isFalse);
+      expect(headlessOff.isBackgroundTrackingActive, isFalse);
+      expect(bgLoc.watchCalls, 0);
+      await headlessOff.syncLobbyNow(fetchLocationFirst: true, forcePoll: true);
+      expect(gpsPuts, isEmpty);
+
+      // Turning Background GPS ON persists and immediately activates background GPS tracking
+      await headlessOff.setBackgroundGpsEnabled(true);
+      await pumpEventQueue(times: 20);
+      expect(headlessOff.backgroundGpsEnabled, isTrue);
+      expect(headlessOff.isBackgroundTrackingActive, isTrue);
+      bgLoc.streamController.add(const GeoPoint(47.4010, 8.5710));
+      await pumpEventQueue(times: 20);
+      expect(gpsPuts, isNotEmpty);
+
+      // Turning it OFF overwrites GPS sharing to OFF across ALL lobbies and suspends GPS
+      gpsPuts.clear();
+      await headlessOff.setBackgroundGpsEnabled(false);
+      await pumpEventQueue(times: 20);
+      expect(headlessOff.gpsSharingEnabled, isFalse);
+      expect(
+        headlessOff.games.every((g) => !g.lobby.gpsSharingEnabled),
+        isTrue,
+      );
+      expect(headlessOff.isBackgroundTrackingActive, isFalse);
+      bgLoc.streamController.add(const GeoPoint(47.4100, 8.5800));
+      await pumpEventQueue(times: 20);
+      expect(gpsPuts, isEmpty);
+
+      // Re-enabling Background GPS later does NOT resurrect old lobbies' GPS toggles
+      await headlessOff.setBackgroundGpsEnabled(true);
+      await pumpEventQueue(times: 20);
+      expect(headlessOff.gpsSharingEnabled, isFalse);
+      expect(headlessOff.isBackgroundTrackingActive, isFalse);
+
+      headlessOff.dispose();
+    });
   });
 }
 
@@ -5179,6 +5384,7 @@ class _MemoryStorageService extends GameStorageService {
   List<JetLagGame> _games = const [];
   String? _activeId;
   AppThemeMode _themeMode = AppThemeMode.jetLag;
+  bool _backgroundGpsEnabled = false;
   String? _defaultRelayUrl = GameLobbyState.legacyNtfyRelayBaseUrl;
   List<String> _recentCities = const [];
   Set<String> _seenSeekerCurses = <String>{};
@@ -5222,6 +5428,14 @@ class _MemoryStorageService extends GameStorageService {
   @override
   Future<void> saveThemeMode(AppThemeMode mode) async {
     _themeMode = mode;
+  }
+
+  @override
+  Future<bool> loadBackgroundGpsEnabled() async => _backgroundGpsEnabled;
+
+  @override
+  Future<void> saveBackgroundGpsEnabled(bool enabled) async {
+    _backgroundGpsEnabled = enabled;
   }
 
   @override

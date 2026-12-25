@@ -293,7 +293,11 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _controller.onAppPaused();
+    } else if (state == AppLifecycleState.resumed) {
       _controller.onAppResumed();
       unawaited(() async {
         final fromLobbyNotif =

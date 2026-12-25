@@ -153,6 +153,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
   bool _useMockGps = false;
   MapTerrainLayer _terrainLayer = MapTerrainLayer.standard;
   bool _gpsSharingEnabled = false;
+  bool _backgroundGpsEnabled = false;
+  bool _isAppInBackground = false;
   GeoPoint _mockGpsLocation = GeoMath.defaultCenter;
   StreamSubscription<GeoPoint>? _locationStreamSub;
   Timer? _locationStreamRetryTimer;
@@ -314,6 +316,69 @@ abstract class _GameControllerBase extends ChangeNotifier {
   ValueListenable<int> get clockTickListenable => _clockTickNotifier;
   AppThemeMode get themeMode => _themeModeNotifier.value;
   ValueListenable<AppThemeMode> get themeModeListenable => _themeModeNotifier;
+
+  bool get backgroundGpsEnabled => _backgroundGpsEnabled;
+
+  bool get hasAnyLobbyWithGpsEnabled =>
+      _gpsSharingEnabled || _games.any((g) => g.lobby.gpsSharingEnabled);
+
+  /// Disables GPS sharing across every saved lobby on this device and stops
+  /// all live/background GPS tracking immediately.
+  Future<void> stopAllLobbyGps() async {
+    _gpsSharingEnabled = false;
+    var changed = false;
+    _games = _games.map((g) {
+      if (g.lobby.gpsSharingEnabled || !g.lobby.gpsSharingOptedOut) {
+        changed = true;
+        return g.copyWith(
+          lobby: g.lobby.copyWith(
+            gpsSharingEnabled: false,
+            gpsSharingOptedOut: true,
+          ),
+        );
+      }
+      return g;
+    }).toList();
+    if (_activeGame.lobby.gpsSharingEnabled ||
+        !_activeGame.lobby.gpsSharingOptedOut) {
+      changed = true;
+      _activeGame = _activeGame.copyWith(
+        lobby: _activeGame.lobby.copyWith(
+          gpsSharingEnabled: false,
+          gpsSharingOptedOut: true,
+        ),
+      );
+    }
+    if (changed) {
+      await _persist();
+    }
+    if (_isDisposed) return;
+    _lastForegroundSyncSignature = null;
+    await _stopBackgroundLocationTracking();
+    _syncLobbyTicker();
+    if (_activeGame.lobby.enabled &&
+        _activeGame.lobby.liveSyncEnabled &&
+        _activeGame.lobby.roomCode.trim().isNotEmpty) {
+      unawaited(publishLobbyPresence());
+    }
+    notifyListeners();
+  }
+
+  Future<void> setBackgroundGpsEnabled(bool enabled) async {
+    final prev = _backgroundGpsEnabled;
+    _backgroundGpsEnabled = enabled;
+    if (prev != enabled) {
+      await _storage.saveBackgroundGpsEnabled(enabled);
+      if (_isDisposed) return;
+    }
+    if (!enabled) {
+      await stopAllLobbyGps();
+      return;
+    }
+    _lastForegroundSyncSignature = null;
+    _syncLobbyTicker();
+    notifyListeners();
+  }
 
   Future<void> setThemeMode(AppThemeMode mode) async {
     if (_themeModeNotifier.value == mode) return;
@@ -1203,6 +1268,11 @@ abstract class _GameControllerBase extends ChangeNotifier {
     await _firebaseSecurityService.initialize();
     try {
       _themeModeNotifier.value = await _storage.loadThemeMode();
+      try {
+        _backgroundGpsEnabled = await _storage.loadBackgroundGpsEnabled();
+      } catch (_) {
+        _backgroundGpsEnabled = false;
+      }
       final savedRecentCities = await _storage.loadRecentRegionSearches();
       if (savedRecentCities.isNotEmpty) {
         _recentRegionSearches = savedRecentCities.take(7).toList();
@@ -1364,11 +1434,23 @@ abstract class _GameControllerBase extends ChangeNotifier {
     super.dispose();
   }
 
+  /// Called when the app moves into the background or is detached so GPS
+  /// tracking pauses immediately whenever [backgroundGpsEnabled] is off.
+  void onAppPaused() {
+    if (_isDisposed || !_isInitialized) return;
+    _isAppInBackground = true;
+    if (!_backgroundGpsEnabled) {
+      unawaited(_stopBackgroundLocationTracking());
+      _syncLobbyTicker();
+    }
+  }
+
   /// Called when the app returns to the foreground (e.g. after unlocking
   /// the screen) so background tracking, timers, and lobby sync catch up
   /// immediately.
   void onAppResumed() {
     if (_isDisposed || !_isInitialized) return;
+    _isAppInBackground = false;
     _lastForegroundSyncSignature = null;
     _syncTicker();
     _syncLobbyTicker();
@@ -1798,21 +1880,22 @@ abstract class _GameControllerBase extends ChangeNotifier {
     final roleLabel = primaryGame.role.label;
     final phaseLabel = primaryGame.phase.label;
     final liveTargets = <LiveLobbyGpsTarget>[
-      for (final g in allLiveGames)
-        if (_shouldTrackGameLocation(g))
-          LiveLobbyGpsTarget(
-            roomCode: LobbySyncService.normalizeRoomCode(g.lobby.roomCode),
-            relayBaseUrl: g.lobby.relayBaseUrl,
-            team: g.role.name,
-            playerName: g.lobby.playerName,
-            playerId: g.lobby.localPlayerId.trim().isNotEmpty
-                ? g.lobby.localPlayerId
-                : _lobbyClientId,
-            allowStationaryFallback:
-                !_isTeamPinOwnedByOtherActiveTeammate(g.lobby, g.role),
-          ),
+      if (_backgroundGpsEnabled)
+        for (final g in allLiveGames)
+          if (_shouldTrackGameLocation(g))
+            LiveLobbyGpsTarget(
+              roomCode: LobbySyncService.normalizeRoomCode(g.lobby.roomCode),
+              relayBaseUrl: g.lobby.relayBaseUrl,
+              team: g.role.name,
+              playerName: g.lobby.playerName,
+              playerId: g.lobby.localPlayerId.trim().isNotEmpty
+                  ? g.lobby.localPlayerId
+                  : _lobbyClientId,
+              allowStationaryFallback:
+                  !_isTeamPinOwnedByOtherActiveTeammate(g.lobby, g.role),
+            ),
     ];
-    final trackGps = liveTargets.isNotEmpty;
+    final trackGps = _backgroundGpsEnabled && liveTargets.isNotEmpty;
     final gpsTrackFlag = trackGps
         ? (_locationStreamSub != null ? 'gps' : 'track')
         : (_fgsLocationPermSynced ? 'perm' : 'nogps');
@@ -1822,7 +1905,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
               '${t.roomCode}:${t.team}:${t.relayBaseUrl}:${t.playerId}:${t.playerName}:${t.allowStationaryFallback}',
         )
         .join(',');
-    final sig = '$room|$roleLabel|$phaseLabel|$gpsTrackFlag|$targetsSig';
+    final sig =
+        '$room|$roleLabel|$phaseLabel|bg=$_backgroundGpsEnabled|$gpsTrackFlag|$targetsSig';
     if (sig == _lastForegroundSyncSignature) return;
     _lastForegroundSyncSignature = sig;
     unawaited(

@@ -249,6 +249,16 @@ class LobbySyncService {
   final Map<String, Map<String, dynamic>> _attachmentCache = {};
   final Set<String> _claimedHostRoomKeys = <String>{};
   final Set<String> _joinedMemberRoomKeys = <String>{};
+  int _lastSetupTs = 0;
+
+  /// Maximum number of Firebase rooms kept at once; creating a newer room
+  /// automatically deletes the oldest excess room(s) so heavy `/setup` geo data
+  /// does not accumulate across abandoned lobbies.
+  static const int maxFirebaseRooms = 5;
+
+  /// Top-level Firebase RTDB folder storing lightweight `<topic>: <ts>` room
+  /// timestamps so old rooms can be pruned without keeping metadata inside `/rooms`.
+  static const String firebaseRoomMetadataNode = 'room-metadata';
 
   /// Whether opening a dedicated live SSE socket is supported (disabled when
   /// tests inject a custom mock `http.Client` without a `streamClientFactory`).
@@ -305,21 +315,55 @@ class LobbySyncService {
     return clean.isEmpty ? 'item' : clean;
   }
 
-  Uri _firebaseRoomUri(
+  Uri _firebasePathUri(
     String relayBaseUrl,
-    String roomCode, {
-    String subpath = '',
-  }) {
+    String path,
+  ) {
     var base = relayBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
     if (base.endsWith('.json')) {
       base = base.substring(0, base.length - 5).replaceAll(RegExp(r'/+$'), '');
     }
-    final topic = topicForRoom(roomCode);
+    final cleanPath = path.replaceAll(RegExp(r'^/+|/+$'), '');
+    return Uri.parse('$base/$cleanPath.json');
+  }
+
+  Uri _firebaseTopicUri(
+    String relayBaseUrl,
+    String topic, {
+    String subpath = '',
+  }) {
     final cleanSub = subpath.replaceAll(RegExp(r'^/+|/+$'), '');
-    return Uri.parse(
+    return _firebasePathUri(
+      relayBaseUrl,
+      cleanSub.isEmpty ? 'rooms/$topic' : 'rooms/$topic/$cleanSub',
+    );
+  }
+
+  Future<Uri> _authenticatedFirebasePathUri(
+    String relayBaseUrl,
+    String path,
+  ) async {
+    final baseUri = _firebasePathUri(relayBaseUrl, path);
+    final token = await firebaseSecurityService?.getAuthIdToken();
+    if (token == null || token.isEmpty) return baseUri;
+    return baseUri.replace(
+      queryParameters: {
+        ...baseUri.queryParameters,
+        'auth': token,
+      },
+    );
+  }
+
+  Future<Uri> _authenticatedFirebaseMetadataUri(
+    String relayBaseUrl, {
+    String subpath = '',
+  }) {
+    final cleanSub = subpath.replaceAll(RegExp(r'^/+|/+$'), '');
+    return _authenticatedFirebasePathUri(
+      relayBaseUrl,
       cleanSub.isEmpty
-          ? '$base/rooms/$topic.json'
-          : '$base/rooms/$topic/$cleanSub.json',
+          ? firebaseRoomMetadataNode
+          : '$firebaseRoomMetadataNode/$cleanSub',
     );
   }
 
@@ -335,12 +379,12 @@ class LobbySyncService {
     _joinedMemberRoomKeys.removeWhere((k) => k.startsWith(prefix));
   }
 
-  Future<Uri> _authenticatedFirebaseUri(
+  Future<Uri> _authenticatedFirebaseTopicUri(
     String relayBaseUrl,
-    String roomCode, {
+    String topic, {
     String subpath = '',
   }) async {
-    final baseUri = _firebaseRoomUri(relayBaseUrl, roomCode, subpath: subpath);
+    final baseUri = _firebaseTopicUri(relayBaseUrl, topic, subpath: subpath);
     final token = await firebaseSecurityService?.getAuthIdToken();
     if (token == null || token.isEmpty) return baseUri;
     return baseUri.replace(
@@ -350,6 +394,17 @@ class LobbySyncService {
       },
     );
   }
+
+  Future<Uri> _authenticatedFirebaseUri(
+    String relayBaseUrl,
+    String roomCode, {
+    String subpath = '',
+  }) =>
+      _authenticatedFirebaseTopicUri(
+        relayBaseUrl,
+        topicForRoom(roomCode),
+        subpath: subpath,
+      );
 
   Future<Map<String, String>> _firebaseHeaders([
     Map<String, String> base = const <String, String>{},
@@ -1223,7 +1278,9 @@ class LobbySyncService {
           prettyPrint: false,
         ),
       );
-      final setupTs = DateTime.now().millisecondsSinceEpoch;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final setupTs = nowMs > _lastSetupTs ? nowMs : _lastSetupTs + 1;
+      _lastSetupTs = setupTs;
       final payload = jsonEncode({
         'kind': 'game_setup',
         'ts': setupTs,
@@ -1274,9 +1331,93 @@ class LobbySyncService {
           'Lobby setup publish returned HTTP ${res.statusCode}.',
         );
       }
+      if (isFirebase) {
+        await _registerAndPruneFirebaseRooms(
+          relayBaseUrl: relayBaseUrl,
+          roomCode: roomCode,
+          setupTs: setupTs,
+        );
+      }
       return LobbyPublishResult.success(setupTs: setupTs);
     } catch (e) {
       return LobbyPublishResult.failure('Lobby setup publish failed: $e');
+    }
+  }
+
+  /// Registers [roomCode] in `/room-metadata/<topic>` and deletes the oldest
+  /// rooms whenever more than [maxFirebaseRooms] exist on the database.
+  /// Best-effort: never fails room creation if pruning encounters an error.
+  Future<void> _registerAndPruneFirebaseRooms({
+    required String relayBaseUrl,
+    required String roomCode,
+    required int setupTs,
+  }) async {
+    final topic = topicForRoom(roomCode);
+    if (!topic.startsWith('jetlag-hs-')) {
+      return;
+    }
+    try {
+      final putHeaders = await _firebaseHeaders(const {
+        'Content-Type': 'application/json; charset=UTF-8',
+      });
+      final entryUri = await _authenticatedFirebaseMetadataUri(
+        relayBaseUrl,
+        subpath: topic,
+      );
+      final putRes = await _client
+          .put(entryUri, headers: putHeaders, body: jsonEncode(setupTs))
+          .timeout(const Duration(seconds: 8));
+      if (putRes.statusCode < 200 || putRes.statusCode >= 300) {
+        return;
+      }
+
+      final readHeaders = await _firebaseHeaders();
+      final indexUri = await _authenticatedFirebaseMetadataUri(relayBaseUrl);
+      final getRes = await _client
+          .get(indexUri, headers: readHeaders)
+          .timeout(const Duration(seconds: 8));
+      if (getRes.statusCode < 200 || getRes.statusCode >= 300) {
+        return;
+      }
+      final body = getRes.body.trim();
+      if (body.isEmpty || body == 'null') return;
+      final decoded = jsonDecode(body);
+      if (decoded is! Map<String, dynamic>) return;
+
+      final others = <({String topic, int ts})>[];
+      decoded.forEach((key, value) {
+        if (key == topic || !key.startsWith('jetlag-hs-')) {
+          return;
+        }
+        final ts = value is num ? value.toInt() : 0;
+        others.add((topic: key, ts: ts));
+      });
+      final maxOthers = maxFirebaseRooms - 1;
+      if (others.length <= maxOthers) return;
+
+      others.sort((a, b) => b.ts.compareTo(a.ts));
+      final toEvict = others.sublist(maxOthers);
+      for (final old in toEvict) {
+        final roomUri = await _authenticatedFirebaseTopicUri(
+          relayBaseUrl,
+          old.topic,
+        );
+        final delRes = await _client
+            .delete(roomUri, headers: readHeaders)
+            .timeout(const Duration(seconds: 8));
+        if ((delRes.statusCode >= 200 && delRes.statusCode < 300) ||
+            delRes.statusCode == 404) {
+          final idxEntryUri = await _authenticatedFirebaseMetadataUri(
+            relayBaseUrl,
+            subpath: old.topic,
+          );
+          await _client
+              .delete(idxEntryUri, headers: readHeaders)
+              .timeout(const Duration(seconds: 8));
+        }
+      }
+    } catch (_) {
+      // Best-effort housekeeping; never fail host setup publish.
     }
   }
 
@@ -1633,6 +1774,16 @@ class LobbySyncService {
           'Firebase room delete returned HTTP ${res.statusCode}.',
         );
       }
+      try {
+        final topic = topicForRoom(roomCode);
+        final idxEntryUri = await _authenticatedFirebaseMetadataUri(
+          relayBaseUrl,
+          subpath: topic,
+        );
+        await _client
+            .delete(idxEntryUri, headers: await _firebaseHeaders())
+            .timeout(const Duration(seconds: 6));
+      } catch (_) {}
       return const LobbyPublishResult.success();
     } catch (e) {
       return LobbyPublishResult.failure('Firebase room delete failed: $e');

@@ -799,10 +799,11 @@ void _addActiveQuestionOverlays({
         );
       case ThermometerQuestion t:
         if (!showGuides) break;
+        final lineColor = t.isHotter ? Colors.deepOrange : Colors.blue;
         polylines.add(
           Polyline(
             points: [_toLatLng(t.start), _toLatLng(t.end)],
-            color: t.isHotter ? Colors.deepOrange : Colors.blue,
+            color: lineColor,
             strokeWidth: 3.0,
           ),
         );
@@ -822,16 +823,17 @@ void _addActiveQuestionOverlays({
           );
         }
         markers.add(
-          _badgeMarker(
+          _thermometerBadgeMarker(
             point: _toLatLng(t.start),
-            label: 'A$qNum',
+            letter: 'A',
+            tooltip: 'A$qNum · Thermometer Start',
             color: Colors.blue.shade700,
           ),
         );
         markers.add(
-          _badgeMarker(
+          _thermometerBadgeMarker(
             point: _toLatLng(t.end),
-            icon: Icons.thermostat,
+            letter: 'B',
             tooltip:
                 'B$qNum · Thermometer (${t.isHotter ? 'Hotter' : 'Colder'})',
             color: Colors.deepOrange.shade700,
@@ -850,6 +852,7 @@ void _addActiveQuestionOverlays({
         if (nearest != null) {
           matchedPairs.add((seeker: m.seekerPosition, nearest: nearest));
           _addMatchedLandmarkOverlay(
+            game: game,
             seeker: m.seekerPosition,
             target: nearest,
             name: controller.resolveLandmarkName(
@@ -923,6 +926,7 @@ void _addActiveQuestionOverlays({
           if (nearest != null) {
             matchedPairs.add((seeker: m.seekerPosition, nearest: nearest));
             _addMatchedLandmarkOverlay(
+              game: game,
               seeker: m.seekerPosition,
               target: nearest,
               name: controller.resolveLandmarkName(
@@ -963,6 +967,7 @@ void _addActiveQuestionOverlays({
         final matched = t.matchedPlaceLocation;
         if (matched != null) {
           _addMatchedLandmarkOverlay(
+            game: game,
             seeker: t.seekerPosition,
             target: matched,
             name: t.matchedPlaceName ?? t.category.label,
@@ -981,7 +986,19 @@ void _addActiveQuestionOverlays({
   }
 }
 
+bool _shouldSuppressRailLandmarkMarker(
+  JetLagGame game,
+  MeasuringCategory category,
+  GeoPoint target,
+) =>
+    category == MeasuringCategory.railStation &&
+    game.showStationsOnMap &&
+    game.activeStations.any(
+      (s) => GeoMath.haversineMeters(s.location, target) < 25.0,
+    );
+
 void _addMatchedLandmarkOverlay({
+  required JetLagGame game,
   required GeoPoint seeker,
   required GeoPoint target,
   required String name,
@@ -995,16 +1012,18 @@ void _addMatchedLandmarkOverlay({
 }) {
   if (!matchedLocations.any((p) => GeoMath.haversineMeters(p, target) < 5.0)) {
     matchedLocations.add(target);
-    markers.add(
-      _landmarkPreviewMarker(
-        point: _toLatLng(target),
-        name: name,
-        category: category,
-        seekerLoc: seeker,
-        hiderLoc: previewHiderLoc,
-        onShowMessage: onShowMessage,
-      ),
-    );
+    if (!_shouldSuppressRailLandmarkMarker(game, category, target)) {
+      markers.add(
+        _landmarkPreviewMarker(
+          point: _toLatLng(target),
+          name: name,
+          category: category,
+          seekerLoc: seeker,
+          hiderLoc: previewHiderLoc,
+          onShowMessage: onShowMessage,
+        ),
+      );
+    }
   }
   polylines.add(
     Polyline(
@@ -1167,18 +1186,20 @@ void _addDraftAndPreviewOverlays({
   }
   if (showThermoPreview && draftStart != null) {
     markers.add(
-      _badgeMarker(
+      _thermometerBadgeMarker(
         point: _toLatLng(draftStart),
-        label: 'A*',
+        letter: 'A',
+        tooltip: 'Thermometer Start (A)',
         color: Colors.blue,
       ),
     );
   }
   if (showThermoPreview && draftEnd != null) {
     markers.add(
-      _badgeMarker(
+      _thermometerBadgeMarker(
         point: _toLatLng(draftEnd),
-        label: 'B*',
+        letter: 'B',
+        tooltip: 'Thermometer End (B)',
         color: Colors.deepOrange,
       ),
     );
@@ -1301,16 +1322,22 @@ void _addDraftAndPreviewOverlays({
         );
         if (!hasLandmarkMarkerAt(nearest.location)) {
           matchedLocations.add(nearest.location);
-          markers.add(
-            _landmarkPreviewMarker(
-              point: _toLatLng(nearest.location),
-              name: nearest.name,
-              category: nearest.category,
-              seekerLoc: effectiveSeeker,
-              hiderLoc: previewHiderLoc,
-              onShowMessage: onShowMessage,
-            ),
-          );
+          if (!_shouldSuppressRailLandmarkMarker(
+            game,
+            nearest.category,
+            nearest.location,
+          )) {
+            markers.add(
+              _landmarkPreviewMarker(
+                point: _toLatLng(nearest.location),
+                name: nearest.name,
+                category: nearest.category,
+                seekerLoc: effectiveSeeker,
+                hiderLoc: previewHiderLoc,
+                onShowMessage: onShowMessage,
+              ),
+            );
+          }
         }
       }
     }
@@ -1338,16 +1365,22 @@ void _addDraftAndPreviewOverlays({
       );
       if (!hasLandmarkMarkerAt(hNearest.location)) {
         matchedLocations.add(hNearest.location);
-        markers.add(
-          _landmarkPreviewMarker(
-            point: _toLatLng(hNearest.location),
-            name: hNearest.name,
-            category: hNearest.category,
-            seekerLoc: effectiveSeeker,
-            hiderLoc: previewHiderLoc,
-            onShowMessage: onShowMessage,
-          ),
-        );
+        if (!_shouldSuppressRailLandmarkMarker(
+          game,
+          hNearest.category,
+          hNearest.location,
+        )) {
+          markers.add(
+            _landmarkPreviewMarker(
+              point: _toLatLng(hNearest.location),
+              name: hNearest.name,
+              category: hNearest.category,
+              seekerLoc: effectiveSeeker,
+              hiderLoc: previewHiderLoc,
+              onShowMessage: onShowMessage,
+            ),
+          );
+        }
       }
     }
   }
@@ -1356,6 +1389,9 @@ void _addDraftAndPreviewOverlays({
   for (final lm in allPreviewLandmarks) {
     if (matchedLocations
         .any((p) => GeoMath.haversineMeters(p, lm.location) < 5.0)) {
+      continue;
+    }
+    if (_shouldSuppressRailLandmarkMarker(game, lm.category, lm.location)) {
       continue;
     }
     markers.add(
@@ -2058,6 +2094,54 @@ Marker _landmarkPreviewMarker({
         ),
       ),
     ),
+  );
+}
+
+Marker _thermometerBadgeMarker({
+  required LatLng point,
+  required String letter,
+  required Color color,
+  required String tooltip,
+}) {
+  final badge = Container(
+    padding: const EdgeInsets.symmetric(horizontal: 5),
+    alignment: Alignment.center,
+    decoration: BoxDecoration(
+      color: color,
+      borderRadius: BorderRadius.circular(15),
+      border: Border.all(color: Colors.white, width: 2),
+      boxShadow: const [
+        BoxShadow(
+          color: Colors.black26,
+          blurRadius: 3,
+          offset: Offset(0, 1),
+        ),
+      ],
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        const Icon(Icons.thermostat, color: Colors.white, size: 15),
+        Text(
+          letter,
+          maxLines: 1,
+          softWrap: false,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 10.5,
+            fontWeight: FontWeight.w800,
+            height: 1.0,
+          ),
+        ),
+      ],
+    ),
+  );
+  return Marker(
+    point: point,
+    width: 40,
+    height: 30,
+    child: Tooltip(message: tooltip, child: badge),
   );
 }
 

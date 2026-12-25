@@ -47,7 +47,7 @@ mixin _GameControllerGps on _GameControllerBase {
           _activeGame.phase != GamePhase.setup &&
           _activeGame.phase != GamePhase.gameOver;
       _syncForegroundLobbyService(l, needsLobbyPoll);
-      if (l.enabled && res.point != null && _gpsSharingEnabled) {
+      if (res.point != null && _shouldTrackGameLocation(_activeGame)) {
         await _recordOwnGroupLocation(res.point!, publishIfLive: true);
       }
       _syncBackgroundLocationTracking();
@@ -98,6 +98,10 @@ mixin _GameControllerGps on _GameControllerBase {
   @override
   bool _shouldTrackGameLocation(JetLagGame g) {
     if (_isDisposed || _useMockGps) return false;
+    if ((isHeadlessBackground || _isAppInBackground) &&
+        !_backgroundGpsEnabled) {
+      return false;
+    }
     if (g.phase == GamePhase.setup || g.phase == GamePhase.gameOver) {
       return false;
     }
@@ -223,7 +227,7 @@ mixin _GameControllerGps on _GameControllerBase {
   }) async {
     try {
       final stream = await _locationService.watchPositionStream(
-        enableBackground: true,
+        enableBackground: _backgroundGpsEnabled,
         requestPermissionIfDenied: requestPermission,
       );
       if (_isDisposed || !_shouldRunBackgroundLocationTracking || stream == null) {

@@ -1407,7 +1407,12 @@ void main() {
     await tester.scrollUntilVisible(
       find.text('Map Visuals & Previews'),
       200,
-      scrollable: find.byType(Scrollable).last,
+      scrollable: find
+          .descendant(
+            of: find.byType(SettingsTab),
+            matching: find.byType(Scrollable),
+          )
+          .first,
     );
     final visualsText =
         tester.widget<Text>(find.text('Map Visuals & Previews'));
