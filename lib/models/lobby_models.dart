@@ -122,6 +122,7 @@ class GameLobbyState {
     this.gpsSharingEnabled = false,
     this.gpsSharingOptedOut = false,
     this.joinedMidRound = false,
+    this.lastSetupSyncedAtMs,
     this.seekerGroupGps,
     this.hiderGroupGps,
     this.players = const [],
@@ -146,6 +147,7 @@ class GameLobbyState {
   final bool gpsSharingEnabled;
   final bool gpsSharingOptedOut;
   final bool joinedMidRound;
+  final int? lastSetupSyncedAtMs;
   final GroupGpsReading? seekerGroupGps;
   final GroupGpsReading? hiderGroupGps;
   final List<LobbyPlayer> players;
@@ -222,6 +224,8 @@ class GameLobbyState {
     bool? gpsSharingEnabled,
     bool? gpsSharingOptedOut,
     bool? joinedMidRound,
+    int? lastSetupSyncedAtMs,
+    bool clearLastSetupSyncedAtMs = false,
     GroupGpsReading? seekerGroupGps,
     bool clearSeekerGps = false,
     GroupGpsReading? hiderGroupGps,
@@ -243,6 +247,9 @@ class GameLobbyState {
         gpsSharingEnabled: gpsSharingEnabled ?? this.gpsSharingEnabled,
         gpsSharingOptedOut: gpsSharingOptedOut ?? this.gpsSharingOptedOut,
         joinedMidRound: joinedMidRound ?? this.joinedMidRound,
+        lastSetupSyncedAtMs: clearLastSetupSyncedAtMs
+            ? null
+            : (lastSetupSyncedAtMs ?? this.lastSetupSyncedAtMs),
         seekerGroupGps:
             clearSeekerGps ? null : (seekerGroupGps ?? this.seekerGroupGps),
         hiderGroupGps:
@@ -264,6 +271,8 @@ class GameLobbyState {
         if (gpsSharingEnabled) 'gpsSharingEnabled': true,
         if (gpsSharingOptedOut) 'gpsSharingOptedOut': true,
         if (joinedMidRound) 'joinedMidRound': true,
+        if (lastSetupSyncedAtMs != null)
+          'lastSetupSyncedAtMs': lastSetupSyncedAtMs,
         'seekerGroupGps': seekerGroupGps?.toJson(),
         'hiderGroupGps': hiderGroupGps?.toJson(),
         'players': players.map((p) => p.toJson()).toList(),
@@ -290,6 +299,7 @@ class GameLobbyState {
         gpsSharingEnabled: json['gpsSharingEnabled'] as bool? ?? false,
         gpsSharingOptedOut: json['gpsSharingOptedOut'] as bool? ?? false,
         joinedMidRound: json['joinedMidRound'] as bool? ?? false,
+        lastSetupSyncedAtMs: (json['lastSetupSyncedAtMs'] as num?)?.toInt(),
         seekerGroupGps: json['seekerGroupGps'] != null
             ? GroupGpsReading.fromJson(
                 json['seekerGroupGps'] as Map<String, dynamic>,

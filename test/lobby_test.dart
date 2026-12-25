@@ -21,6 +21,7 @@ import 'package:jetlag_app/services/lobby_sync_service.dart';
 import 'package:jetlag_app/services/local_notification_service.dart';
 import 'package:jetlag_app/services/location_service.dart';
 import 'package:jetlag_app/services/notification_action_bridge.dart';
+import 'package:jetlag_app/services/region_search_service.dart';
 import 'package:jetlag_app/state/game_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -4575,8 +4576,25 @@ void main() {
           putPayloads.add(jsonDecode(req.body) as Map<String, dynamic>);
           return http.Response('{}', 200);
         }
-        if (req.method == 'GET' && req.url.path.endsWith('/jetlag-hs-fg01.json')) {
-          return http.Response(jsonEncode(remoteRoom), 200);
+        if (req.method == 'GET') {
+          final path = req.url.path;
+          if (path.endsWith('/jetlag-hs-fg01.json')) {
+            return http.Response(jsonEncode(remoteRoom), 200);
+          }
+          const prefix = '/rooms/jetlag-hs-fg01/';
+          if (path.startsWith(prefix) && path.endsWith('.json')) {
+            final sub = path.substring(prefix.length, path.length - 5);
+            dynamic cur = remoteRoom;
+            for (final seg in sub.split('/')) {
+              if (cur is Map<String, dynamic>) {
+                cur = cur[seg];
+              } else {
+                cur = null;
+                break;
+              }
+            }
+            return http.Response(jsonEncode(cur), 200);
+          }
         }
         return http.Response('{}', 200);
       });
@@ -4659,6 +4677,302 @@ void main() {
       expect(controller.lobby.seekerGroupGps!.location.latitude, closeTo(47.4200, 1e-4));
 
       controller.dispose();
+    });
+
+    test(
+        'Firebase bandwidth optimization: compact setup, zero setup re-downloads, direct live-subpath SSE deltas, and compact question geometry hydration',
+        () async {
+      const fbUrl =
+          'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
+      final fbDb = _FakeFirebaseDb();
+      final getPaths = <String>[];
+      final putBodiesByPath = <String, String>{};
+      final innerClient = fbDb.createClient();
+      final trackingClient = MockClient((req) async {
+        if (req.method == 'GET') {
+          getPaths.add(req.url.path);
+        } else if (req.method == 'PUT') {
+          putBodiesByPath[req.url.path] = req.body;
+        }
+        final forwarded = http.Request(req.method, req.url)
+          ..headers.addAll(req.headers)
+          ..bodyBytes = req.bodyBytes;
+        return innerClient.send(forwarded).then(http.Response.fromStream);
+      });
+
+      final regionPoly = [
+        const GeoPoint(51.40, 6.95),
+        const GeoPoint(51.40, 7.12),
+        const GeoPoint(51.52, 7.12),
+        const GeoPoint(51.52, 6.95),
+      ];
+      final riverLine = [
+        const GeoPoint(51.41, 6.96),
+        const GeoPoint(51.46, 7.04),
+        const GeoPoint(51.50, 7.10),
+      ];
+      final hospitalPins = [
+        for (var i = 0; i < 20; i++)
+          LandmarkPin(
+            name: 'Hospital $i',
+            location: GeoPoint(51.41 + i * 0.004, 6.97 + i * 0.005),
+          ),
+      ];
+
+      final host = GameController(
+        storage: _MemoryStorageService(),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: trackingClient),
+        notificationService: _FakeNotificationService(),
+      );
+      await host.initialize();
+      await host.updateLobbyConfig(relayBaseUrl: fbUrl);
+      await host.applyRegionPlace(
+        RegionPlace(
+          id: 'rel_essen',
+          name: 'Essen',
+          displayName: 'Essen',
+          placeType: 'city',
+          center: const GeoPoint(51.46, 7.03),
+          boundaryPolygon: regionPoly,
+          hasExactPolygon: true,
+        ),
+      );
+      await host.setStationsAndDistrictsForTest(
+        stations: const [
+          TrainStation(
+            id: 'st_ehbf',
+            name: 'Essen Hbf',
+            location: GeoPoint(51.451, 7.014),
+            source: StationSource.api,
+          ),
+        ],
+        districts: [
+          DistrictBoundary(
+            id: 'd_mitte',
+            name: 'Mitte',
+            points: regionPoly,
+          ),
+        ],
+        cachedLandmarks: {MeasuringCategory.hospital.name: hospitalPins},
+        waterFeatures: [
+          WaterFeature(
+            id: 'wf_ruhr',
+            name: 'Ruhr',
+            polylines: [riverLine],
+          ),
+        ],
+      );
+      await host.setRole(PlayerRole.hider);
+      await host.hostLobby(roomCode: 'BWOPT1');
+
+      // 1. Setup payload is compact (not pretty-printed with newlines/indentation).
+      final setupBody =
+          putBodiesByPath['/rooms/jetlag-hs-bwopt1/setup.json'] ?? '';
+      expect(setupBody, isNotEmpty);
+      final setupDataStr =
+          (jsonDecode(setupBody) as Map<String, dynamic>)['data'] as String;
+      expect(setupDataStr, isNot(contains('\n  ')));
+      expect(host.lobby.lastSetupSyncedAtMs, isNotNull);
+
+      // 2. Host polls NEVER download /setup or the room root.
+      getPaths.clear();
+      await host.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(
+        getPaths.any(
+          (p) =>
+              p == '/rooms/jetlag-hs-bwopt1.json' ||
+              p == '/rooms/jetlag-hs-bwopt1/setup.json',
+        ),
+        isFalse,
+      );
+
+      // 3. Guest joins -> downloads setup once & records lastSetupSyncedAtMs.
+      getPaths.clear();
+      final guestSsePaths = <String>[];
+      final sseControllers = <String, StreamController<List<int>>>{};
+      final sseClient = MockClient.streaming((req, _) async {
+        guestSsePaths.add(req.url.path);
+        final ctrl = StreamController<List<int>>.broadcast();
+        sseControllers[req.url.path] = ctrl;
+        return http.StreamedResponse(ctrl.stream, 200);
+      });
+
+      final guest = GameController(
+        storage: _MemoryStorageService(),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(
+          client: trackingClient,
+          streamClientFactory: () => sseClient,
+        ),
+        notificationService: _FakeNotificationService(),
+      );
+      await guest.initialize();
+      await guest.joinLobbyFromCode(
+        'BWOPT1',
+        relayBaseUrl: fbUrl,
+        playerName: 'Seeker1',
+        role: PlayerRole.seeker,
+      );
+      expect(guest.lobby.lastSetupSyncedAtMs, isNotNull);
+
+      // Subsequent Guest polls ONLY touch live subpaths + 13-byte /setup/ts.json (never /setup.json or room root!).
+      getPaths.clear();
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(
+        getPaths.any(
+          (p) =>
+              p == '/rooms/jetlag-hs-bwopt1.json' ||
+              p == '/rooms/jetlag-hs-bwopt1/setup.json',
+        ),
+        isFalse,
+      );
+      expect(getPaths, contains('/rooms/jetlag-hs-bwopt1/setup/ts.json'));
+      expect(getPaths, contains('/rooms/jetlag-hs-bwopt1/gps.json'));
+
+      // 4. SSE live stream subscribes ONLY to the 5 live subpaths (never /setup or room root)
+      // and applies GPS & card updates directly with ZERO follow-up REST GETs!
+      await pumpEventQueue(times: 20);
+      expect(
+        guestSsePaths.toSet(),
+        {
+          '/rooms/jetlag-hs-bwopt1/gps.json',
+          '/rooms/jetlag-hs-bwopt1/players.json',
+          '/rooms/jetlag-hs-bwopt1/questions.json',
+          '/rooms/jetlag-hs-bwopt1/cards.json',
+          '/rooms/jetlag-hs-bwopt1/controls.json',
+        },
+      );
+      getPaths.clear();
+      // Emit initial empty/current snapshots for all 5 subpaths
+      for (final path in guestSsePaths) {
+        sseControllers[path]!.add(
+          utf8.encode('event: put\ndata: {"path":"/","data":null}\n\n'),
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+      // Push incremental live GPS delta on /gps.json
+      final liveTs = DateTime.now().millisecondsSinceEpoch + 5000;
+      sseControllers['/rooms/jetlag-hs-bwopt1/gps.json']!.add(
+        utf8.encode(
+          'event: put\ndata: ${jsonEncode({
+                'path': '/hider',
+                'data': {
+                  'kind': 'group_gps',
+                  'team': 'hider',
+                  'lat': 51.4812,
+                  'lng': 7.0511,
+                  'sender': 'Host',
+                  'senderId': host.localPlayerId,
+                  'ts': liveTs,
+                },
+              })}\n\n',
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+      await pumpEventQueue(times: 20);
+      expect(guest.lobby.hiderGroupGps, isNotNull);
+      expect(
+        guest.lobby.hiderGroupGps!.location.latitude,
+        closeTo(51.4812, 1e-4),
+      );
+      // ZERO follow-up REST GETs triggered by the SSE delta!
+      expect(getPaths, isEmpty);
+
+      // 5. Question geometry deduplication: border/water/landmark geometry is
+      // stripped on /questions upload and seamlessly hydrated on the receiver.
+      final borderQ = MeasuringQuestion(
+        id: 'q_border',
+        createdAt: DateTime(2026, 12, 25),
+        isActive: true,
+        seekerPosition: const GeoPoint(51.45, 7.01),
+        landmarks: const [],
+        borderPolygons: guest.activeGame.effectiveRegionPolygons,
+        category: MeasuringCategory.border,
+        isCloser: true,
+      );
+      final waterQ = MeasuringQuestion(
+        id: 'q_water',
+        createdAt: DateTime(2026, 12, 25),
+        isActive: true,
+        seekerPosition: const GeoPoint(51.45, 7.01),
+        landmarks: const [],
+        waterPolylines: [riverLine],
+        category: MeasuringCategory.coastlineOrWater,
+        isCloser: true,
+      );
+      final hospQ = MeasuringQuestion(
+        id: 'q_hosp',
+        createdAt: DateTime(2026, 12, 25),
+        isActive: true,
+        seekerPosition: const GeoPoint(51.45, 7.01),
+        landmarks: [for (final p in hospitalPins) p.location],
+        category: MeasuringCategory.hospital,
+        isCloser: true,
+      );
+      final districtQ = MatchingQuestion(
+        id: 'q_dist',
+        createdAt: DateTime(2026, 12, 25),
+        isActive: true,
+        seekerPosition: const GeoPoint(51.45, 7.01),
+        landmarks: const [],
+        category: MeasuringCategory.custom,
+        isSame: true,
+        districtName: 'Mitte',
+        districtPolygon: regionPoly,
+      );
+
+      final compacted = LobbySyncService.compactQuestionsForSync(
+        [borderQ, waterQ, hospQ, districtQ],
+        guest.activeGame,
+      );
+      expect((compacted[0] as MeasuringQuestion).borderPolygons, isEmpty);
+      expect((compacted[1] as MeasuringQuestion).waterPolylines, isEmpty);
+      expect((compacted[2] as MeasuringQuestion).landmarks, isEmpty);
+      expect((compacted[3] as MatchingQuestion).districtPolygon, isEmpty);
+
+      final hydrated = LobbySyncService.hydrateQuestionsFromGame(
+        compacted,
+        host.activeGame,
+      );
+      expect(
+        (hydrated[0] as MeasuringQuestion).borderPolygons,
+        equals(borderQ.borderPolygons),
+      );
+      expect(
+        (hydrated[1] as MeasuringQuestion).waterPolylines,
+        equals(waterQ.waterPolylines),
+      );
+      expect(
+        (hydrated[2] as MeasuringQuestion).landmarks,
+        equals(hospQ.landmarks),
+      );
+      expect(
+        (hydrated[3] as MatchingQuestion).districtPolygon,
+        equals(districtQ.districtPolygon),
+      );
+
+      // 6. When Host publishes an updated setup (newer ts), Guest detects it via
+      // /setup/ts.json and re-fetches /setup.json once.
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await host.renameActiveGame('Essen Updated');
+      await host.publishGameSetupToLobby(manual: true);
+      getPaths.clear();
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(getPaths, contains('/rooms/jetlag-hs-bwopt1/setup/ts.json'));
+      expect(getPaths, contains('/rooms/jetlag-hs-bwopt1/setup.json'));
+      expect(guest.activeGame.name, 'Essen Updated');
+
+      // And subsequent poll skips /setup.json again!
+      getPaths.clear();
+      await guest.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(getPaths, isNot(contains('/rooms/jetlag-hs-bwopt1/setup.json')));
+
+      for (final c in sseControllers.values) {
+        await c.close();
+      }
+      host.dispose();
+      guest.dispose();
     });
   });
 }

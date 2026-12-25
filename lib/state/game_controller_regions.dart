@@ -333,12 +333,16 @@ mixin _GameControllerRegions on _GameControllerBase {
     List<TrainStation>? stations,
     List<DistrictBoundary>? districts,
     List<DistrictBoundary>? cities,
+    Map<String, List<LandmarkPin>>? cachedLandmarks,
+    List<WaterFeature>? waterFeatures,
   }) async {
     await _updateActiveGame(
       _activeGame.copyWith(
         apiStations: stations,
         districts: districts,
         cities: cities,
+        cachedLandmarks: cachedLandmarks,
+        waterFeatures: waterFeatures,
       ),
       recompute: cities != null,
     );
