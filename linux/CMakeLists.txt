@@ -126,3 +126,16 @@ if(NOT CMAKE_BUILD_TYPE MATCHES "Debug")
   install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endif()
+
+# Package Release bundles automatically into the tracked releases/ folder.
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+  get_filename_component(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+  set(RELEASES_DIR "${REPO_ROOT}/releases")
+  install(CODE "
+    file(MAKE_DIRECTORY \"${RELEASES_DIR}\")
+    execute_process(
+      COMMAND \"${CMAKE_COMMAND}\" -E tar cf \"${RELEASES_DIR}/jetlag-app-linux-release.tar.gz\" --format=gnutar --gzip .
+      WORKING_DIRECTORY \"${BUILD_BUNDLE_DIR}\"
+    )
+  " COMPONENT Runtime)
+endif()

@@ -84,3 +84,42 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+val releasesDir = rootProject.file("../releases")
+
+val copyReleaseApkToReleases by tasks.registering {
+    val apkReleaseDir = layout.buildDirectory.dir("outputs/apk/release")
+    val flutterApkDir = layout.buildDirectory.dir("outputs/flutter-apk")
+    doLast {
+        releasesDir.mkdirs()
+        val sourceDir = apkReleaseDir.get().asFile.takeIf { dir ->
+            dir.exists() && dir.listFiles()?.any { it.extension == "apk" } == true
+        } ?: flutterApkDir.get().asFile
+        if (!sourceDir.exists()) return@doLast
+        sourceDir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith("-release.apk") }
+            ?.forEach { apk ->
+                val targetName = if (apk.name == "app-release.apk") {
+                    "jetlag-app-release.apk"
+                } else {
+                    apk.name.replaceFirst("app-", "jetlag-app-")
+                }
+                apk.copyTo(File(releasesDir, targetName), overwrite = true)
+            }
+    }
+}
+
+val copyReleaseBundleToReleases by tasks.registering {
+    val bundleReleaseDir = layout.buildDirectory.dir("outputs/bundle/release")
+    doLast {
+        val aab = File(bundleReleaseDir.get().asFile, "app-release.aab")
+        if (!aab.exists()) return@doLast
+        releasesDir.mkdirs()
+        aab.copyTo(File(releasesDir, "jetlag-app-release.aab"), overwrite = true)
+    }
+}
+
+afterEvaluate {
+    tasks.findByName("assembleRelease")?.finalizedBy(copyReleaseApkToReleases)
+    tasks.findByName("bundleRelease")?.finalizedBy(copyReleaseBundleToReleases)
+}
