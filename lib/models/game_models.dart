@@ -458,7 +458,7 @@ class JetLagGame {
             landmarksForCategory(MeasuringCategory.railStation).isNotEmpty,
         MeasuringCategory.border => hasGameArea,
         MeasuringCategory.coastlineOrWater => waterFeatures.isNotEmpty,
-        MeasuringCategory.seaLevel => hasElevationGrid || hasGameArea,
+        MeasuringCategory.seaLevel => hasElevationGrid,
         _ => landmarksForCategory(category).isNotEmpty,
       };
 

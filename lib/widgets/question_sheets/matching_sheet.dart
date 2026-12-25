@@ -329,31 +329,54 @@ class _MatchingSheetState extends State<_MatchingSheet> {
               },
               child: Padding(
                 padding: const EdgeInsets.all(12),
-                child: Row(
-                  children: [
-                    Icon(
-                      group.icon,
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            group.label,
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(group.description, style: theme.textTheme.bodySmall),
-                        ],
+                child: () {
+                  final (icon, label, description) =
+                      group == MatchingCategoryGroup.administrative
+                          ? (game.hasDistrictMatchingData &&
+                                  game.hasCityMatchingData)
+                              ? (
+                                  Icons.account_balance,
+                                  'District & City',
+                                  'Is your district or city the same as mine?',
+                                )
+                              : game.hasCityMatchingData
+                                  ? (
+                                      Icons.location_city,
+                                      'City',
+                                      'Is your city the same as mine?',
+                                    )
+                                  : (
+                                      Icons.account_balance,
+                                      'District',
+                                      'Is your district the same as mine?',
+                                    )
+                          : (group.icon, group.label, group.description);
+                  return Row(
+                    children: [
+                      Icon(
+                        icon,
+                        color: theme.colorScheme.onSurfaceVariant,
                       ),
-                    ),
-                    const Icon(Icons.chevron_right),
-                  ],
-                ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              label,
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(description, style: theme.textTheme.bodySmall),
+                          ],
+                        ),
+                      ),
+                      const Icon(Icons.chevron_right),
+                    ],
+                  );
+                }(),
               ),
             ),
           ),
@@ -921,7 +944,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
               },
             ),
             const SizedBox(height: 12),
-            if (enabledOptions.isNotEmpty) ...[
+            if (enabledOptions.length > 1) ...[
               DropdownButtonFormField<AdminMatchingOption>(
                 key: ValueKey('matching_admin_${_adminOption.name}'),
                 isExpanded: true,

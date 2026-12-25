@@ -140,8 +140,13 @@ class LobbyInvite {
     final room = (_queryParamIgnoreCase(uri.queryParameters, 'room') ?? '')
         .trim();
     if (room.isEmpty) return null;
-    final relay =
+    var relay =
         (_queryParamIgnoreCase(uri.queryParameters, 'relay') ?? '').trim();
+    if (relay.contains('%3A') || relay.contains('%3a')) {
+      try {
+        relay = Uri.decodeComponent(relay).trim();
+      } catch (_) {}
+    }
     final name =
         (_queryParamIgnoreCase(uri.queryParameters, 'name') ?? '').trim();
     return LobbyInvite(

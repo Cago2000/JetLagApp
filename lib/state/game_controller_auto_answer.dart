@@ -635,6 +635,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
         ? _activeGame.lobby.seekerGroupGps
         : _activeGame.lobby.hiderGroupGps;
     final willPublish = publishIfLive &&
+        (_useMockGps || _gpsSharingEnabled) &&
         _activeGame.lobby.liveSyncEnabled &&
         _activeGame.lobby.roomCode.trim().isNotEmpty &&
         _shouldPublishLocation(

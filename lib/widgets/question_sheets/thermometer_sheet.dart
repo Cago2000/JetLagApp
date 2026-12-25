@@ -88,10 +88,13 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
         final actualDist = (start != null && end != null)
             ? GeoMath.haversineMeters(start, end)
             : null;
+        final meetsTargetRange = _targetDistanceMeters == null
+            ? (actualDist ?? 0) >= 5.0
+            : (actualDist ?? 0) >= _targetDistanceMeters!;
         final canSubmit = presets.isNotEmpty &&
             start != null &&
             end != null &&
-            (actualDist ?? 0) >= 5.0;
+            meetsTargetRange;
 
         return QuestionSheetShell(
           children: [
@@ -253,8 +256,14 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
                               Text(
                                 _targetDistanceMeters == null
                                     ? 'Distance A to B: ${GeoMath.formatMeters(actualDist)}'
-                                    : 'Distance A to B: ${GeoMath.formatMeters(actualDist)} / ${GeoMath.formatMeters(_targetDistanceMeters!)}'
-                                        '${actualDist < _targetDistanceMeters! ? ' (Need ${GeoMath.formatMeters(_targetDistanceMeters! - actualDist)} more)' : ''}',
+                                    : () {
+                                        final remaining =
+                                            _targetDistanceMeters! - actualDist;
+                                        final suffix = remaining > 0
+                                            ? ' (Need ${GeoMath.formatMeters(remaining < 1.0 ? 1.0 : remaining)} more)'
+                                            : '';
+                                        return 'Distance A to B: ${GeoMath.formatMeters(actualDist)} / ${GeoMath.formatMeters(_targetDistanceMeters!)}$suffix';
+                                      }(),
                                 style: Theme.of(context).textTheme.bodyMedium,
                               ),
                               if (eval != null)

@@ -162,7 +162,10 @@ class _LobbyPanelState extends State<LobbyPanel> {
     if (parsed != null && parsed.relayBaseUrl != null) {
       await controller.updateLobbyConfig(relayBaseUrl: parsed.relayBaseUrl);
     }
-    final res = await controller.joinLobbyAndPullSetup(parsed?.roomCode ?? raw);
+    final res = await controller.joinLobbyAndPullSetup(
+      parsed?.roomCode ?? raw,
+      relayBaseUrl: parsed?.relayBaseUrl,
+    );
     if (res.isSuccess) {
       _roomController.text = controller.lobby.roomCode;
     }

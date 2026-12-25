@@ -1893,12 +1893,16 @@ void main() {
         8000,
       );
       await controller.hostLobby(roomCode: 'JET-BGLOC');
-      // Still in lobby phase -> background tracking not started yet
+      // GPS sharing off by default -> no background tracking in lobby or active round
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(controller.isBackgroundTrackingActive, isFalse);
 
-      // Start playing -> background tracking starts automatically
       await controller.completeSetup();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(controller.isBackgroundTrackingActive, isFalse);
+
+      // Turning GPS sharing on starts live background tracking and updates group GPS
+      await controller.setGpsSharingEnabled(true);
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(locService.watchCalls, greaterThanOrEqualTo(1));
       expect(controller.isBackgroundTrackingActive, isTrue);
@@ -1910,14 +1914,9 @@ void main() {
       expect(controller.currentLocation, moved);
       expect(controller.effectiveHiderGroupLocation ?? controller.effectiveSeekerGroupLocation, moved);
 
-      // Round over returns to Lobby phase -> stops automatic background tracking
+      // Round over returns to Lobby phase; GPS sharing stays active until turned off or Mock GPS is used
       await controller.setRole(PlayerRole.hider, forceDebug: true);
       await controller.endRoundAndPrepareNextRound();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      expect(controller.isBackgroundTrackingActive, isFalse);
-
-      // Turning GPS Sharing on starts background tracking even in Lobby; Mock GPS turns it off
-      await controller.setGpsSharingEnabled(true);
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(controller.isBackgroundTrackingActive, isTrue);
 
@@ -4014,6 +4013,7 @@ void main() {
       await fgHider.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
       await fgHider.setRole(PlayerRole.hider);
       await fgHider.finishHostSetupAndOpenLobby(roomCode: 'BGALL1');
+      await fgHider.setGpsSharingEnabled(true);
       await fgHider.startGameFromLobby(hidingDurationSecondsOverride: 0);
       await fgHider.setHidingStation(const GeoPoint(47.3779, 8.5402));
       await fgHider.confirmHidingZoneAndStartPlaying();
@@ -4203,6 +4203,7 @@ void main() {
       await controller.hostLobby(roomCode: 'MULTI1');
       await controller.completeSetup();
       await controller.setRole(PlayerRole.hider, forceDebug: true);
+      await controller.setGpsSharingEnabled(true);
 
       // Simulate starting another setup slot while MULTI1 stays open
       await controller.beginHostSetupDraft();
@@ -4525,6 +4526,7 @@ void main() {
       await controller.hostLobby(roomCode: 'STN01');
       await controller.completeSetup();
       await controller.setRole(PlayerRole.hider, forceDebug: true);
+      await controller.setGpsSharingEnabled(true);
 
       // 1. Fresh GPS fix at same coordinate updates lastLocationFetchedAt regardless of movement
       const samePoint = GeoPoint(47.3769, 8.5417);
@@ -4617,6 +4619,7 @@ void main() {
       await controller.hostLobby(roomCode: 'FG01');
       await controller.completeSetup();
       await controller.setRole(PlayerRole.seeker, forceDebug: true);
+      await controller.setGpsSharingEnabled(true);
 
       // 1. Initial live fix publishes Seeker position.
       const realPos = GeoPoint(47.3769, 8.5417);
@@ -4973,6 +4976,87 @@ void main() {
       }
       host.dispose();
       guest.dispose();
+    });
+
+    test(
+        'GPS sharing turned off sends zero GPS data to lobby across fetch, sync, and live stream',
+        () async {
+      final gpsPuts = <String>[];
+      final fbDb = _FakeFirebaseDb();
+      final innerClient = fbDb.createClient();
+      final client = MockClient((req) async {
+        if (req.method == 'PUT' && req.url.path.contains('/gps/')) {
+          gpsPuts.add(req.url.path);
+        }
+        final forwarded = http.Request(req.method, req.url)
+          ..headers.addAll(req.headers)
+          ..bodyBytes = req.bodyBytes;
+        return innerClient.send(forwarded).then(http.Response.fromStream);
+      });
+
+      const fbUrl =
+          'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
+      final streamLoc = _HeadlessBgTestLocationService();
+      final controller = GameController(
+        storage: _MemoryStorageService(),
+        locationService: streamLoc,
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: _FakeNotificationService(),
+      );
+      await controller.initialize();
+      await controller.updateLobbyConfig(relayBaseUrl: fbUrl);
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        5000,
+      );
+      await controller.hostLobby(roomCode: 'GPSOFF01');
+      await controller.completeSetup();
+      await controller.setRole(PlayerRole.hider, forceDebug: true);
+
+      // GPS sharing is OFF by default -> local fetch works, but ZERO lobby GPS publishes!
+      expect(controller.gpsSharingEnabled, isFalse);
+      expect(controller.isBackgroundTrackingActive, isFalse);
+      final localFix = await controller.fetchCurrentLocation();
+      expect(localFix, isNotNull);
+      expect(controller.currentLocation, localFix);
+      expect(gpsPuts, isEmpty);
+      expect(controller.lobby.hiderGroupGps, isNull);
+
+      // Periodic lobby sync with fetchLocationFirst: true ALSO sends zero GPS!
+      await controller.syncLobbyNow(fetchLocationFirst: true, forcePoll: true);
+      expect(gpsPuts, isEmpty);
+      expect(controller.lobby.hiderGroupGps, isNull);
+
+      // Turning GPS sharing ON starts tracking and publishes GPS
+      await controller.setGpsSharingEnabled(true);
+      await pumpEventQueue(times: 20);
+      expect(controller.isBackgroundTrackingActive, isTrue);
+      expect(gpsPuts, isNotEmpty);
+
+      // Turning GPS sharing OFF immediately stops tracking and blocks all further publishes
+      gpsPuts.clear();
+      await controller.setGpsSharingEnabled(false);
+      await pumpEventQueue(times: 20);
+      expect(controller.isBackgroundTrackingActive, isFalse);
+
+      streamLoc.backgroundFix = const GeoPoint(47.3900, 8.5600);
+      await controller.fetchCurrentLocation();
+      await controller.syncLobbyNow(fetchLocationFirst: true, forcePoll: true);
+      streamLoc.streamController.add(const GeoPoint(47.3950, 8.5650));
+      await pumpEventQueue(times: 20);
+      expect(gpsPuts, isEmpty);
+
+      // Double-encoded relay URL in jetlag:// QR invite parses cleanly
+      final doubleEncoded = LobbyInvite.tryParse(
+        Uri.parse(
+          'jetlag://join?room=GPSOFF01&relay=https%253A%252F%252Fjetlag-test-default-rtdb.europe-west1.firebasedatabase.app',
+        ),
+      );
+      expect(doubleEncoded, isNotNull);
+      expect(doubleEncoded!.roomCode, 'GPSOFF01');
+      expect(doubleEncoded.relayBaseUrl, fbUrl);
+
+      controller.dispose();
     });
   });
 }

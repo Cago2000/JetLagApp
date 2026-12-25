@@ -47,7 +47,7 @@ mixin _GameControllerGps on _GameControllerBase {
           _activeGame.phase != GamePhase.setup &&
           _activeGame.phase != GamePhase.gameOver;
       _syncForegroundLobbyService(l, needsLobbyPoll);
-      if (l.enabled && res.point != null) {
+      if (l.enabled && res.point != null && _gpsSharingEnabled) {
         await _recordOwnGroupLocation(res.point!, publishIfLive: true);
       }
       _syncBackgroundLocationTracking();
@@ -71,7 +71,6 @@ mixin _GameControllerGps on _GameControllerBase {
   /// off stops tracking until it is re-enabled.
   Future<void> setGpsSharingEnabled(bool enabled) async {
     _gpsSharingEnabled = enabled;
-    _gpsSharingOptedOut = !enabled;
     await _updateActiveGame(
       _activeGame.copyWith(
         lobby: _activeGame.lobby.copyWith(
@@ -82,6 +81,8 @@ mixin _GameControllerGps on _GameControllerBase {
     );
     if (!enabled) {
       await _stopBackgroundLocationTracking();
+      _syncLobbyTicker();
+      unawaited(publishLobbyPresence());
       notifyListeners();
       return;
     }
@@ -89,6 +90,7 @@ mixin _GameControllerGps on _GameControllerBase {
     await fetchCurrentLocation();
     if (_gpsSharingEnabled) {
       _startLocationStreamIfNeeded(requestPermission: true);
+      _syncLobbyTicker();
     }
     await publishLobbyPresence();
   }
@@ -106,15 +108,7 @@ mixin _GameControllerGps on _GameControllerBase {
         l.relayBaseUrl.trim().isEmpty) {
       return false;
     }
-    final sharing =
-        g.id == _activeGame.id ? _gpsSharingEnabled : l.gpsSharingEnabled;
-    if (sharing) return true;
-    final optedOut =
-        g.id == _activeGame.id ? _gpsSharingOptedOut : l.gpsSharingOptedOut;
-    if (optedOut) return false;
-    return g.phase == GamePhase.hiding ||
-        g.phase == GamePhase.selectingZone ||
-        g.phase == GamePhase.playing;
+    return g.id == _activeGame.id ? _gpsSharingEnabled : l.gpsSharingEnabled;
   }
 
   @override
@@ -296,7 +290,6 @@ mixin _GameControllerGps on _GameControllerBase {
   @override
   void _turnOffLiveGpsForMock() {
     _gpsSharingEnabled = false;
-    _gpsSharingOptedOut = true;
   }
 
   void setMockGpsEnabled(bool enabled, {GeoPoint? initialLocation}) {
@@ -309,7 +302,7 @@ mixin _GameControllerGps on _GameControllerBase {
       _locationError = null;
       _currentLocation = _mockGpsLocation;
     }
-    _syncBackgroundLocationTracking();
+    _syncLobbyTicker();
     notifyListeners();
   }
 
@@ -320,7 +313,7 @@ mixin _GameControllerGps on _GameControllerBase {
     _mockGpsLocation = point;
     _locationError = null;
     _currentLocation = point;
-    _syncBackgroundLocationTracking();
+    _syncLobbyTicker();
     if (_activeGame.lobby.enabled) {
       unawaited(_recordOwnGroupLocation(point, publishIfLive: true));
     }

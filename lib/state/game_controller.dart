@@ -153,7 +153,6 @@ abstract class _GameControllerBase extends ChangeNotifier {
   bool _useMockGps = false;
   MapTerrainLayer _terrainLayer = MapTerrainLayer.standard;
   bool _gpsSharingEnabled = false;
-  bool _gpsSharingOptedOut = false;
   GeoPoint _mockGpsLocation = GeoMath.defaultCenter;
   StreamSubscription<GeoPoint>? _locationStreamSub;
   Timer? _locationStreamRetryTimer;
@@ -1315,7 +1314,6 @@ abstract class _GameControllerBase extends ChangeNotifier {
     }
 
     _gpsSharingEnabled = _activeGame.lobby.gpsSharingEnabled;
-    _gpsSharingOptedOut = _activeGame.lobby.gpsSharingOptedOut;
     for (final c in _activeGame.cards) {
       if (c.type == DeckCardType.curse) {
         if (!c.isPlayed) {
@@ -1890,7 +1888,6 @@ abstract class _GameControllerBase extends ChangeNotifier {
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     if (recompute) {
       _gpsSharingEnabled = _activeGame.lobby.gpsSharingEnabled;
-    _gpsSharingOptedOut = _activeGame.lobby.gpsSharingOptedOut;
     for (final c in _activeGame.cards) {
       if (c.type == DeckCardType.curse) {
         if (!c.isPlayed) {

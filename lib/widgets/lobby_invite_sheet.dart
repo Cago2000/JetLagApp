@@ -8,9 +8,25 @@ import 'package:screen_brightness/screen_brightness.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../models/lobby_invite.dart';
-import '../models/lobby_models.dart';
 import '../state/game_controller.dart';
 import 'ui_kit.dart';
+
+/// Builds the shareable [LobbyInvite] for [controller]'s active lobby, always
+/// embedding the active sync server URL when configured so devices without a
+/// built-in default URL (such as the public APK) can join via QR or share link.
+LobbyInvite buildLobbyInviteForController(GameController controller) {
+  final lobby = controller.lobby;
+  final rawRelay = lobby.relayBaseUrl.trim();
+  final relay = (rawRelay.isNotEmpty
+          ? rawRelay
+          : controller.defaultRelayBaseUrl.trim())
+      .replaceAll(RegExp(r'/+$'), '');
+  return LobbyInvite(
+    roomCode: lobby.roomCode,
+    relayBaseUrl: relay.isNotEmpty ? relay : null,
+    lobbyName: controller.activeGame.name,
+  );
+}
 
 /// Slide-up sheet showing a QR code (plus room code and link) that friends can
 /// scan with their phone camera to open the app and join this lobby.
@@ -18,18 +34,7 @@ Future<void> showLobbyInviteSheet(
   BuildContext context,
   GameController controller,
 ) {
-  final lobby = controller.lobby;
-  final rawRelay = lobby.relayBaseUrl.trim();
-  final relay =
-      rawRelay.isNotEmpty ? rawRelay : controller.defaultRelayBaseUrl.trim();
-  final invite = LobbyInvite(
-    roomCode: lobby.roomCode,
-    // Only embed the server when it is not the built-in default.
-    relayBaseUrl: relay.isNotEmpty && relay != GameLobbyState.defaultRelayBaseUrl
-        ? relay
-        : null,
-    lobbyName: controller.activeGame.name,
-  );
+  final invite = buildLobbyInviteForController(controller);
 
   return showThemedBottomSheet<void>(
     context: context,

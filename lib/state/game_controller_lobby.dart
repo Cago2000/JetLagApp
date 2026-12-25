@@ -45,7 +45,7 @@ mixin _GameControllerLobby on _GameControllerBase {
     final existing = existingIdx >= 0 ? lobby.players[existingIdx] : null;
     final existingJoined = existing?.joinedAtEpochMs ?? 0;
     final joinedAtMs = existingJoined > 0 ? existingJoined : nowMs;
-    final hasGps = currentLocation != null ||
+    final hasGps = (_gpsSharingEnabled && currentLocation != null) ||
         (role == PlayerRole.hider
             ? lobby.hiderGroupGps != null
             : lobby.seekerGroupGps != null);
@@ -448,17 +448,23 @@ mixin _GameControllerLobby on _GameControllerBase {
     String roomCode, {
     String? playerName,
     PlayerRole? role,
+    String? relayBaseUrl,
   }) async {
     final clean = LobbySyncService.normalizeRoomCode(roomCode);
     if (clean.isEmpty) {
       return const GameImportResult.failure('Enter the host room code first.');
     }
-    final activeRelay = _activeGame.lobby.relayBaseUrl.trim();
-    final effectiveRelay =
-        (activeRelay.isEmpty || activeRelay == GameLobbyState.defaultRelayBaseUrl) &&
+    final explicitRelay = relayBaseUrl != null && relayBaseUrl.trim().isNotEmpty
+        ? normalizeRelayUrlInput(relayBaseUrl)
+        : '';
+    final activeRelay = normalizeRelayUrlInput(_activeGame.lobby.relayBaseUrl);
+    final effectiveRelay = explicitRelay.isNotEmpty
+        ? explicitRelay
+        : ((activeRelay.isEmpty ||
+                    activeRelay == GameLobbyState.defaultRelayBaseUrl) &&
                 _defaultRelayBaseUrl.trim().isNotEmpty
             ? _defaultRelayBaseUrl
-            : null;
+            : null);
     final resolvedRelay = effectiveRelay ?? activeRelay;
     if (resolvedRelay.isEmpty) {
       return const GameImportResult.failure(
@@ -524,15 +530,20 @@ mixin _GameControllerLobby on _GameControllerBase {
     final parsed = LobbyInvite.tryParseString(rawInput);
     final cleanCode =
         LobbySyncService.normalizeRoomCode(parsed?.roomCode ?? rawInput);
-    final effectiveRelay = relayBaseUrl ?? parsed?.relayBaseUrl;
+    final rawEffectiveRelay = relayBaseUrl ?? parsed?.relayBaseUrl;
+    final effectiveRelay =
+        rawEffectiveRelay != null && rawEffectiveRelay.trim().isNotEmpty
+            ? normalizeRelayUrlInput(rawEffectiveRelay)
+            : null;
     if (isSameJoinedLobbyRoom(cleanCode)) {
-      if (effectiveRelay != null && effectiveRelay.trim().isNotEmpty) {
+      if (effectiveRelay != null && effectiveRelay.isNotEmpty) {
         await updateLobbyConfig(relayBaseUrl: effectiveRelay);
       }
       return joinLobbyAndPullSetup(
         cleanCode,
         playerName: playerName,
         role: role,
+        relayBaseUrl: effectiveRelay,
       );
     }
 
@@ -582,9 +593,16 @@ mixin _GameControllerLobby on _GameControllerBase {
       cleanCode,
       playerName: playerName,
       role: role,
+      relayBaseUrl: effectiveRelay,
     );
     if (_isDisposed) return res;
     if (res.isSuccess) {
+      if (_defaultRelayBaseUrl.trim().isEmpty &&
+          effectiveRelay != null &&
+          effectiveRelay.isNotEmpty) {
+        _defaultRelayBaseUrl = effectiveRelay;
+        await _storage.saveDefaultRelayUrl(effectiveRelay);
+      }
       if (tempGameId != null) {
         _stashedRunningGameId = null;
         _draftJoinGameId = null;
@@ -685,7 +703,6 @@ mixin _GameControllerLobby on _GameControllerBase {
       _games = _games.where((g) => g.id != prevId).toList();
     }
     _gpsSharingEnabled = _activeGame.lobby.gpsSharingEnabled;
-    _gpsSharingOptedOut = _activeGame.lobby.gpsSharingOptedOut;
     _recomputeRegion();
     _syncTicker();
     _syncLobbyTicker();
@@ -783,7 +800,6 @@ mixin _GameControllerLobby on _GameControllerBase {
     final leftGameId = leavingGame.id;
 
     _gpsSharingEnabled = false;
-    _gpsSharingOptedOut = true;
     await _stopBackgroundLocationTracking();
     _resetLobbySyncStateForNewSession();
     _hasPendingSetupPublish = false;
@@ -1490,7 +1506,12 @@ mixin _GameControllerLobby on _GameControllerBase {
   }
 
   Future<LobbyPollResult?> _republishLocationForSync() async {
-    if (isHeadlessBackground && !_shouldRunBackgroundLocationTracking) {
+    final trackActive = _shouldTrackGameLocation(_activeGame);
+    final trackSecondary = activeLobbyGames.any(
+      (g) => g.id != _activeGame.id && _shouldTrackGameLocation(g),
+    );
+    if (!trackActive && !trackSecondary) {
+      _syncBackgroundLocationTracking();
       return null;
     }
     _syncBackgroundLocationTracking();
@@ -1501,14 +1522,16 @@ mixin _GameControllerLobby on _GameControllerBase {
     final isStale = _lastLocationFetchedAt == null ||
         DateTime.now().difference(_lastLocationFetchedAt!) >= staleThreshold;
     final needsFreshFetch = !_useMockGps &&
-        (_currentLocation == null ||
-            (_shouldRunBackgroundLocationTracking && isStale));
+        (_currentLocation == null || isStale);
     final loc = needsFreshFetch
         ? (await fetchCurrentLocation(silent: true) ?? currentLocation)
         : (currentLocation ?? await fetchCurrentLocation(silent: true));
     if (loc == null) return null;
 
     await _broadcastToSecondaryOpenLobbies(loc);
+    if (!trackActive) {
+      return null;
+    }
     final currentPin = _activeGame.role == PlayerRole.seeker
         ? _activeGame.lobby.seekerGroupGps
         : _activeGame.lobby.hiderGroupGps;
