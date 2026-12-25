@@ -18,6 +18,8 @@ class GameStorageService {
   static const String _seenClearedCurseIdsKey =
       'jetlag_seen_cleared_curse_ids_v1';
   static const String _cachedRegionsKey = 'jetlag_cached_regions_v1';
+  static const String _backgroundGpsEnabledKey =
+      'jetlag_background_gps_enabled_v1';
 
   Future<Set<String>> _loadIdSet(String key) async {
     final prefs = await SharedPreferences.getInstance();
@@ -110,6 +112,16 @@ class GameStorageService {
     _serializedRegionCache.removeWhere((id, _) => !activeIds.contains(id));
     final encoded = '[${regions.map(_encodeRegionCached).join(',')}]';
     await prefs.setString(_cachedRegionsKey, encoded);
+  }
+
+  Future<bool> loadBackgroundGpsEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_backgroundGpsEnabledKey) ?? false;
+  }
+
+  Future<void> saveBackgroundGpsEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_backgroundGpsEnabledKey, enabled);
   }
 
   Future<AppThemeMode> loadThemeMode() async {

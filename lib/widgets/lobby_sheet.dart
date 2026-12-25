@@ -672,6 +672,18 @@ class _LobbyPanelState extends State<LobbyPanel> {
                           ),
                       ],
                     ),
+                    if (controller.gpsSharingEnabled &&
+                        !controller.backgroundGpsEnabled) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Background GPS is off in Settings — GPS only sends while the app is open.',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
+                            ),
+                      ),
+                    ],
                     if (controller.gpsSharingEnabled ||
                         controller.isBackgroundTrackingActive) ...[
                       const SizedBox(height: 8),

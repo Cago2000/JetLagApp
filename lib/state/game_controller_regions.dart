@@ -265,20 +265,17 @@ mixin _GameControllerRegions on _GameControllerBase {
           ];
 
     _resetRegionLoadTracking();
-    final restored = _restoreDataFromCachedRegions(updatedRegions);
     await _updateActiveGame(
       _activeGame.copyWith(
         selectedRegions: updatedRegions,
         gameAreaPoints: updatedRegions.first.points,
-        districts: restored.districts,
-        cities: restored.cities,
-        apiStations: restored.stations,
-        cachedLandmarks: restored.landmarks,
-        waterFeatures: restored.waterFeatures,
-        elevationGrid: restored.elevationGrid,
-        clearElevationGrid: restored.elevationGrid == null,
-        stationsFetchedAt: restored.stations.isNotEmpty ? DateTime.now() : null,
-        clearStationsFetchedAt: restored.stations.isEmpty,
+        districts: const [],
+        cities: const [],
+        apiStations: const [],
+        cachedLandmarks: const {},
+        waterFeatures: const [],
+        clearElevationGrid: true,
+        clearStationsFetchedAt: true,
       ),
       recompute: true,
     );
@@ -1212,6 +1209,8 @@ mixin _GameControllerRegions on _GameControllerBase {
     var stepIndex = 0;
     var lastWasOsmCall = false;
 
+    final allCached = _cachedEntriesForSelectedRegions();
+
     try {
       if (needStations) {
         stepIndex++;
@@ -1219,55 +1218,138 @@ mixin _GameControllerRegions on _GameControllerBase {
         _regionDataLoadStatus = 'Loading Train Stations ($stepIndex/$total)...';
         notifyListeners();
 
-        final res = await fetchStationsInRegion(
-          filter: StationCategoryFilter.railOnly,
-        );
-        if (res.isSuccess) {
-          stationsFetched = res.stations.length;
-        } else if (res.errorMessage != null) {
-          errors.add('Train Stations: ${res.errorMessage}');
+        final cachedRail = (allCached != null &&
+                allCached.every(
+                  (c) => c.stations.any((s) => !s.isSubwayOrLightRail),
+                ))
+            ? _dedupStations([
+                for (final c in allCached)
+                  for (final s in c.stations)
+                    if (!s.isSubwayOrLightRail) s,
+              ])
+            : null;
+        if (cachedRail != null) {
+          final existingSubway = _activeGame.apiStations
+              .where((s) => s.isSubwayOrLightRail)
+              .toList();
+          await _updateActiveGame(
+            _activeGame.copyWith(
+              apiStations: [...cachedRail, ...existingSubway],
+              stationsFetchedAt: DateTime.now(),
+            ),
+            recompute: false,
+          );
+          _loadedEmptyRegionAspects.remove('Train Stations');
+          stationsFetched = cachedRail.length;
+        } else {
+          final res = await fetchStationsInRegion(
+            filter: StationCategoryFilter.railOnly,
+          );
+          if (res.isSuccess) {
+            stationsFetched = res.stations.length;
+          } else if (res.errorMessage != null) {
+            errors.add('Train Stations: ${res.errorMessage}');
+          }
+          lastWasOsmCall = true;
         }
-        lastWasOsmCall = true;
         notifyListeners();
       }
 
       if (needSubwayLightRail) {
-        if (lastWasOsmCall) {
-          await Future<void>.delayed(const Duration(milliseconds: 600));
-        }
         stepIndex++;
         _regionDataCurrentAspect = 'Subway & Light Rail';
         _regionDataLoadStatus =
             'Loading Subway & Light Rail ($stepIndex/$total)...';
         notifyListeners();
 
-        final res = await fetchSubwayAndLightRailInRegion();
-        if (res.isSuccess) {
-          subwayLightRailFetched = res.stations.length;
-        } else if (res.errorMessage != null) {
-          errors.add('Subway & Light Rail: ${res.errorMessage}');
+        final cachedSubway = (allCached != null &&
+                allCached.every(
+                  (c) => c.stations.any((s) => s.isSubwayOrLightRail),
+                ))
+            ? _dedupStations([
+                for (final c in allCached)
+                  for (final s in c.stations)
+                    if (s.isSubwayOrLightRail) s,
+              ])
+            : null;
+        if (cachedSubway != null) {
+          final existingRail = _activeGame.apiStations
+              .where((s) => !s.isSubwayOrLightRail)
+              .toList();
+          await _updateActiveGame(
+            _activeGame.copyWith(
+              apiStations: [...existingRail, ...cachedSubway],
+              stationsFetchedAt: DateTime.now(),
+            ),
+            recompute: false,
+          );
+          _loadedEmptyRegionAspects.remove('Subway & Light Rail');
+          subwayLightRailFetched = cachedSubway.length;
+        } else {
+          if (lastWasOsmCall) {
+            await Future<void>.delayed(const Duration(milliseconds: 600));
+          }
+          final res = await fetchSubwayAndLightRailInRegion();
+          if (res.isSuccess) {
+            subwayLightRailFetched = res.stations.length;
+          } else if (res.errorMessage != null) {
+            errors.add('Subway & Light Rail: ${res.errorMessage}');
+          }
+          lastWasOsmCall = true;
         }
-        lastWasOsmCall = true;
         notifyListeners();
       }
 
       if (needDistricts) {
-        if (lastWasOsmCall) {
-          await Future<void>.delayed(const Duration(milliseconds: 600));
-        }
         stepIndex++;
         _regionDataCurrentAspect = 'Districts';
         _regionDataLoadStatus = 'Loading Districts ($stepIndex/$total)...';
         notifyListeners();
 
-        final fetched = await fetchDistrictsInRegion();
-        districtsFetched = fetched.length;
-        if (fetched.isEmpty) {
-          _loadedEmptyRegionAspects.add('Districts');
+        final canUseCachedDistricts = allCached != null &&
+            allCached.every(
+              (c) => c.districts.isNotEmpty || c.cities.isNotEmpty,
+            );
+        if (canUseCachedDistricts) {
+          final districtById = <String, DistrictBoundary>{};
+          final cityById = <String, DistrictBoundary>{};
+          for (final c in allCached) {
+            for (final d in c.districts) {
+              districtById[d.id] = d;
+            }
+            for (final city in c.cities) {
+              cityById[city.id] = city;
+            }
+          }
+          final restoredDistricts = districtById.values.toList();
+          final restoredCities = cityById.values.toList();
+          await _updateActiveGame(
+            _activeGame.copyWith(
+              districts: restoredDistricts,
+              cities: restoredCities,
+            ),
+            recompute:
+                restoredCities.isNotEmpty || _activeGame.cities.isNotEmpty,
+          );
+          districtsFetched = restoredDistricts.length;
+          if (restoredDistricts.isEmpty) {
+            _loadedEmptyRegionAspects.add('Districts');
+          } else {
+            _loadedEmptyRegionAspects.remove('Districts');
+          }
         } else {
-          _loadedEmptyRegionAspects.remove('Districts');
+          if (lastWasOsmCall) {
+            await Future<void>.delayed(const Duration(milliseconds: 600));
+          }
+          final fetched = await fetchDistrictsInRegion();
+          districtsFetched = fetched.length;
+          if (fetched.isEmpty) {
+            _loadedEmptyRegionAspects.add('Districts');
+          } else {
+            _loadedEmptyRegionAspects.remove('Districts');
+          }
+          lastWasOsmCall = true;
         }
-        lastWasOsmCall = true;
         notifyListeners();
       }
 
@@ -1281,9 +1363,6 @@ mixin _GameControllerRegions on _GameControllerBase {
 
         for (final category in neededLandmarks) {
           final isAwsOnly = category == MeasuringCategory.seaLevel;
-          if (lastWasOsmCall && !isAwsOnly) {
-            await Future<void>.delayed(const Duration(milliseconds: 1050));
-          }
           stepIndex++;
           _regionDataCurrentAspect = category.label;
           _regionDataLoadStatus =
@@ -1292,39 +1371,59 @@ mixin _GameControllerRegions on _GameControllerBase {
           notifyListeners();
 
           if (category == MeasuringCategory.seaLevel) {
-            final elevRes = await _elevationService.fetchElevationGrid(
-              regionPolygons: _activeGame.effectiveRegionPolygons,
-            );
-            if (elevRes.isSuccess && elevRes.grid != null) {
-              nextElevationGrid = elevRes.grid;
+            final cachedGrid = (allCached != null &&
+                    allCached.length == 1 &&
+                    allCached.first.elevationGrid != null &&
+                    allCached.first.elevationGrid!.isValid)
+                ? allCached.first.elevationGrid
+                : null;
+            if (cachedGrid != null) {
+              nextElevationGrid = cachedGrid;
               landmarkResults[category] = LandmarkFetchResult.success([
                 LandmarkPin(
                   name: 'Sea Level Elevation',
                   location: GeoPoint(
-                    (elevRes.grid!.minLat + elevRes.grid!.maxLat) / 2,
-                    (elevRes.grid!.minLng + elevRes.grid!.maxLng) / 2,
+                    (cachedGrid.minLat + cachedGrid.maxLat) / 2,
+                    (cachedGrid.minLng + cachedGrid.maxLng) / 2,
                   ),
                 ),
               ]);
             } else {
-              final err = elevRes.errorMessage ?? 'Could not load elevation.';
-              landmarkResults[category] = LandmarkFetchResult.failure(err);
-              errors.add('${category.label}: $err');
+              final elevRes = await _elevationService.fetchElevationGrid(
+                regionPolygons: _activeGame.effectiveRegionPolygons,
+              );
+              if (elevRes.isSuccess && elevRes.grid != null) {
+                nextElevationGrid = elevRes.grid;
+                landmarkResults[category] = LandmarkFetchResult.success([
+                  LandmarkPin(
+                    name: 'Sea Level Elevation',
+                    location: GeoPoint(
+                      (elevRes.grid!.minLat + elevRes.grid!.maxLat) / 2,
+                      (elevRes.grid!.minLng + elevRes.grid!.maxLng) / 2,
+                    ),
+                  ),
+                ]);
+              } else {
+                final err = elevRes.errorMessage ?? 'Could not load elevation.';
+                landmarkResults[category] = LandmarkFetchResult.failure(err);
+                errors.add('${category.label}: $err');
+              }
             }
             lastWasOsmCall = false;
           } else if (category == MeasuringCategory.coastlineOrWater) {
-            final waterRes = await _landmarkService.fetchWaterFeatures(
-              regionPolygons: _activeGame.effectiveRegionPolygons,
-            );
-            if (waterRes.isSuccess) {
-              nextWaterFeatures = waterRes.features;
-              if (waterRes.features.isEmpty) {
-                _loadedEmptyRegionAspects.add(category.name);
-              } else {
-                _loadedEmptyRegionAspects.remove(category.name);
+            final canUseCachedWater = allCached != null &&
+                allCached.every((c) => c.waterFeatures.isNotEmpty);
+            if (canUseCachedWater) {
+              final waterById = <String, WaterFeature>{};
+              for (final c in allCached) {
+                for (final wf in c.waterFeatures) {
+                  waterById[wf.id] = wf;
+                }
               }
+              nextWaterFeatures = waterById.values.toList();
+              _loadedEmptyRegionAspects.remove(category.name);
               final repPins = [
-                for (final wf in waterRes.features)
+                for (final wf in nextWaterFeatures)
                   if (wf.polylines.isNotEmpty && wf.polylines.first.isNotEmpty)
                     LandmarkPin(
                       name: wf.name,
@@ -1333,24 +1432,70 @@ mixin _GameControllerRegions on _GameControllerBase {
               ];
               landmarkResults[category] = LandmarkFetchResult.success(repPins);
             } else {
-              final err =
-                  waterRes.errorMessage ?? 'Could not load bodies of water.';
-              landmarkResults[category] = LandmarkFetchResult.failure(err);
-              errors.add('${category.label}: $err');
+              if (lastWasOsmCall && !isAwsOnly) {
+                await Future<void>.delayed(const Duration(milliseconds: 1050));
+              }
+              final waterRes = await _landmarkService.fetchWaterFeatures(
+                regionPolygons: _activeGame.effectiveRegionPolygons,
+              );
+              if (waterRes.isSuccess) {
+                nextWaterFeatures = waterRes.features;
+                if (waterRes.features.isEmpty) {
+                  _loadedEmptyRegionAspects.add(category.name);
+                } else {
+                  _loadedEmptyRegionAspects.remove(category.name);
+                }
+                final repPins = [
+                  for (final wf in waterRes.features)
+                    if (wf.polylines.isNotEmpty &&
+                        wf.polylines.first.isNotEmpty)
+                      LandmarkPin(
+                        name: wf.name,
+                        location: wf.polylines.first.first,
+                      ),
+                ];
+                landmarkResults[category] =
+                    LandmarkFetchResult.success(repPins);
+              } else {
+                final err =
+                    waterRes.errorMessage ?? 'Could not load bodies of water.';
+                landmarkResults[category] = LandmarkFetchResult.failure(err);
+                errors.add('${category.label}: $err');
+              }
+              lastWasOsmCall = true;
             }
-            lastWasOsmCall = true;
           } else {
-            final res = await _landmarkService.fetchLandmarks(
-              category: category,
-              regionPolygons: _activeGame.effectiveRegionPolygons,
-            );
-            landmarkResults[category] = res;
-            if (res.isSuccess) {
-              nextCache[category.name] = res.landmarks;
-            } else if (res.errorMessage != null) {
-              errors.add('${category.label}: ${res.errorMessage}');
+            final canUseCachedPins = allCached != null &&
+                allCached.every(
+                  (c) => (c.landmarks[category.name]?.isNotEmpty ?? false),
+                );
+            if (canUseCachedPins) {
+              final seen = <LandmarkPin>{};
+              final mergedPins = <LandmarkPin>[];
+              for (final c in allCached) {
+                for (final p in c.landmarks[category.name] ?? const <LandmarkPin>[]) {
+                  if (seen.add(p)) mergedPins.add(p);
+                }
+              }
+              nextCache[category.name] = mergedPins;
+              landmarkResults[category] =
+                  LandmarkFetchResult.success(mergedPins);
+            } else {
+              if (lastWasOsmCall && !isAwsOnly) {
+                await Future<void>.delayed(const Duration(milliseconds: 1050));
+              }
+              final res = await _landmarkService.fetchLandmarks(
+                category: category,
+                regionPolygons: _activeGame.effectiveRegionPolygons,
+              );
+              landmarkResults[category] = res;
+              if (res.isSuccess) {
+                nextCache[category.name] = res.landmarks;
+              } else if (res.errorMessage != null) {
+                errors.add('${category.label}: ${res.errorMessage}');
+              }
+              lastWasOsmCall = true;
             }
-            lastWasOsmCall = true;
           }
 
           await _updateActiveGame(
@@ -1560,22 +1705,47 @@ mixin _GameControllerRegions on _GameControllerBase {
             wf,
       ];
 
+      final idx = _cachedRegions.indexWhere((c) => c.id == r.id);
+      final existing = idx >= 0 ? _cachedRegions[idx] : null;
+      final newRail = stations.where((s) => !s.isSubwayOrLightRail).toList();
+      final newSubway = stations.where((s) => s.isSubwayOrLightRail).toList();
+      final mergedStations = [
+        ...(newRail.isNotEmpty
+            ? newRail
+            : (existing?.stations
+                    .where((s) => !s.isSubwayOrLightRail)
+                    .toList() ??
+                const <TrainStation>[])),
+        ...(newSubway.isNotEmpty
+            ? newSubway
+            : (existing?.stations
+                    .where((s) => s.isSubwayOrLightRail)
+                    .toList() ??
+                const <TrainStation>[])),
+      ];
+      final mergedLandmarks = <String, List<LandmarkPin>>{
+        if (existing != null) ...existing.landmarks,
+        ...landmarks,
+      };
       final entry = CachedRegionData(
         id: r.id,
-        name: r.name,
+        name: existing?.name ?? r.name,
         placeType: r.placeType,
         points: List<GeoPoint>.from(r.points),
         updatedAt: DateTime.now(),
-        stations: stations,
-        districts: districts,
-        cities: cities,
-        landmarks: landmarks,
-        waterFeatures: water,
-        elevationGrid: game.elevationGrid,
+        stations: mergedStations,
+        districts: districts.isNotEmpty
+            ? districts
+            : (existing?.districts ?? const []),
+        cities: cities.isNotEmpty ? cities : (existing?.cities ?? const []),
+        landmarks: mergedLandmarks,
+        waterFeatures: water.isNotEmpty
+            ? water
+            : (existing?.waterFeatures ?? const []),
+        elevationGrid: game.elevationGrid ?? existing?.elevationGrid,
       );
       if (!entry.hasLoadedData) continue;
 
-      final idx = _cachedRegions.indexWhere((c) => c.id == r.id);
       if (idx >= 0) {
         _cachedRegions[idx] = entry;
       } else {
@@ -1587,6 +1757,28 @@ mixin _GameControllerRegions on _GameControllerBase {
       _cachedRegions.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     }
     return changed;
+  }
+
+  /// Returns the cached entry for every currently selected region if all of
+  /// them exist in [_cachedRegions]; otherwise returns `null`.
+  List<CachedRegionData>? _cachedEntriesForSelectedRegions() {
+    final regions = _activeGame.selectedRegions;
+    if (regions.isEmpty) return null;
+    final found = <CachedRegionData>[];
+    for (final r in regions) {
+      final cached = _cachedRegions.where((c) => c.id == r.id).firstOrNull;
+      if (cached == null) return null;
+      found.add(cached);
+    }
+    return found;
+  }
+
+  static List<TrainStation> _dedupStations(List<TrainStation> items) {
+    final byId = <String, TrainStation>{};
+    for (final s in items) {
+      byId[s.id] = s;
+    }
+    return byId.values.toList();
   }
 
   ({
@@ -1681,20 +1873,41 @@ mixin _GameControllerRegions on _GameControllerBase {
     if (!touchesActive) return;
 
     final restored = _restoreDataFromCachedRegions(updatedRegions);
-    final citiesChanged = restored.cities.length != _activeGame.cities.length ||
-        !restored.cities.every(
+    final hadRail = _activeGame.apiStations.any((s) => !s.isSubwayOrLightRail);
+    final hadSubway = _activeGame.apiStations.any((s) => s.isSubwayOrLightRail);
+    final nextStations = [
+      if (hadRail) ...restored.stations.where((s) => !s.isSubwayOrLightRail),
+      if (hadSubway) ...restored.stations.where((s) => s.isSubwayOrLightRail),
+    ];
+    final nextDistricts =
+        _activeGame.districts.isNotEmpty ? restored.districts : const <DistrictBoundary>[];
+    final nextCities =
+        _activeGame.cities.isNotEmpty ? restored.cities : const <DistrictBoundary>[];
+    final nextLandmarks = <String, List<LandmarkPin>>{
+      for (final catKey in _activeGame.cachedLandmarks.keys)
+        if (restored.landmarks.containsKey(catKey))
+          catKey: restored.landmarks[catKey]!,
+    };
+    final nextWater = _activeGame.waterFeatures.isNotEmpty
+        ? restored.waterFeatures
+        : const <WaterFeature>[];
+    final nextElev =
+        _activeGame.elevationGrid != null ? restored.elevationGrid : null;
+
+    final citiesChanged = nextCities.length != _activeGame.cities.length ||
+        !nextCities.every(
           (c) => _activeGame.cities.any((prev) => prev.id == c.id),
         );
     await _updateActiveGame(
       _activeGame.copyWith(
         selectedRegions: updatedRegions,
-        apiStations: restored.stations,
-        districts: restored.districts,
-        cities: restored.cities,
-        cachedLandmarks: restored.landmarks,
-        waterFeatures: restored.waterFeatures,
-        elevationGrid: restored.elevationGrid,
-        clearElevationGrid: restored.elevationGrid == null,
+        apiStations: nextStations,
+        districts: nextDistricts,
+        cities: nextCities,
+        cachedLandmarks: nextLandmarks,
+        waterFeatures: nextWater,
+        elevationGrid: nextElev,
+        clearElevationGrid: nextElev == null,
       ),
       recompute: citiesChanged,
     );
@@ -1731,20 +1944,7 @@ mixin _GameControllerRegions on _GameControllerBase {
     await _apiCache.clearAll();
     if (!isSetupLocked &&
         _activeGame.selectedRegions.any((r) => r.id == regionId)) {
-      final restored =
-          _restoreDataFromCachedRegions(_activeGame.selectedRegions);
-      await _updateActiveGame(
-        _activeGame.copyWith(
-          apiStations: restored.stations,
-          districts: restored.districts,
-          cities: restored.cities,
-          cachedLandmarks: restored.landmarks,
-          waterFeatures: restored.waterFeatures,
-          elevationGrid: restored.elevationGrid,
-          clearElevationGrid: restored.elevationGrid == null,
-        ),
-        recompute: _activeGame.cities.isNotEmpty || restored.cities.isNotEmpty,
-      );
+      await _syncActiveGameWithCachedRegions();
     }
     notifyListeners();
   }

@@ -1626,19 +1626,19 @@ void main() {
 
     final mapFinder = find.byKey(const Key('mock_osm_map_stack'));
     expect(
-      find.descendant(of: mapFinder, matching: find.text('A2')),
+      find.descendant(of: mapFinder, matching: find.text('A')),
       findsOneWidget,
     );
     expect(
-      find.descendant(of: mapFinder, matching: find.text('B2')),
-      findsNothing,
+      find.descendant(of: mapFinder, matching: find.text('B')),
+      findsOneWidget,
     );
     expect(
       find.descendant(
         of: mapFinder,
         matching: find.byIcon(Icons.thermostat),
       ),
-      findsOneWidget,
+      findsNWidgets(2),
     );
     expect(
       find.descendant(of: mapFinder, matching: find.byIcon(Icons.park)),
@@ -6504,6 +6504,173 @@ void main() {
       await tester.tap(find.byTooltip('Close').last);
       await tester.pumpAndSettle();
       controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'Matched rail station landmark icon is hidden when station GPS pins are enabled and Thermometer shows A/B badges',
+    (tester) async {
+      final controller = GameController(locationService: _FakeLocationService());
+      await controller.initialize();
+      const stationLoc = GeoPoint(47.3779, 8.5402);
+      const seekerLoc = GeoPoint(47.3769, 8.5417);
+      const thermoEnd = GeoPoint(47.3860, 8.5490);
+      await controller.setPresetCircleGameArea(seekerLoc, 8000);
+      await controller.setStationsAndDistrictsForTest(
+        stations: const [
+          TrainStation(
+            id: 'st_hb',
+            name: 'Zurich HB',
+            location: stationLoc,
+            source: StationSource.api,
+          ),
+        ],
+      );
+      await controller.completeSetup();
+      await controller.setRole(PlayerRole.seeker, forceDebug: true);
+      await controller.addMeasuringQuestion(
+        seekerPosition: seekerLoc,
+        landmarks: const [stationLoc],
+        category: MeasuringCategory.railStation,
+        isCloser: true,
+      );
+      await controller.addThermometerQuestion(
+        start: seekerLoc,
+        end: thermoEnd,
+        isHotter: true,
+      );
+
+      List<Polyline> capturedPolylines = const [];
+      List<Marker> capturedMarkers = const [];
+      await tester.pumpWidget(
+        JetLagApp(
+          controller: controller,
+          startOnMainMenu: false,
+          mapBuilder: (
+            context, {
+            required mapController,
+            required initialCenter,
+            required polygons,
+            required polylines,
+            required circles,
+            required markers,
+            required onCameraCenterChanged,
+            required onTap,
+          }) {
+            capturedPolylines = polylines;
+            capturedMarkers = markers;
+            return Stack(
+              key: const Key('thermo_station_test_map'),
+              children: [for (final m in markers) m.child],
+            );
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final mapFinder = find.byKey(const Key('thermo_station_test_map'));
+      // Station GPS pins are enabled -> only the station GPS pin (size 15) is shown;
+      // the purple matched rail-station landmark icon ('Rail Station: Zurich HB') is suppressed
+      expect(controller.activeGame.showStationsOnMap, isTrue);
+      expect(
+        find.descendant(
+          of: mapFinder,
+          matching: find.byTooltip('Rail Station: Zurich HB'),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: mapFinder, matching: find.byIcon(Icons.train)),
+        findsOneWidget,
+      );
+      // Dashed match line to nearest station is still drawn
+      expect(
+        capturedPolylines.any(
+          (p) =>
+              p.points.length == 2 &&
+              (p.points.last.latitude - stationLoc.latitude).abs() < 1e-5,
+        ),
+        isTrue,
+      );
+
+      // Thermometer shows thermostat icon + A and B badges with plain A->B line (no arrowhead)
+      expect(
+        find.descendant(of: mapFinder, matching: find.byIcon(Icons.thermostat)),
+        findsNWidgets(2),
+      );
+      expect(find.descendant(of: mapFinder, matching: find.text('A')), findsOneWidget);
+      expect(find.descendant(of: mapFinder, matching: find.text('B')), findsOneWidget);
+      expect(
+        capturedPolylines.any((p) => p.points.length == 3),
+        isFalse,
+      );
+      expect(capturedMarkers, isNotEmpty);
+
+      // Turning station GPS pins OFF restores the purple matched rail-station landmark marker
+      await controller.setShowStationsOnMap(false);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: mapFinder,
+          matching: find.byTooltip('Rail Station: Zurich HB'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: mapFinder, matching: find.byIcon(Icons.train)),
+        findsOneWidget,
+      );
+
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'Settings Background GPS switch defaults to off and persists toggle',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = GameController(locationService: _FakeLocationService());
+      await controller.initialize();
+      expect(controller.backgroundGpsEnabled, isFalse);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SettingsTab(controller: controller, designOnly: true),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final switchFinder = find.byKey(const Key('settings_background_gps_switch'));
+      await tester.scrollUntilVisible(
+        switchFinder,
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Background GPS'), findsOneWidget);
+      expect(find.text('Send GPS in Background'), findsOneWidget);
+      expect(
+        tester.widget<SwitchListTile>(switchFinder).value,
+        isFalse,
+      );
+
+      await tester.tap(switchFinder);
+      await tester.pumpAndSettle();
+      expect(controller.backgroundGpsEnabled, isTrue);
+      expect(
+        tester.widget<SwitchListTile>(switchFinder).value,
+        isTrue,
+      );
+
+      // Verify persisted across fresh controller instance
+      final reloaded = GameController(locationService: _FakeLocationService());
+      await reloaded.initialize();
+      expect(reloaded.backgroundGpsEnabled, isTrue);
+
+      controller.dispose();
+      reloaded.dispose();
     },
   );
 }

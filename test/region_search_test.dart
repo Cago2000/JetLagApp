@@ -11,6 +11,7 @@ import 'package:jetlag_app/models/station_models.dart';
 import 'package:jetlag_app/services/api_cache.dart';
 import 'package:jetlag_app/services/location_service.dart';
 import 'package:jetlag_app/services/region_search_service.dart';
+import 'package:jetlag_app/services/train_station_service.dart';
 import 'package:jetlag_app/state/game_controller.dart';
 import 'package:jetlag_app/widgets/map_overlays_builder.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -1155,6 +1156,13 @@ void main() {
             location: GeoPoint(51.445, 6.985),
             source: StationSource.api,
           ),
+          TrainStation(
+            id: 'st_u11',
+            name: 'Essen U-Bahn',
+            location: GeoPoint(51.455, 7.012),
+            source: StationSource.api,
+            isSubwayOrLightRail: true,
+          ),
         ],
         districts: const [
           DistrictBoundary(
@@ -1200,24 +1208,57 @@ void main() {
 
       controller.dispose();
 
-      // Reload verifies persistence of cachedRegions & selecting Essen restores edited cache
+      // Reload verifies persistence of cachedRegions.
+      // Selecting Essen does NOT auto-load cached data (so unwanted items like
+      // Light Rail stay out until explicitly selected and loaded).
+      var networkCalls = 0;
+      final noNetworkClient = MockClient((req) async {
+        networkCalls++;
+        return http.Response('{}', 500);
+      });
       final reloaded = GameController(
         locationService: _FakeLocationService(),
+        stationService: TrainStationService(client: noNetworkClient),
+        regionSearchService: RegionSearchService(client: noNetworkClient),
         apiCache: apiCache,
       );
       await reloaded.initialize();
       final essenCached =
           reloaded.cachedRegions.firstWhere((c) => c.id == 'rel_essen');
       expect(essenCached.name, 'Stadt Essen');
-      expect(essenCached.stations.map((s) => s.name), ['Essen Hauptbahnhof']);
+      expect(
+        essenCached.stations.map((s) => s.name).toSet(),
+        {'Essen Hauptbahnhof', 'Essen U-Bahn'},
+      );
       expect(essenCached.districts.map((d) => d.name), ['West']);
 
       await reloaded.applyRegionPlace(essen, replaceExisting: true);
+      expect(reloaded.activeGame.apiStations, isEmpty);
+      expect(reloaded.activeGame.districts, isEmpty);
+
+      // Loading ONLY Train Stations + Districts (Light Rail unchecked) restores
+      // edited cached data with 0 network calls and leaves Light Rail unloaded!
+      final loadRes = await reloaded.loadSelectedRegionData(
+        includeStations: true,
+        includeSubwayAndLightRail: false,
+        includeDistricts: true,
+      );
+      expect(networkCalls, 0);
+      expect(loadRes.stationsFetched, 1);
+      expect(loadRes.subwayLightRailFetched, isNull);
+      expect(loadRes.districtsFetched, 1);
       expect(
         reloaded.activeGame.apiStations.map((s) => s.name),
         ['Essen Hauptbahnhof'],
       );
       expect(reloaded.activeGame.districts.map((d) => d.name), ['West']);
+      // Cached Light Rail remains preserved in the region cache for future games!
+      final stillCached =
+          reloaded.cachedRegions.firstWhere((c) => c.id == 'rel_essen');
+      expect(
+        stillCached.stations.any((s) => s.isSubwayOrLightRail),
+        isTrue,
+      );
 
       await reloaded.deleteCachedRegion('rel_bochum');
       expect(reloaded.cachedRegions.map((c) => c.id), ['rel_essen']);

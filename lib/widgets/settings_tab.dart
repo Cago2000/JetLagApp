@@ -43,6 +43,8 @@ class SettingsTab extends StatelessWidget {
               AppearanceSettingsCard(controller: controller),
               const SizedBox(height: 12),
               SyncServerSettingsCard(controller: controller),
+              const SizedBox(height: 12),
+              BackgroundGpsSettingsCard(controller: controller),
               if (!designOnly) ...[
                 const SizedBox(height: 12),
                 Card(
@@ -559,6 +561,88 @@ class _SyncServerSettingsCardState extends State<SyncServerSettingsCard> {
                   label: const Text('Save URL'),
                 ),
               ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return isJetLag
+        ? Theme(
+            data: jetLagDarkBlueTheme(context),
+            child: Builder(builder: buildCard),
+          )
+        : buildCard(context);
+  }
+}
+
+/// Global toggle controlling whether device GPS continues sending to active
+/// lobbies when the app is minimized or closed. Defaults to OFF on install.
+class BackgroundGpsSettingsCard extends StatelessWidget {
+  const BackgroundGpsSettingsCard({super.key, required this.controller});
+
+  final GameController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final isJetLag = controller.themeMode == AppThemeMode.jetLag;
+    Widget buildCard(BuildContext panelCtx) {
+      final theme = Theme.of(panelCtx);
+      final accent = isJetLag ? Colors.white : theme.colorScheme.primary;
+      final enabled = controller.backgroundGpsEnabled;
+      return Card(
+        color: isJetLag ? jetLagNavyColor : null,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    enabled ? Icons.gps_fixed : Icons.gps_off,
+                    color: accent,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Background GPS',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: isJetLag ? Colors.white : null,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              SwitchListTile.adaptive(
+                key: const Key('settings_background_gps_switch'),
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: const Text('Send GPS in Background'),
+                subtitle: Text(
+                  enabled
+                      ? 'Active — sends GPS in background for active lobbies with GPS on. Turning off disables GPS in all lobbies.'
+                      : 'Off — GPS only sends while open in a lobby with GPS on.',
+                ),
+                value: enabled,
+                onChanged: controller.setBackgroundGpsEnabled,
+              ),
+              if (!enabled && controller.hasAnyLobbyWithGpsEnabled) ...[
+                const SizedBox(height: 6),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton.tonalIcon(
+                    key: const Key('settings_stop_all_lobby_gps_btn'),
+                    onPressed: controller.stopAllLobbyGps,
+                    icon: const Icon(Icons.gps_off, size: 18),
+                    label: const Text('Stop GPS in All Lobbies'),
+                  ),
+                ),
+              ],
             ],
           ),
         ),

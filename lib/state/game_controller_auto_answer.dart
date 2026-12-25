@@ -634,8 +634,10 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     final currentPin = _activeGame.role == PlayerRole.seeker
         ? _activeGame.lobby.seekerGroupGps
         : _activeGame.lobby.hiderGroupGps;
+    final suspendedInBg =
+        (isHeadlessBackground || _isAppInBackground) && !_backgroundGpsEnabled;
     final willPublish = publishIfLive &&
-        (_useMockGps || _gpsSharingEnabled) &&
+        (_useMockGps || (_gpsSharingEnabled && !suspendedInBg)) &&
         _activeGame.lobby.liveSyncEnabled &&
         _activeGame.lobby.roomCode.trim().isNotEmpty &&
         _shouldPublishLocation(
