@@ -1,5 +1,6 @@
 import 'dart:collection';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:dts/dts.dart' as dts;
 
@@ -8,6 +9,7 @@ import '../models/question_models.dart';
 
 class _BaseRegionGeometry {
   const _BaseRegionGeometry({
+    required this.key,
     required this.rings,
     required this.origin,
     required this.gameGeom,
@@ -16,6 +18,7 @@ class _BaseRegionGeometry {
     required this.outsideMaskPolygons,
   });
 
+  final int key;
   final List<List<GeoPoint>> rings;
   final GeoPoint origin;
   final dts.Geometry gameGeom;
@@ -40,13 +43,6 @@ class _CachedAnalysisPrefix {
   final RegionAnalysis analysis;
 }
 
-typedef _GeoBBox = ({
-  double minLat,
-  double minLng,
-  double maxLat,
-  double maxLng,
-});
-
 /// Pure-Dart geometric engine backed by DTS (JTS) to clip and analyze
 /// the remaining valid hiding region vs. eliminated regions inside a Game Area.
 class MapGeometryEngine {
@@ -60,10 +56,25 @@ class MapGeometryEngine {
   static final LinkedHashMap<int, dts.Geometry> _questionMaskCache =
       LinkedHashMap<int, dts.Geometry>();
   static const int _maxQuestionMaskCacheEntries = 24;
-  static final Expando<List<_GeoBBox?>> _validPolyBBoxesCache =
-      Expando<List<_GeoBBox?>>('validPolyBBoxes');
+  static final Expando<List<GeoBBox?>> _validPolyBBoxesCache =
+      Expando<List<GeoBBox?>>('validPolyBBoxes');
+  static final Map<int, ({Float64List cos, Float64List sin})> _unitCircleCache =
+      <int, ({Float64List cos, Float64List sin})>{};
   static double? _lastCosOriginLat;
   static double _lastCosLat0 = 1.0;
+
+  static ({Float64List cos, Float64List sin}) _unitCircle(int segments) =>
+      _unitCircleCache.putIfAbsent(segments, () {
+        final c = Float64List(segments);
+        final s = Float64List(segments);
+        final step = (2 * math.pi) / segments;
+        for (var i = 0; i < segments; i++) {
+          final theta = step * i;
+          c[i] = math.cos(theta);
+          s[i] = math.sin(theta);
+        }
+        return (cos: c, sin: s);
+      });
 
   static int _questionGeomKey(
     TrackedQuestion q, {
@@ -206,6 +217,7 @@ class MapGeometryEngine {
       _buildOutsideMask(gameGeom, origin),
     );
     final built = _BaseRegionGeometry(
+      key: key,
       rings: [
         for (final r in rawRings) List<GeoPoint>.unmodifiable(r),
       ],
@@ -262,7 +274,7 @@ class MapGeometryEngine {
 
     final origin = base.origin;
     final gameGeom = base.gameGeom;
-    final baseKey = _ringsHash(rawRings);
+    final baseKey = base.key;
     final isEndgame = endgameStation != null && hidingZoneRadiusMeters > 0;
     final effectiveQuestions = isEndgame
         ? [
@@ -490,42 +502,12 @@ class MapGeometryEngine {
   }
 
   /// Computes the geographic bounding box of [points], or `null` if empty.
-  static ({double minLat, double minLng, double maxLat, double maxLng})?
-      boundingBox(List<GeoPoint> points) {
-    if (points.isEmpty) return null;
-    var minLat = points.first.latitude;
-    var maxLat = points.first.latitude;
-    var minLng = points.first.longitude;
-    var maxLng = points.first.longitude;
-    for (final p in points.skip(1)) {
-      if (p.latitude < minLat) minLat = p.latitude;
-      if (p.latitude > maxLat) maxLat = p.latitude;
-      if (p.longitude < minLng) minLng = p.longitude;
-      if (p.longitude > maxLng) maxLng = p.longitude;
-    }
-    return (minLat: minLat, minLng: minLng, maxLat: maxLat, maxLng: maxLng);
-  }
+  static GeoBBox? boundingBox(List<GeoPoint> points) =>
+      GeoMath.ringBBox(points);
 
   /// Ray-casting point-in-ring test for geographic coordinates.
-  static bool isPointInRing(GeoPoint point, List<GeoPoint> ring) {
-    if (ring.length < 3) return false;
-    var inside = false;
-    final x = point.longitude;
-    final y = point.latitude;
-    for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-      final xi = ring[i].longitude;
-      final yi = ring[i].latitude;
-      final xj = ring[j].longitude;
-      final yj = ring[j].latitude;
-
-      final intersect = ((yi > y) != (yj > y)) &&
-          (x <
-              (xj - xi) * (y - yi) / ((yj - yi) == 0 ? 1e-12 : (yj - yi)) +
-                  xi);
-      if (intersect) inside = !inside;
-    }
-    return inside;
-  }
+  static bool isPointInRing(GeoPoint point, List<GeoPoint> ring) =>
+      GeoMath.isPointInRing(point, ring);
 
   /// Returns `true` if [point] lies inside [polygon.outer] and outside all holes.
   static bool isPointInPolygon(GeoPoint point, GeoPolygon polygon) {
@@ -534,6 +516,30 @@ class MapGeometryEngine {
       if (isPointInRing(point, hole)) return false;
     }
     return true;
+  }
+
+  /// Finds the single [dts.Polygon] with maximum area directly in [geom]
+  /// without round-tripping through [GeoPoint]s.
+  static dts.Polygon? _largestDtsPolygon(dts.Geometry geom) {
+    dts.Polygon? best;
+    var bestArea = -1.0;
+    void visit(dts.Geometry g) {
+      if (g is dts.Polygon) {
+        final a = g.getArea();
+        if (a > bestArea) {
+          bestArea = a;
+          best = g;
+        }
+      } else if (g is dts.GeometryCollection) {
+        final count = g.getNumGeometries();
+        for (var i = 0; i < count; i++) {
+          visit(g.getGeometryN(i));
+        }
+      }
+    }
+
+    visit(geom);
+    return best;
   }
 
   /// Simplifies a polygon outer [ring] down to at most [maxPoints] vertices
@@ -554,18 +560,17 @@ class MapGeometryEngine {
       try {
         final simplified =
             dts.TopologyPreservingSimplifier.simplify(geom, tolerance) ?? geom;
-        final extracted = _extractPolygons(_ensureValid(simplified), origin);
-        if (extracted.isNotEmpty) {
-          extracted.sort((a, b) {
-            final areaA = _ringToDtsPolygon(a.outer, origin)?.getArea() ?? 0;
-            final areaB = _ringToDtsPolygon(b.outer, origin)?.getArea() ?? 0;
-            return areaB.compareTo(areaA);
-          });
-          final best = extracted.first.outer;
-          if (best.length <= maxPoints && best.length >= 3) {
-            return best;
+        final bestPoly = _largestDtsPolygon(_ensureValid(simplified));
+        if (bestPoly != null) {
+          final ext = bestPoly.getExteriorRing();
+          final ptCount = ext.getNumPoints() - 1;
+          if (ptCount <= maxPoints && ptCount >= 3) {
+            final extracted = _extractPolygons(bestPoly, origin);
+            if (extracted.isNotEmpty && extracted.first.outer.length >= 3) {
+              return extracted.first.outer;
+            }
           }
-          geom = _ensureValid(_ringToDtsPolygon(best, origin) ?? geom);
+          geom = _ensureValid(bestPoly);
         }
       } catch (_) {
         break;
@@ -603,15 +608,11 @@ class MapGeometryEngine {
         : _safeDifference(valid, band);
     if (buffered == null || buffered.isEmpty()) return ring;
 
-    final polys = _extractPolygons(_ensureValid(buffered), origin);
-    if (polys.isEmpty) return ring;
-
-    polys.sort((a, b) {
-      final areaA = (_ringToDtsPolygon(a.outer, origin)?.getArea() ?? 0);
-      final areaB = (_ringToDtsPolygon(b.outer, origin)?.getArea() ?? 0);
-      return areaB.compareTo(areaA);
-    });
-    return simplifyRing(polys.first.outer, maxPoints: maxPoints);
+    final bestPoly = _largestDtsPolygon(_ensureValid(buffered));
+    if (bestPoly == null) return ring;
+    final extracted = _extractPolygons(bestPoly, origin);
+    if (extracted.isEmpty) return ring;
+    return simplifyRing(extracted.first.outer, maxPoints: maxPoints);
   }
 
   static dts.Geometry? _unionAll(List<dts.Geometry> geoms) {
@@ -661,7 +662,7 @@ class MapGeometryEngine {
     return _gf.createMultiPolygon(polys);
   }
 
-  static List<_GeoBBox?> _validPolyBBoxes(RegionAnalysis analysis) {
+  static List<GeoBBox?> _validPolyBBoxes(RegionAnalysis analysis) {
     final cached = _validPolyBBoxesCache[analysis];
     if (cached != null && cached.length == analysis.validPolygons.length) {
       return cached;
@@ -750,19 +751,18 @@ class MapGeometryEngine {
     double radiusSq,
   ) {
     if (ring.length < 2) return false;
-    final cosLat0 = math.cos(GeoMath.toRadians(center.latitude));
-    double prevX = GeoMath.earthRadiusMeters *
-        GeoMath.toRadians(ring.last.longitude - center.longitude) *
-        cosLat0;
-    double prevY = GeoMath.earthRadiusMeters *
-        GeoMath.toRadians(ring.last.latitude - center.latitude);
+    final cLat = center.latitude;
+    final cLng = center.longitude;
+    const radPerDeg = math.pi / 180.0;
+    const mPerDegLat = GeoMath.earthRadiusMeters * radPerDeg;
+    final mPerDegLng = mPerDegLat * math.cos(cLat * radPerDeg);
+    double prevX = (ring.last.longitude - cLng) * mPerDegLng;
+    double prevY = (ring.last.latitude - cLat) * mPerDegLat;
 
-    for (final p in ring) {
-      final currX = GeoMath.earthRadiusMeters *
-          GeoMath.toRadians(p.longitude - center.longitude) *
-          cosLat0;
-      final currY = GeoMath.earthRadiusMeters *
-          GeoMath.toRadians(p.latitude - center.latitude);
+    for (var i = 0; i < ring.length; i++) {
+      final p = ring[i];
+      final currX = (p.longitude - cLng) * mPerDegLng;
+      final currY = (p.latitude - cLat) * mPerDegLat;
       if (_originToSegmentDistSq(prevX, prevY, currX, currY) <= radiusSq) {
         return true;
       }
@@ -1143,17 +1143,20 @@ class MapGeometryEngine {
     double radiusMeters, {
     required int segments,
   }) {
-    final coords = <dts.Coordinate>[];
-    for (var s = 0; s < segments; s++) {
-      final theta = (2 * math.pi * s) / segments;
-      coords.add(
-        dts.Coordinate(
-          cx + radiusMeters * math.cos(theta),
-          cy + radiusMeters * math.sin(theta),
-        ),
-      );
-    }
-    coords.add(coords.first);
+    final trig = _unitCircle(segments);
+    final cosT = trig.cos;
+    final sinT = trig.sin;
+    final coords = List<dts.Coordinate>.generate(
+      segments + 1,
+      (s) {
+        final i = s == segments ? 0 : s;
+        return dts.Coordinate(
+          cx + radiusMeters * cosT[i],
+          cy + radiusMeters * sinT[i],
+        );
+      },
+      growable: false,
+    );
     return _gf.createPolygon4(coords, false);
   }
 
@@ -2013,15 +2016,8 @@ class MapGeometryEngine {
     ];
   }
 
-  static GeoPoint _computeCentroid(List<GeoPoint> points) {
-    var sumLat = 0.0;
-    var sumLon = 0.0;
-    for (final p in points) {
-      sumLat += p.latitude;
-      sumLon += p.longitude;
-    }
-    return GeoPoint(sumLat / points.length, sumLon / points.length);
-  }
+  static GeoPoint _computeCentroid(List<GeoPoint> points) =>
+      GeoMath.ringCentroid(points);
 
   static double _maxLocalExtent(List<GeoPoint> points, GeoPoint origin) {
     var maxDist = 0.0;

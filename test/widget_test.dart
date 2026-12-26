@@ -7666,6 +7666,340 @@ void main() {
       controller.dispose();
     },
   );
+
+  testWidgets(
+    'Measuring Hospital/Zoo ignores loaded ElevationGrid when answering and Sea Level formats LOWER/HIGHER than X m',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      const seekerPos = GeoPoint(47.3700, 8.5400);
+      const hiderPos = GeoPoint(47.3900, 8.5400);
+      // Hospital is right next to the Hider (far from Seeker) -> Hider is CLOSER.
+      const hospitalPos = GeoPoint(47.3902, 8.5401);
+      // Elevation grid increases monotonically going north, so Hider is at
+      // HIGHER elevation (~600 m) than Seeker (~200 m). Previously, passing
+      // _activeGame.elevationGrid to evaluateMeasuring inverted Hospital/Zoo!
+      final elevGrid = ElevationGrid(
+        minLat: 47.35,
+        maxLat: 47.41,
+        minLng: 8.52,
+        maxLng: 8.56,
+        rows: 5,
+        cols: 5,
+        elevationsMeters: [
+          for (var r = 0; r < 5; r++)
+            for (var c = 0; c < 5; c++) 100 + r * 150,
+        ],
+      );
+      final game = JetLagGame.createDefault(
+        id: 'g-measure-elev-bug',
+        name: 'Measure Fix',
+        size: GameSize.medium,
+      ).copyWith(
+        phase: GamePhase.playing,
+        isSetupComplete: true,
+        role: PlayerRole.hider,
+        gameAreaPoints: const [
+          GeoPoint(47.35, 8.52),
+          GeoPoint(47.41, 8.52),
+          GeoPoint(47.41, 8.56),
+          GeoPoint(47.35, 8.56),
+        ],
+        elevationGrid: elevGrid,
+        cachedLandmarks: {
+          MeasuringCategory.hospital.name: const [
+            LandmarkPin(name: 'North Hospital', location: hospitalPos),
+          ],
+          MeasuringCategory.zoo.name: const [
+            LandmarkPin(name: 'North Zoo', location: hospitalPos),
+          ],
+        },
+        lobby: GameLobbyState(
+          enabled: true,
+          roomCode: 'MEASURE123',
+          seekerGroupGps: GroupGpsReading(
+            location: seekerPos,
+            updatedAt: DateTime(2026),
+            updatedBy: 'Seeker',
+          ),
+          hiderGroupGps: GroupGpsReading(
+            location: hiderPos,
+            updatedAt: DateTime(2026),
+            updatedBy: 'Hider',
+          ),
+        ),
+      );
+      final storage = GameStorageService();
+      await storage.saveAll([game], game.id);
+
+      final controller = GameController(
+        storage: storage,
+        locationService: _FakeLocationService(),
+      );
+      await controller.initialize();
+      controller.setDebugDisableQuestionWait(false);
+
+      // 1. Hospital Measuring question sent while waiting for answer
+      final hospEval = await controller.autoAnswerMeasuring(
+        seekerPosition: seekerPos,
+        landmarks: const [hospitalPos],
+        category: MeasuringCategory.hospital,
+      );
+      expect(hospEval, isNotNull);
+      expect(hospEval!.isCloser, isTrue);
+
+      final hospQ = controller.activeGame.questions.single as MeasuringQuestion;
+      expect(hospQ.isWaitingForAnswer, isTrue);
+      // Live preview & early answer must STILL evaluate CLOSER (not HIGHER/FURTHER from elevation!)
+      expect(controller.livePendingAnswerLabel(hospQ), 'CLOSER');
+      final answered = await controller.answerQuestionEarly(hospQ.id);
+      expect(answered, isTrue);
+      final answeredHosp =
+          controller.activeGame.questions.single as MeasuringQuestion;
+      expect(answeredHosp.isCloser, isTrue);
+      expect(answeredHosp.answerLabel, 'CLOSER');
+
+      // 2. Zoo Measuring question revealed via timer expiration also stays CLOSER
+      await controller.autoAnswerMeasuring(
+        seekerPosition: seekerPos,
+        landmarks: const [hospitalPos],
+        category: MeasuringCategory.zoo,
+      );
+      await controller.revealPendingQuestionAnswersNow(publishToLobby: false);
+      final answeredZoo =
+          controller.activeGame.questions.last as MeasuringQuestion;
+      expect(answeredZoo.isCloser, isTrue);
+      expect(answeredZoo.answerLabel, 'CLOSER');
+
+      // 3. Sea Level Measuring question DOES use elevation and formats "LOWER/HIGHER than X m"
+      await controller.addMeasuringQuestion(
+        seekerPosition: seekerPos,
+        landmarks: const [],
+        category: MeasuringCategory.seaLevel,
+        seekerElevationMeters: 250.0,
+        elevationGrid: elevGrid,
+        isCloser: true,
+      );
+      final seaQ = controller.activeGame.questions.last as MeasuringQuestion;
+      expect(seaQ.answerLabel, 'LOWER than 250 m');
+      expect(seaQ.copyWith(positiveOutcome: false).answerLabel, 'HIGHER than 250 m');
+
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'Tentacles helper omits seeker nearest, map icons match question type+number, Questions tab jumps to pin with bottom-right buttons, and layer menu opens upwards',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      const seekerPos = GeoPoint(47.3769, 8.5417);
+      const museumNearSeeker = GeoPoint(47.3775, 8.5420);
+      const museumMatched = GeoPoint(47.3820, 8.5450);
+      const radarPos = GeoPoint(47.3710, 8.5320);
+      final elevGrid = ElevationGrid(
+        minLat: 47.35,
+        maxLat: 47.41,
+        minLng: 8.51,
+        maxLng: 8.57,
+        rows: 4,
+        cols: 4,
+        elevationsMeters: List<int>.filled(16, 400),
+      );
+      final game = JetLagGame.createDefault(
+        id: 'g-map-ux-polish',
+        name: 'Map UX Polish',
+        size: GameSize.medium,
+      ).copyWith(
+        phase: GamePhase.playing,
+        isSetupComplete: true,
+        role: PlayerRole.seeker,
+        gameAreaPoints: const [
+          GeoPoint(47.35, 8.51),
+          GeoPoint(47.41, 8.51),
+          GeoPoint(47.41, 8.57),
+          GeoPoint(47.35, 8.57),
+        ],
+        elevationGrid: elevGrid,
+        cachedLandmarks: {
+          MeasuringCategory.museum.name: const [
+            LandmarkPin(name: 'Near Seeker Museum', location: museumNearSeeker),
+            LandmarkPin(name: 'Matched Museum', location: museumMatched),
+          ],
+        },
+      );
+      final storage = GameStorageService();
+      await storage.saveAll([game], game.id);
+
+      final controller = GameController(
+        storage: storage,
+        locationService: _FakeLocationService(),
+      );
+      await controller.initialize();
+      controller.setDebugDisableQuestionWait(true);
+
+      // Q1: Radar at radarPos
+      await controller.addRadarQuestion(
+        center: radarPos,
+        radiusMeters: 1000,
+        isHit: true,
+      );
+      // Q2: Tentacles matched to museumMatched (NOT museumNearSeeker)
+      await controller.addTentacleQuestion(
+        seekerPosition: seekerPos,
+        category: TentacleCategory.museums,
+        inRangeCandidates: const [
+          LandmarkPin(name: 'Near Seeker Museum', location: museumNearSeeker),
+          LandmarkPin(name: 'Matched Museum', location: museumMatched),
+        ],
+        matchedCandidateIndex: 1,
+      );
+      // Q3: Photo question (no GPS origin)
+      await controller.addPhotoQuestion(category: PhotoCategory.values.first);
+
+      final radarQ = controller.activeGame.questions[0];
+      final tentacleQ = controller.activeGame.questions[1];
+      final photoQ = controller.activeGame.questions[2];
+
+      // Tentacles must NOT feed into askedMeasuringCandidateLandmarksForMap
+      expect(controller.askedMeasuringCandidateLandmarksForMap, isEmpty);
+
+      LatLng? latestMapCenter;
+      await tester.pumpWidget(
+        JetLagApp(
+          controller: controller,
+          startOnMainMenu: false,
+          mapBuilder: (
+            context, {
+            required mapController,
+            required initialCenter,
+            required polygons,
+            required polylines,
+            required circles,
+            required markers,
+            required onCameraCenterChanged,
+            required onTap,
+          }) {
+            latestMapCenter = initialCenter;
+            return Stack(
+              key: const Key('mock_ux_map_stack'),
+              children: [
+                for (final m in markers)
+                  SizedBox(width: m.width, height: m.height, child: m.child),
+              ],
+            );
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final mapFinder = find.byKey(const Key('mock_ux_map_stack'));
+
+      // Map visual badges use question-type icon + small number (no R1/TN2 text)
+      expect(find.descendant(of: mapFinder, matching: find.text('R1')), findsNothing);
+      expect(find.descendant(of: mapFinder, matching: find.text('TN2')), findsNothing);
+
+      final radarBadge = find.byKey(Key('map_q_badge_${radarQ.id}'));
+      expect(radarBadge, findsOneWidget);
+      expect(
+        find.descendant(of: radarBadge, matching: find.byIcon(Icons.radar)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: radarBadge, matching: find.text('1')),
+        findsOneWidget,
+      );
+
+      final tentacleBadge = find.byKey(Key('map_q_badge_${tentacleQ.id}'));
+      expect(tentacleBadge, findsOneWidget);
+      expect(
+        find.descendant(of: tentacleBadge, matching: find.byIcon(Icons.hub)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: tentacleBadge, matching: find.text('2')),
+        findsOneWidget,
+      );
+
+      // Tentacles marks ONLY the matched landmark, NOT the Seeker's nearest museum
+      expect(
+        find.descendant(of: mapFinder, matching: find.text('Matched Museum')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: mapFinder,
+          matching: find.text('Near Seeker Museum'),
+        ),
+        findsNothing,
+      );
+      expect(find.textContaining('S nearest:'), findsNothing);
+
+      // Terrain layer dropdown opens UPWARDS above its button (clear of Questions panel)
+      final layerBtnFinder = find.byType(TerrainLayerButton);
+      expect(layerBtnFinder, findsOneWidget);
+      final layerBtnRect = tester.getRect(layerBtnFinder);
+      final questionsBarRect = tester.getRect(
+        find.ancestor(of: find.text('Radar'), matching: find.byType(Card)).first,
+      );
+      await tester.tap(layerBtnFinder);
+      await tester.pumpAndSettle();
+      final seaLevelMenuItem = find.text('Sea Level');
+      expect(seaLevelMenuItem, findsOneWidget);
+      final menuItemRect = tester.getRect(seaLevelMenuItem);
+      expect(
+        menuItemRect.bottom,
+        lessThanOrEqualTo(layerBtnRect.top + 1.0),
+        reason: 'Layer dropdown must open upwards above the TerrainLayerButton',
+      );
+      expect(
+        menuItemRect.bottom,
+        lessThanOrEqualTo(questionsBarRect.top),
+        reason: 'Layer dropdown must not overlap the bottom questions panel',
+      );
+      // Dismiss popup menu
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      // Switch to Questions tab and verify bottom-right [Locate][Delete] layout & jump-to-pin
+      await tester.tap(find.text('Questions'));
+      await tester.pumpAndSettle();
+
+      final locateRadar = find.byKey(Key('locate_question_${radarQ.id}'));
+      final deleteRadar = find.byKey(Key('delete_question_${radarQ.id}'));
+      expect(locateRadar, findsOneWidget);
+      expect(deleteRadar, findsOneWidget);
+      // Photo question has Delete but no GPS locate button
+      expect(find.byKey(Key('locate_question_${photoQ.id}')), findsNothing);
+      expect(find.byKey(Key('delete_question_${photoQ.id}')), findsOneWidget);
+
+      final locateRect = tester.getRect(locateRadar);
+      final deleteRect = tester.getRect(deleteRadar);
+      final titleRect = tester.getRect(find.text(radarQ.popupTitle));
+      expect(
+        locateRect.right,
+        lessThanOrEqualTo(deleteRect.left + 1.0),
+        reason: 'GPS locate button must be directly to the left of Delete',
+      );
+      expect(
+        deleteRect.top,
+        greaterThan(titleRect.top),
+        reason: 'Delete button must be at the bottom-right below the title row',
+      );
+
+      // Tapping GPS locate switches back to Map tab and centers on radarPos
+      await tester.tap(locateRadar);
+      await tester.pumpAndSettle();
+      expect(latestMapCenter, isNotNull);
+      expect(latestMapCenter!.latitude, closeTo(radarPos.latitude, 1e-5));
+      expect(latestMapCenter!.longitude, closeTo(radarPos.longitude, 1e-5));
+      expect(find.byKey(const Key('mock_ux_map_stack')), findsOneWidget);
+
+      controller.dispose();
+    },
+  );
 }
 
 class _MockBackgroundLocationService extends _FakeLocationService {

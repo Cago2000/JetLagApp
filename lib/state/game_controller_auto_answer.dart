@@ -37,14 +37,39 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
           clearAnswerWait: clearAnswerWait,
         );
       case MeasuringQuestion m:
+        final isSeaLevel = m.category == MeasuringCategory.seaLevel;
+        final isBorder = m.category == MeasuringCategory.border;
+        final isWater = m.category == MeasuringCategory.coastlineOrWater;
+        final landmarks = (!isSeaLevel && !isBorder && !isWater)
+            ? (m.landmarks.isNotEmpty
+                ? m.landmarks
+                : (m.category == MeasuringCategory.railStation
+                    ? [for (final s in _activeGame.activeStations) s.location]
+                    : [
+                        for (final l in _activeGame.landmarksForCategory(m.category))
+                          l.location,
+                      ]))
+            : const <GeoPoint>[];
+        final borders = isBorder
+            ? (m.borderPolygons.isNotEmpty
+                ? m.borderPolygons
+                : _activeGame.effectiveRegionPolygons)
+            : const <List<GeoPoint>>[];
+        final water = isWater
+            ? (m.waterPolylines.isNotEmpty
+                ? m.waterPolylines
+                : _activeGame.allWaterPolylines)
+            : const <List<GeoPoint>>[];
         final eval = AutoAnswerEngine.evaluateMeasuring(
           seekerPosition: m.seekerPosition,
           hiderPosition: hiderPos,
-          landmarks: m.landmarks,
-          borderPolygons: m.borderPolygons,
-          waterPolylines: m.waterPolylines,
-          seekerElevationMeters: m.seekerElevationMeters,
-          elevationGrid: m.elevationGrid ?? _activeGame.elevationGrid,
+          landmarks: landmarks,
+          borderPolygons: borders,
+          waterPolylines: water,
+          seekerElevationMeters: isSeaLevel ? m.seekerElevationMeters : null,
+          elevationGrid: isSeaLevel
+              ? (m.elevationGrid ?? _activeGame.elevationGrid)
+              : null,
         );
         if (eval == null) return q;
         return m.copyWith(
@@ -987,17 +1012,6 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     );
   }
 
-  void _forceCancelPendingQuestionNotification(String questionId) {
-    _armedPushActionByQuestion.remove(questionId);
-    final id = _activePendingNotificationIds.remove(questionId);
-    _notifiedHeldGpsQuestionIds.remove(questionId);
-    unawaited(
-      _notificationService.cancel(
-        id ?? GameController.pendingQuestionNotificationId(questionId),
-      ),
-    );
-  }
-
   @override
   void _reconcilePendingQuestionNotifications({
     bool restoreMissingForHider = false,
@@ -1263,13 +1277,13 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
       }).toList();
       _hiderPreviewPendingQuestionIds.remove(questionId);
       _notifiedHiderAnswerIds.add(questionId);
-      _forceCancelPendingQuestionNotification(questionId);
+      _cancelPendingQuestionNotification(questionId);
       await _updateActiveGame(
         _activeGame.copyWith(
           questions: updated,
           questionTimer: _nextTimerForQuestions(updated),
         ),
-        recompute: true,
+        recompute: false,
       );
       _syncTicker();
       _reconcilePendingQuestionNotifications();
@@ -1306,7 +1320,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     }).toList();
     _hiderPreviewPendingQuestionIds.remove(questionId);
     _notifiedHiderAnswerIds.add(questionId);
-    _forceCancelPendingQuestionNotification(questionId);
+    _cancelPendingQuestionNotification(questionId);
     await _updateActiveGame(
       _activeGame.copyWith(
         questions: updated,
@@ -1328,8 +1342,52 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
   static final math.Random _randomizeRng = math.Random();
 
   @override
-  bool canRandomizeQuestion(TrackedQuestion question) =>
-      _buildRandomizedCandidates(question).isNotEmpty;
+  bool canRandomizeQuestion(TrackedQuestion question) {
+    final game = _activeGame;
+    switch (question) {
+      case RadarQuestion r:
+        return game.enabledRadarPresetsMeters.any(
+          (radius) =>
+              (radius - r.radiusMeters).abs() > 1.0 ||
+              r.costKey == TrackedQuestion.customRadarCostKey,
+        );
+      case ThermometerQuestion _:
+        return false;
+      case MeasuringQuestion m:
+        return game.availableMeasuringCategories.any((cat) => cat != m.category);
+      case MatchingQuestion m:
+        final seeker = effectiveSeekerGroupLocation ?? m.seekerPosition;
+        for (final isCity in const [false, true]) {
+          final hasData = isCity
+              ? game.hasCityMatchingData
+              : game.hasDistrictMatchingData;
+          final costKey = isCity
+              ? TrackedQuestion.cityMatchingCostKey()
+              : TrackedQuestion.districtMatchingCostKey();
+          if (hasData && m.costKey != costKey) {
+            final boundary = isCity
+                ? findCityForPoint(seeker)
+                : findDistrictForPoint(seeker);
+            if (boundary != null) return true;
+          }
+        }
+        if (game.hasStationNameLengthMatchingData &&
+            m.costKey != TrackedQuestion.stationNameLengthMatchingCostKey()) {
+          return true;
+        }
+        for (final cat in game.availableMatchingLandmarkCategories) {
+          if (TrackedQuestion.landmarkMatchingCostKey(cat) == m.costKey) {
+            continue;
+          }
+          if (game.landmarksForCategory(cat).isNotEmpty) return true;
+        }
+        return false;
+      case TentacleQuestion t:
+        return game.availableTentacleCategories.any((cat) => cat != t.category);
+      case PhotoQuestion p:
+        return game.enabledPhotoCategories.any((cat) => cat != p.category);
+    }
+  }
 
   List<TrackedQuestion Function(int? waitMs, GeoPoint? hiderPos)>
       _buildRandomizedCandidates(TrackedQuestion original) {
@@ -1374,32 +1432,32 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
         final seeker = effectiveSeekerGroupLocation ?? m.seekerPosition;
         for (final cat in game.availableMeasuringCategories) {
           if (cat == m.category) continue;
-          final landmarks = game
-              .landmarksForCategory(cat)
-              .map((p) => p.location)
-              .toList();
-          final borders = cat == MeasuringCategory.border
-              ? game.effectiveRegionPolygons
-              : const <List<GeoPoint>>[];
-          final water = cat == MeasuringCategory.coastlineOrWater
-              ? game.allWaterPolylines
-              : const <List<GeoPoint>>[];
-          final grid =
-              cat == MeasuringCategory.seaLevel ? game.elevationGrid : null;
-          final sElev = cat == MeasuringCategory.seaLevel
-              ? grid?.sampleMeters(seeker)
-              : null;
-          final seaPolys = (cat == MeasuringCategory.seaLevel &&
-                  grid != null &&
-                  grid.isValid &&
-                  sElev != null)
-              ? MapGeometryEngine.buildElevationContourPolygons(
-                  grid: grid,
-                  thresholdMeters: sElev,
-                  clipPolygons: game.effectiveRegionPolygons,
-                )
-              : const <GeoPolygon>[];
           builders.add((waitMs, hiderPos) {
+            final landmarks = cat == MeasuringCategory.railStation &&
+                    game.landmarksForCategory(cat).isEmpty
+                ? game.activeStations.map((s) => s.location).toList()
+                : game.landmarksForCategory(cat).map((p) => p.location).toList();
+            final borders = cat == MeasuringCategory.border
+                ? game.effectiveRegionPolygons
+                : const <List<GeoPoint>>[];
+            final water = cat == MeasuringCategory.coastlineOrWater
+                ? game.allWaterPolylines
+                : const <List<GeoPoint>>[];
+            final grid =
+                cat == MeasuringCategory.seaLevel ? game.elevationGrid : null;
+            final sElev = cat == MeasuringCategory.seaLevel
+                ? grid?.sampleMeters(seeker)
+                : null;
+            final seaPolys = (cat == MeasuringCategory.seaLevel &&
+                    grid != null &&
+                    grid.isValid &&
+                    sElev != null)
+                ? MapGeometryEngine.buildElevationContourPolygons(
+                    grid: grid,
+                    thresholdMeters: sElev,
+                    clipPolygons: game.effectiveRegionPolygons,
+                  )
+                : const <GeoPolygon>[];
             final eval = hiderPos == null
                 ? null
                 : AutoAnswerEngine.evaluateMeasuring(
@@ -1439,29 +1497,32 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
           final costKey = isCity
               ? TrackedQuestion.cityMatchingCostKey()
               : TrackedQuestion.districtMatchingCostKey();
-          final boundary =
-              isCity ? findCityForPoint(seeker) : findDistrictForPoint(seeker);
-          if (hasData && boundary != null && m.costKey != costKey) {
-            builders.add((waitMs, hiderPos) {
-              final isSame = hiderPos != null &&
-                  boundary.points.length >= 3 &&
-                  MapGeometryEngine.isPointInRing(hiderPos, boundary.points);
-              return MatchingQuestion(
-                id: _uuid.v4(),
-                createdAt: createdAt,
-                isActive: true,
-                seekerPosition: seeker,
-                landmarks: const [],
-                category: MeasuringCategory.custom,
-                isSame: isSame,
-                districtName: boundary.name,
-                districtPolygon: List<GeoPoint>.from(boundary.points),
-                isCityMatch: isCity,
-                answerAvailableAtEpochMs: waitMs,
-                isAwaitingHiderGps: hiderPos == null,
-                isRandomizedReplacement: true,
-              );
-            });
+          if (hasData && m.costKey != costKey) {
+            final boundary = isCity
+                ? findCityForPoint(seeker)
+                : findDistrictForPoint(seeker);
+            if (boundary != null) {
+              builders.add((waitMs, hiderPos) {
+                final isSame = hiderPos != null &&
+                    boundary.points.length >= 3 &&
+                    MapGeometryEngine.isPointInRing(hiderPos, boundary.points);
+                return MatchingQuestion(
+                  id: _uuid.v4(),
+                  createdAt: createdAt,
+                  isActive: true,
+                  seekerPosition: seeker,
+                  landmarks: const [],
+                  category: MeasuringCategory.custom,
+                  isSame: isSame,
+                  districtName: boundary.name,
+                  districtPolygon: List<GeoPoint>.from(boundary.points),
+                  isCityMatch: isCity,
+                  answerAvailableAtEpochMs: waitMs,
+                  isAwaitingHiderGps: hiderPos == null,
+                  isRandomizedReplacement: true,
+                );
+              });
+            }
           }
         }
         if (game.hasStationNameLengthMatchingData &&
@@ -1500,8 +1561,8 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
           }
           final pins = game.landmarksForCategory(cat);
           if (pins.isEmpty) continue;
-          final locs = pins.map((p) => p.location).toList();
           builders.add((waitMs, hiderPos) {
+            final locs = pins.map((p) => p.location).toList();
             final eval = hiderPos == null
                 ? null
                 : AutoAnswerEngine.evaluateMatchingLandmark(
@@ -1527,11 +1588,11 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
         final seeker = effectiveSeekerGroupLocation ?? t.seekerPosition;
         for (final cat in game.availableTentacleCategories) {
           if (cat == t.category) continue;
-          final inRange =
-              tentacleCandidatesInRange(seekerPosition: seeker, category: cat);
-          final locs = inRange.map((p) => p.location).toList();
-          final names = inRange.map((p) => p.name).toList();
           builders.add((waitMs, hiderPos) {
+            final inRange =
+                tentacleCandidatesInRange(seekerPosition: seeker, category: cat);
+            final locs = inRange.map((p) => p.location).toList();
+            final names = inRange.map((p) => p.name).toList();
             final eval = hiderPos == null
                 ? null
                 : AutoAnswerEngine.evaluateTentacles(
@@ -1605,15 +1666,15 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
         clearAnswerWait: true,
       );
     }).toList();
-    _hiderPreviewPendingQuestionIds.remove(questionId);
-    _forceCancelPendingQuestionNotification(questionId);
+    final wasPreviewed = _hiderPreviewPendingQuestionIds.remove(questionId);
+    _cancelPendingQuestionNotification(questionId);
     await _updateActiveGame(
       _activeGame.copyWith(
         questions: updated,
         vetoTokens: (_activeGame.vetoTokens - 1).clamp(0, 99),
         questionTimer: _nextTimerForQuestions(updated),
       ),
-      recompute: true,
+      recompute: wasPreviewed,
     );
     _syncTicker();
     _reconcilePendingQuestionNotifications();
@@ -1664,8 +1725,8 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
       replacement,
     ];
 
-    _hiderPreviewPendingQuestionIds.remove(questionId);
-    _forceCancelPendingQuestionNotification(questionId);
+    final wasPreviewed = _hiderPreviewPendingQuestionIds.remove(questionId);
+    _cancelPendingQuestionNotification(questionId);
     _notifiedHiderQuestionIds.add(replacement.id);
 
     final waitSeconds = replacement is PhotoQuestion
@@ -1686,7 +1747,8 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
         randomizeTokens: (_activeGame.randomizeTokens - 1).clamp(0, 99),
         questionTimer: nextTimer,
       ),
-      recompute: true,
+      recompute: wasPreviewed ||
+          (replacement is! PhotoQuestion && !replacement.isWaitingForAnswer),
     );
     _syncTicker();
     if (replacement.isWaitingForAnswer) {
@@ -1707,7 +1769,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     if (isCursedQuestionBlocked) return;
     _draftQuestionNotes.remove(question.type);
     final prevQuestions = _activeGame.questions;
-    final nextUndo = _pushHistorySnapshot(
+    final nextUndo = _pushBoundedHistory(
       _activeGame.undoQuestionHistory,
       prevQuestions,
     );
@@ -1730,7 +1792,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
         redoQuestionHistory: const [],
         questionTimer: nextTimer,
       ),
-      recompute: true,
+      recompute: question is! PhotoQuestion && !question.isWaitingForAnswer,
     );
     _activeTool = MapPlacementTool.none;
     _syncTicker();
@@ -1743,19 +1805,6 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
       await _publishQuestionsToLobby();
     }
     notifyListeners();
-  }
-
-  static const int _maxQuestionHistoryEntries = 50;
-
-  List<List<TrackedQuestion>> _pushHistorySnapshot(
-    List<List<TrackedQuestion>> history,
-    List<TrackedQuestion> snapshot,
-  ) {
-    final next = [...history, List<TrackedQuestion>.unmodifiable(snapshot)];
-    if (next.length > _maxQuestionHistoryEntries) {
-      return next.sublist(next.length - _maxQuestionHistoryEntries);
-    }
-    return next;
   }
 
   Future<void> _applyQuestionListChange(
@@ -1806,7 +1855,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
         .toList();
     await _updateActiveGame(
       _activeGame.copyWith(questions: updated),
-      recompute: true,
+      recompute: target is! PhotoQuestion,
     );
     // Only Seekers sync question active toggles to the lobby; Hiders toggle locally.
     if (_activeGame.role != PlayerRole.hider) {
@@ -1819,7 +1868,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
   Future<void> removeQuestion(String id) async {
     if (_activeGame.role == PlayerRole.hider) return;
     if (!_activeGame.questions.any((q) => q.id == id)) return;
-    final nextUndo = _pushHistorySnapshot(
+    final nextUndo = _pushBoundedHistory(
       _activeGame.undoQuestionHistory,
       _activeGame.questions,
     );
@@ -1838,7 +1887,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     if (undo.isNotEmpty) {
       final restored = undo.last;
       final nextUndo = undo.sublist(0, undo.length - 1);
-      final nextRedo = _pushHistorySnapshot(
+      final nextRedo = _pushBoundedHistory(
         _activeGame.redoQuestionHistory,
         _activeGame.questions,
       );
@@ -1850,7 +1899,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
       return;
     }
     if (_activeGame.questions.isEmpty) return;
-    final nextRedo = _pushHistorySnapshot(
+    final nextRedo = _pushBoundedHistory(
       _activeGame.redoQuestionHistory,
       _activeGame.questions,
     );
@@ -1869,7 +1918,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     if (redo.isEmpty) return;
     final restored = redo.last;
     final nextRedo = redo.sublist(0, redo.length - 1);
-    final nextUndo = _pushHistorySnapshot(
+    final nextUndo = _pushBoundedHistory(
       _activeGame.undoQuestionHistory,
       _activeGame.questions,
     );
@@ -1883,7 +1932,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
   Future<void> clearAllQuestions() async {
     if (_activeGame.role == PlayerRole.hider) return;
     if (_activeGame.questions.isEmpty) return;
-    final nextUndo = _pushHistorySnapshot(
+    final nextUndo = _pushBoundedHistory(
       _activeGame.undoQuestionHistory,
       _activeGame.questions,
     );

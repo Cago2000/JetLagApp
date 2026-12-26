@@ -11,7 +11,7 @@ import '../state/game_controller.dart';
 import 'debug_menu_sheet.dart';
 import 'fast_map_layers.dart';
 import 'lobby_sheet.dart';
-import 'map_hud_widgets.dart';
+import 'ui_kit.dart';
 import 'map_overlays_builder.dart';
 import 'map_tracker_tab.dart';
 import 'question_sheets/question_sheet_common.dart';

@@ -2169,13 +2169,16 @@ void main() {
 
       final q = controller.activeGame.questions.single as MeasuringQuestion;
       expect(q.isSeaLevelMeasuring, isTrue);
-      expect(q.answerLabel, 'LOWER');
+      expect(q.answerLabel, 'LOWER than ${q.seekerElevationMeters!.round()} m');
       expect(q.seaLevelPolygons, isNotEmpty);
 
       // Question JSON round-trip preserves seekerElevationMeters & compact seaLevelPolygons
       final decoded = TrackedQuestion.fromJson(q.toJson()) as MeasuringQuestion;
       expect(decoded.isSeaLevelMeasuring, isTrue);
-      expect(decoded.answerLabel, 'LOWER');
+      expect(
+        decoded.answerLabel,
+        'LOWER than ${q.seekerElevationMeters!.round()} m',
+      );
       expect(decoded.seekerElevationMeters, closeTo(400, 2));
       expect(decoded.seaLevelPolygons, isNotEmpty);
 
@@ -2191,9 +2194,10 @@ void main() {
       );
       expect(furtherEval, isNotNull);
       expect(furtherEval!.isCloser, isFalse);
+      final higherQ = controller.activeGame.questions.last as MeasuringQuestion;
       expect(
-        (controller.activeGame.questions.last as MeasuringQuestion).answerLabel,
-        'HIGHER',
+        higherQ.answerLabel,
+        'HIGHER than ${higherQ.seekerElevationMeters!.round()} m',
       );
 
       // GameTransferService preserves elevationGrid in setup templates

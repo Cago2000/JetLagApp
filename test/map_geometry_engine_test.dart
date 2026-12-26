@@ -583,10 +583,10 @@ void main() {
       );
       expect(lowerQ.isSeaLevelMeasuring, isTrue);
       expect(lowerQ.title, 'Measuring: Sea Level');
-      expect(lowerQ.answerLabel, 'LOWER');
-      expect(lowerQ.positiveAnswerLabel, 'LOWER');
-      expect(lowerQ.negativeAnswerLabel, 'HIGHER');
-      expect(lowerQ.summary, contains('Lower'));
+      expect(lowerQ.answerLabel, 'LOWER than 500 m');
+      expect(lowerQ.positiveAnswerLabel, 'LOWER than 500 m');
+      expect(lowerQ.negativeAnswerLabel, 'HIGHER than 500 m');
+      expect(lowerQ.summary, contains('LOWER than 500 m'));
 
       final lowerRes = MapGeometryEngine.analyze(
         gameAreaOuter: squareArea,
@@ -603,7 +603,7 @@ void main() {
       );
 
       final higherQ = lowerQ.copyWith(positiveOutcome: false);
-      expect(higherQ.answerLabel, 'HIGHER');
+      expect(higherQ.answerLabel, 'HIGHER than 500 m');
       final higherRes = MapGeometryEngine.analyze(
         gameAreaOuter: squareArea,
         questions: [higherQ],

@@ -3,7 +3,6 @@ import 'package:material_ui/material_ui.dart';
 import '../models/game_models.dart';
 import '../models/question_models.dart';
 import '../state/game_controller.dart';
-import 'map_hud_widgets.dart';
 import 'ui_kit.dart';
 
 /// User-facing visual settings tab.
@@ -457,17 +456,12 @@ class _SyncServerSettingsCardState extends State<SyncServerSettingsCard> {
 
   Future<void> _saveUrl([String? overrideValue]) async {
     final raw = overrideValue ?? _urlController.text;
-    final cleaned = raw.trim().replaceAll(RegExp(r'/+$'), '');
-    if (cleaned.isNotEmpty) {
-      final parsed = Uri.tryParse(cleaned);
-      final validScheme =
-          parsed != null && (parsed.scheme == 'https' || parsed.scheme == 'http');
-      if (!validScheme || parsed.host.trim().isEmpty) {
-        setState(() {
-          _validationError = 'Enter a valid https:// Firebase Database URL.';
-        });
-        return;
-      }
+    final cleaned = GameController.normalizeRelayUrlInput(raw);
+    if (!GameController.isValidRelayUrlInput(cleaned)) {
+      setState(() {
+        _validationError = 'Enter a valid https:// Firebase Database URL.';
+      });
+      return;
     }
     setState(() => _validationError = null);
     await widget.controller.setDefaultRelayBaseUrl(cleaned);

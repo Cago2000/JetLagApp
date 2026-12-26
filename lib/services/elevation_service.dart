@@ -484,9 +484,13 @@ class ElevationService {
     }
     if (coords.isEmpty) return null;
 
-    // Fetch tiles in parallel batches of 8 for fast loading without flooding.
-    final tiles = <String, Float32List>{};
+    // Fetch tiles in parallel batches of 8 into a dense 2D array to avoid
+    // String map-key allocations across the 160x160 grid sampling loop.
+    final tileCols = xEnd - xStart + 1;
+    final tileRows = yEnd - yStart + 1;
+    final denseTiles = List<Float32List?>.filled(tileCols * tileRows, null);
     final n = 1 << z;
+    final nDouble = n.toDouble();
     const concurrency = 8;
     for (var i = 0; i < coords.length; i += concurrency) {
       final end = math.min(i + concurrency, coords.length);
@@ -497,10 +501,22 @@ class ElevationService {
       for (var j = 0; j < batch.length; j++) {
         final raster = results[j];
         if (raster == null) return null;
-        final safeX = ((batch[j].$1 % n) + n) % n;
-        final safeY = batch[j].$2.clamp(0, n - 1);
-        tiles['$z/$safeX/$safeY'] = raster;
+        final idx = (batch[j].$2 - yStart) * tileCols + (batch[j].$1 - xStart);
+        denseTiles[idx] = raster;
       }
+    }
+
+    double? sampleDensePixel(int px, int py) {
+      final tx = px ~/ _tilePixelSize;
+      final ty = py ~/ _tilePixelSize;
+      final cx = tx - xStart;
+      final cy = ty - yStart;
+      if (cx < 0 || cx >= tileCols || cy < 0 || cy >= tileRows) return null;
+      final tile = denseTiles[cy * tileCols + cx];
+      if (tile == null) return null;
+      final lx = (px - tx * _tilePixelSize).clamp(0, 255);
+      final ly = (py - ty * _tilePixelSize).clamp(0, 255);
+      return tile[ly * _tilePixelSize + lx];
     }
 
     // Choose grid dimensions targeting ~10m spacing, capped at maxContourGridDim
@@ -530,11 +546,32 @@ class ElevationService {
 
     final raw = Float32List(rows * cols);
     for (var r = 0; r < rows; r++) {
-      final lat = minLat + r * dLat;
+      final lat = (minLat + r * dLat).clamp(-85.0511, 85.0511);
+      final latRad = lat * math.pi / 180.0;
+      final fracY = (1.0 -
+              math.log(math.tan(latRad) + 1.0 / math.cos(latRad)) / math.pi) /
+          2.0 *
+          nDouble;
+      final gy = fracY * _tilePixelSize - 0.5;
+      final y0 = gy.floor();
+      final fy = gy - y0;
+      final y1 = (y0 + 1).clamp(0, n * _tilePixelSize - 1);
+      final safeY0 = y0.clamp(0, n * _tilePixelSize - 1);
+
       for (var c = 0; c < cols; c++) {
         final lng = minLng + c * dLng;
-        final v = _sampleCachedTiles(lat, lng, z, tiles);
-        if (v == null || !v.isFinite) return null;
+        final gx = ((lng + 180.0) / 360.0 * nDouble) * _tilePixelSize - 0.5;
+        final x0 = gx.floor();
+        final fx = gx - x0;
+        final v00 = sampleDensePixel(x0, safeY0);
+        if (v00 == null || !v00.isFinite) return null;
+        final v10 = sampleDensePixel(x0 + 1, safeY0) ?? v00;
+        final v01 = sampleDensePixel(x0, y1) ?? v00;
+        final v11 = sampleDensePixel(x0 + 1, y1) ?? v00;
+        final top = v00 + (v10 - v00) * fx;
+        final bottom = v01 + (v11 - v01) * fx;
+        final v = top + (bottom - top) * fy;
+        if (!v.isFinite) return null;
         raw[r * cols + c] = v;
       }
     }

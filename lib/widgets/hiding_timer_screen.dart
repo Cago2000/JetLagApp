@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../state/game_controller.dart';
-import 'map_hud_widgets.dart';
 import 'ui_kit.dart';
 
 /// Full-screen hiding period countdown displayed after Start Game, featuring a

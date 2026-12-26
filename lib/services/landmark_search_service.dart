@@ -535,27 +535,17 @@ class LandmarkSearchService {
         GeoPoint(box.maxLat, box.minLng),
       ];
 
-  static GeoPoint _centroidOfPolygons(List<List<GeoPoint>> polygons) {
-    var sumLat = 0.0;
-    var sumLng = 0.0;
-    var count = 0;
-    for (final poly in polygons) {
-      for (final p in poly) {
-        sumLat += p.latitude;
-        sumLng += p.longitude;
-        count++;
-      }
-    }
-    if (count == 0) return const GeoPoint(0, 0);
-    return GeoPoint(sumLat / count, sumLng / count);
-  }
+  static GeoPoint _centroidOfPolygons(List<List<GeoPoint>> polygons) =>
+      GeoMath.polygonsCentroid(polygons);
+
+  static final RegExp _waterIdSanitizer = RegExp(r'[^a-z0-9]+');
 
   static List<LandmarkPin> _dedupeFilterAndSort(
     List<LandmarkPin> pins, {
     required List<List<GeoPoint>> validPolygons,
     required GeoPoint sortOrigin,
   }) {
-    final deduped = <LandmarkPin>[];
+    final deduped = <({LandmarkPin pin, String normName, double distFromOrigin})>[];
     for (final pin in pins) {
       if (validPolygons.isNotEmpty &&
           !validPolygons.any(
@@ -565,22 +555,30 @@ class LandmarkSearchService {
       }
 
       final norm = pin.name.toLowerCase().trim();
-      final duplicate = deduped.any((existing) {
-        final dist = GeoMath.haversineMeters(existing.location, pin.location);
-        if (existing.name.toLowerCase().trim() == norm && dist < 250) {
-          return true;
+      var duplicate = false;
+      for (final existing in deduped) {
+        // Fast degree-delta reject (~330 m in lat, >= 250 m in lng up to ~48°).
+        final dLat = (existing.pin.location.latitude - pin.location.latitude).abs();
+        if (dLat > 0.003) continue;
+        final dLng =
+            (existing.pin.location.longitude - pin.location.longitude).abs();
+        if (dLng > 0.006) continue;
+        final dist = GeoMath.haversineMeters(existing.pin.location, pin.location);
+        if ((existing.normName == norm && dist < 250) || dist < 50) {
+          duplicate = true;
+          break;
         }
-        return dist < 50;
-      });
+      }
       if (!duplicate) {
-        deduped.add(pin);
+        deduped.add((
+          pin: pin,
+          normName: norm,
+          distFromOrigin: GeoMath.haversineMeters(sortOrigin, pin.location),
+        ));
       }
     }
-    deduped.sort(
-      (a, b) => GeoMath.haversineMeters(sortOrigin, a.location)
-          .compareTo(GeoMath.haversineMeters(sortOrigin, b.location)),
-    );
-    return deduped;
+    deduped.sort((a, b) => a.distFromOrigin.compareTo(b.distFromOrigin));
+    return [for (final entry in deduped) entry.pin];
   }
 
   /// Fetches coastlines, lakes, reservoirs, canals, and major rivers inside or
@@ -759,7 +757,7 @@ class LandmarkSearchService {
       if (entry.value.lines.isEmpty) continue;
       features.add(
         WaterFeature(
-          id: 'water_${idx++}_${entry.key.replaceAll(RegExp(r'[^a-z0-9]+'), '_')}',
+          id: 'water_${idx++}_${entry.key.replaceAll(_waterIdSanitizer, '_')}',
           name: entry.value.name,
           polylines: entry.value.lines,
         ),

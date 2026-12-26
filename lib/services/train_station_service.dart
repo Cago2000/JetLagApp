@@ -467,43 +467,67 @@ class TrainStationService {
     );
   }
 
+  static final RegExp _xmlAttrPattern =
+      RegExp(r'''(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)')''');
+  static final RegExp _xmlRemarkPattern =
+      RegExp(r'<remark>([\s\S]*?)</remark>', caseSensitive: false);
+  static final RegExp _xmlParagraphPattern =
+      RegExp(r'<p>([\s\S]*?)</p>', caseSensitive: false);
+  static final RegExp _htmlTagPattern = RegExp(r'<[^>]+>');
+  static final RegExp _whitespacePattern = RegExp(r'\s+');
+
   static List<TrainStation> _dedupeAndSort(List<_ParsedCandidate> candidates) {
     // Deduplicate: OSM often maps both a station node and a building/area way/relation.
     final deduped = <_ParsedCandidate>[];
+    final byId = <String, int>{};
+    final byNormName = <String, List<int>>{};
+
     for (final candidate in candidates) {
-      final normName = candidate.station.name.toLowerCase().trim();
-      final existingIdx = deduped.indexWhere((existing) {
-        if (existing.station.id == candidate.station.id) return true;
-        if (!candidate.hasExplicitName || !existing.hasExplicitName) {
-          return false;
+      var existingIdx = byId[candidate.station.id] ?? -1;
+      final normName = candidate.hasExplicitName
+          ? candidate.station.name.toLowerCase().trim()
+          : '';
+      if (existingIdx == -1 && candidate.hasExplicitName) {
+        final sameNameIndices = byNormName[normName];
+        if (sameNameIndices != null) {
+          for (final idx in sameNameIndices) {
+            final existing = deduped[idx];
+            if (GeoMath.haversineMeters(
+                  existing.station.location,
+                  candidate.station.location,
+                ) <
+                300.0) {
+              existingIdx = idx;
+              break;
+            }
+          }
         }
-        if (existing.station.name.toLowerCase().trim() != normName) {
-          return false;
-        }
-        return GeoMath.haversineMeters(
-              existing.station.location,
-              candidate.station.location,
-            ) <
-            300.0;
-      });
+      }
 
       if (existingIdx == -1) {
+        final newIdx = deduped.length;
         deduped.add(candidate);
+        byId[candidate.station.id] = newIdx;
+        if (candidate.hasExplicitName) {
+          byNormName.putIfAbsent(normName, () => <int>[]).add(newIdx);
+        }
       } else if (_candidateScore(candidate) >
           _candidateScore(deduped[existingIdx])) {
         deduped[existingIdx] = candidate;
+        byId[candidate.station.id] = existingIdx;
       }
     }
 
-    final result = deduped.map((c) => c.station).toList()
-      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-    return result;
+    final keyed = [
+      for (final c in deduped)
+        (station: c.station, sortKey: c.station.name.toLowerCase()),
+    ]..sort((a, b) => a.sortKey.compareTo(b.sortKey));
+    return [for (final k in keyed) k.station];
   }
 
   static Map<String, String> _parseXmlAttributes(String raw) {
     final result = <String, String>{};
-    final attrPattern = RegExp(r'''(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)')''');
-    for (final m in attrPattern.allMatches(raw)) {
+    for (final m in _xmlAttrPattern.allMatches(raw)) {
       final key = m.group(1);
       final val = m.group(2) ?? m.group(3);
       if (key != null && val != null) {
@@ -522,13 +546,11 @@ class TrainStationService {
 
   static String? _extractXmlOrHtmlMessage(String body) {
     if (!body.startsWith('<')) return null;
-    final remarkMatch =
-        RegExp(r'<remark>([\s\S]*?)</remark>', caseSensitive: false)
-            .firstMatch(body);
+    final remarkMatch = _xmlRemarkPattern.firstMatch(body);
     if (remarkMatch != null) {
       return _stripTags(remarkMatch.group(1) ?? '');
     }
-    final pMatches = RegExp(r'<p>([\s\S]*?)</p>', caseSensitive: false)
+    final pMatches = _xmlParagraphPattern
         .allMatches(body)
         .map((m) => _stripTags(m.group(1) ?? ''))
         .where((t) => t.isNotEmpty)
@@ -540,8 +562,8 @@ class TrainStationService {
   }
 
   static String _stripTags(String raw) =>
-      _unescapeXml(raw.replaceAll(RegExp(r'<[^>]+>'), ' '))
-          .replaceAll(RegExp(r'\s+'), ' ')
+      _unescapeXml(raw.replaceAll(_htmlTagPattern, ' '))
+          .replaceAll(_whitespacePattern, ' ')
           .trim();
 
   static int _candidateScore(_ParsedCandidate c) {
@@ -926,8 +948,23 @@ class TrainStationService {
     List<GeoPoint> points,
     List<List<GeoPoint>> polygons,
   ) {
-    bool isInside(GeoPoint pt) =>
-        polygons.any((poly) => MapGeometryEngine.isPointInRing(pt, poly));
+    final bboxes = [for (final poly in polygons) GeoMath.ringBBox(poly)];
+    bool isInside(GeoPoint pt) {
+      final lat = pt.latitude;
+      final lng = pt.longitude;
+      for (var i = 0; i < polygons.length; i++) {
+        final bb = bboxes[i];
+        if (bb != null &&
+            (lat < bb.minLat ||
+                lat > bb.maxLat ||
+                lng < bb.minLng ||
+                lng > bb.maxLng)) {
+          continue;
+        }
+        if (GeoMath.isPointInRing(pt, polygons[i])) return true;
+      }
+      return false;
+    }
 
     final insideFlags = [for (final p in points) isInside(p)];
     final result = <List<GeoPoint>>[];

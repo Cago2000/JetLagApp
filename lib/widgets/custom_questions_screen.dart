@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/game_models.dart';
 import '../models/question_models.dart';
 import '../state/game_controller.dart';
-import 'map_hud_widgets.dart';
+import 'ui_kit.dart';
 
 /// Dedicated screen for enabling/disabling individual questions in Custom games.
 class CustomQuestionsScreen extends StatefulWidget {

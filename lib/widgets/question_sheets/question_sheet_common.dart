@@ -3,7 +3,6 @@ import 'package:material_ui/material_ui.dart';
 import '../../models/geo_models.dart';
 import '../../models/question_models.dart';
 import '../../state/game_controller.dart';
-import '../map_hud_widgets.dart';
 import '../ui_kit.dart';
 export '../ui_kit.dart' show KeyboardInsetSpacer, questionSheetBottomPadding;
 

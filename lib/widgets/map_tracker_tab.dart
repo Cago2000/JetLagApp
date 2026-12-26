@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart' hide Path;
 import 'package:material_ui/material_ui.dart';
@@ -34,10 +37,12 @@ class MapTrackerTab extends StatefulWidget {
     super.key,
     required this.controller,
     this.mapBuilder,
+    this.focusRequestListenable,
   });
 
   final GameController controller;
   final MapCanvasBuilder? mapBuilder;
+  final ValueListenable<({GeoPoint point, int seq})?>? focusRequestListenable;
 
   @override
   State<MapTrackerTab> createState() => _MapTrackerTabState();
@@ -52,6 +57,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
   final MapController _mapController = MapController();
   final ValueNotifier<double> _mapRotationNotifier = ValueNotifier<double>(0.0);
   LatLng _cameraCenter = _defaultCenter;
+  GeoPoint? _pendingFocusPoint;
   bool _hasAutoCentered = false;
   bool _mapReady = false;
   bool _mockGpsExpanded = false;
@@ -76,16 +82,43 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
   @override
   void initState() {
     super.initState();
+    widget.focusRequestListenable?.addListener(_onFocusRequest);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _autoCenterIfReady();
     });
   }
 
   @override
+  void didUpdateWidget(covariant MapTrackerTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusRequestListenable != widget.focusRequestListenable) {
+      oldWidget.focusRequestListenable?.removeListener(_onFocusRequest);
+      widget.focusRequestListenable?.addListener(_onFocusRequest);
+    }
+  }
+
+  @override
   void dispose() {
+    widget.focusRequestListenable?.removeListener(_onFocusRequest);
     _mapRotationNotifier.dispose();
     _mapController.dispose();
     super.dispose();
+  }
+
+  void _onFocusRequest() {
+    final req = widget.focusRequestListenable?.value;
+    if (req == null || !mounted) return;
+    final target = LatLng(req.point.latitude, req.point.longitude);
+    _cameraCenter = target;
+    _hasAutoCentered = true;
+    if (_mapReady) {
+      final zoom = math.max(_mapController.camera.zoom, 15.0);
+      _mapController.move(target, zoom);
+      _pendingFocusPoint = null;
+    } else {
+      _pendingFocusPoint = req.point;
+      setState(() {});
+    }
   }
 
   Future<void> _autoCenterIfReady() async {
@@ -450,7 +483,16 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                           initialZoom: 12.0,
                           onMapReady: () {
                             _mapReady = true;
-                            if (game.hasGameArea) {
+                            final pending = _pendingFocusPoint;
+                            if (pending != null) {
+                              _pendingFocusPoint = null;
+                              final target = LatLng(
+                                pending.latitude,
+                                pending.longitude,
+                              );
+                              _cameraCenter = target;
+                              _mapController.move(target, 15.0);
+                            } else if (game.hasGameArea) {
                               _fitGameArea();
                             }
                           },

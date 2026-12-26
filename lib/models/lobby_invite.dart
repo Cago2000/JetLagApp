@@ -156,15 +156,17 @@ class LobbyInvite {
     );
   }
 
+  static final RegExp _inviteUriPattern = RegExp(
+    r'(?:jetlag|https?)://\S+',
+    caseSensitive: false,
+  );
+
   /// Parses an invite URI from arbitrary user input (returns `null` if [raw] is
   /// just a plain room code rather than an invite link).
   static LobbyInvite? tryParseString(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return null;
-    final match = RegExp(
-      r'(?:jetlag|https?)://\S+',
-      caseSensitive: false,
-    ).firstMatch(trimmed);
+    final match = _inviteUriPattern.firstMatch(trimmed);
     if (match == null) return null;
     final uri = Uri.tryParse(match.group(0)!);
     return uri == null ? null : tryParse(uri);

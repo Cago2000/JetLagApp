@@ -28,8 +28,8 @@ class GeoPoint {
 
   @override
   int get hashCode => Object.hash(
-        latitude.toStringAsFixed(7),
-        longitude.toStringAsFixed(7),
+        latitude.isFinite ? (latitude * 1e7).round() : latitude.hashCode,
+        longitude.isFinite ? (longitude * 1e7).round() : longitude.hashCode,
       );
 
   @override
@@ -218,8 +218,8 @@ class RailTrack {
         'p': [
           for (final p in points)
             [
-              double.parse(p.latitude.toStringAsFixed(5)),
-              double.parse(p.longitude.toStringAsFixed(5)),
+              (p.latitude * 100000.0).round() / 100000.0,
+              (p.longitude * 100000.0).round() / 100000.0,
             ],
         ],
       };
@@ -284,32 +284,45 @@ class ElevationGrid {
 
   int elevationAt(int row, int col) => elevationsMeters[row * cols + col];
 
-  int get minElevationMeters {
-    if (elevationsMeters.isEmpty) return 0;
-    var best = elevationsMeters.first;
-    for (final v in elevationsMeters.skip(1)) {
-      if (v < best) best = v;
+  static final Expando<({int min, int max})> _minMaxCache =
+      Expando<({int min, int max})>('elevationGridMinMax');
+
+  ({int min, int max}) _minMax() {
+    final cached = _minMaxCache[this];
+    if (cached != null) return cached;
+    if (elevationsMeters.isEmpty) {
+      const zero = (min: 0, max: 0);
+      _minMaxCache[this] = zero;
+      return zero;
     }
-    return best;
+    var minV = elevationsMeters.first;
+    var maxV = minV;
+    for (var i = 1; i < elevationsMeters.length; i++) {
+      final v = elevationsMeters[i];
+      if (v < minV) minV = v;
+      if (v > maxV) maxV = v;
+    }
+    final res = (min: minV, max: maxV);
+    _minMaxCache[this] = res;
+    return res;
   }
 
-  int get maxElevationMeters {
-    if (elevationsMeters.isEmpty) return 0;
-    var best = elevationsMeters.first;
-    for (final v in elevationsMeters.skip(1)) {
-      if (v > best) best = v;
-    }
-    return best;
-  }
+  int get minElevationMeters => _minMax().min;
+
+  int get maxElevationMeters => _minMax().max;
 
   /// Bilinearly interpolates elevation in meters at [point], returning `null`
   /// if the grid is invalid or [point] lies outside the grid bounds.
-  double? sampleMeters(GeoPoint point) {
+  double? sampleMeters(GeoPoint point) =>
+      sampleMetersLatLng(point.latitude, point.longitude);
+
+  /// Allocation-free bilinear elevation sampling for raw [lat]/[lng] degrees.
+  double? sampleMetersLatLng(double lat, double lng) {
     if (!isValid) return null;
     final latSpan = maxLat - minLat;
     final lngSpan = maxLng - minLng;
-    final u = (point.latitude - minLat) / latSpan;
-    final v = (point.longitude - minLng) / lngSpan;
+    final u = (lat - minLat) / latSpan;
+    final v = (lng - minLng) / lngSpan;
     if (u < -0.02 || u > 1.02 || v < -0.02 || v > 1.02) return null;
 
     final rf = u.clamp(0.0, 1.0) * (rows - 1);
@@ -319,10 +332,12 @@ class ElevationGrid {
     final fr = rf - r0;
     final fc = cf - c0;
 
-    final e00 = elevationAt(r0, c0).toDouble();
-    final e01 = elevationAt(r0, c0 + 1).toDouble();
-    final e10 = elevationAt(r0 + 1, c0).toDouble();
-    final e11 = elevationAt(r0 + 1, c0 + 1).toDouble();
+    final row0 = r0 * cols;
+    final row1 = row0 + cols;
+    final e00 = elevationsMeters[row0 + c0].toDouble();
+    final e01 = elevationsMeters[row0 + c0 + 1].toDouble();
+    final e10 = elevationsMeters[row1 + c0].toDouble();
+    final e11 = elevationsMeters[row1 + c0 + 1].toDouble();
 
     final bottom = e00 + (e01 - e00) * fc;
     final top = e10 + (e11 - e10) * fc;
@@ -539,13 +554,98 @@ class GeoMath {
     double radiusMeters, {
     int segments = 64,
   }) {
-    if (radiusMeters <= 0) return const [];
-    final pts = <GeoPoint>[];
-    for (var i = 0; i < segments; i++) {
-      final bearing = (2 * math.pi * i) / segments;
-      pts.add(destinationPoint(center, radiusMeters, bearing));
+    if (radiusMeters <= 0 || segments <= 0) return const [];
+    final angularDistance = radiusMeters / earthRadiusMeters;
+    final lat1 = toRadians(center.latitude);
+    final lon1 = toRadians(center.longitude);
+    final sinLat1 = math.sin(lat1);
+    final cosLat1 = math.cos(lat1);
+    final sinAd = math.sin(angularDistance);
+    final cosAd = math.cos(angularDistance);
+    final sinLat1CosAd = sinLat1 * cosAd;
+    final cosLat1SinAd = cosLat1 * sinAd;
+    final step = (2 * math.pi) / segments;
+    return List<GeoPoint>.generate(segments, (i) {
+      final bearing = step * i;
+      final lat2 = math.asin(
+        (sinLat1CosAd + cosLat1SinAd * math.cos(bearing)).clamp(-1.0, 1.0),
+      );
+      final lon2 = lon1 +
+          math.atan2(
+            math.sin(bearing) * cosLat1SinAd,
+            cosAd - sinLat1 * math.sin(lat2),
+          );
+      return GeoPoint(toDegrees(lat2), _normalizeLongitude(toDegrees(lon2)));
+    });
+  }
+
+  /// Computes an axis-aligned degree bounding box for [ring], or `null` if empty.
+  static GeoBBox? ringBBox(List<GeoPoint> ring) {
+    if (ring.isEmpty) return null;
+    var minLat = ring.first.latitude;
+    var maxLat = minLat;
+    var minLng = ring.first.longitude;
+    var maxLng = minLng;
+    for (var i = 1; i < ring.length; i++) {
+      final p = ring[i];
+      if (p.latitude < minLat) minLat = p.latitude;
+      if (p.latitude > maxLat) maxLat = p.latitude;
+      if (p.longitude < minLng) minLng = p.longitude;
+      if (p.longitude > maxLng) maxLng = p.longitude;
     }
-    return pts;
+    return (minLat: minLat, maxLat: maxLat, minLng: minLng, maxLng: maxLng);
+  }
+
+  /// Arithmetic vertex centroid of a polygon [ring].
+  static GeoPoint ringCentroid(List<GeoPoint> ring) {
+    if (ring.isEmpty) return defaultCenter;
+    var sumLat = 0.0;
+    var sumLng = 0.0;
+    for (var i = 0; i < ring.length; i++) {
+      sumLat += ring[i].latitude;
+      sumLng += ring[i].longitude;
+    }
+    return GeoPoint(sumLat / ring.length, sumLng / ring.length);
+  }
+
+  /// Arithmetic vertex centroid across all rings in [polygons].
+  static GeoPoint polygonsCentroid(List<List<GeoPoint>> polygons) {
+    var sumLat = 0.0;
+    var sumLng = 0.0;
+    var count = 0;
+    for (final ring in polygons) {
+      for (var i = 0; i < ring.length; i++) {
+        sumLat += ring[i].latitude;
+        sumLng += ring[i].longitude;
+        count++;
+      }
+    }
+    if (count == 0) return defaultCenter;
+    return GeoPoint(sumLat / count, sumLng / count);
+  }
+
+  /// Even-odd ray-casting point-in-ring test in WGS84 degrees.
+  static bool isPointInRing(GeoPoint point, List<GeoPoint> ring) {
+    final n = ring.length;
+    if (n < 3) return false;
+    var inside = false;
+    final x = point.longitude;
+    final y = point.latitude;
+    var xj = ring[n - 1].longitude;
+    var yj = ring[n - 1].latitude;
+    for (var i = 0; i < n; i++) {
+      final xi = ring[i].longitude;
+      final yi = ring[i].latitude;
+      if ((yi > y) != (yj > y)) {
+        final dy = yj - yi;
+        if (x < (xj - xi) * (y - yi) / (dy == 0 ? 1e-12 : dy) + xi) {
+          inside = !inside;
+        }
+      }
+      xj = xi;
+      yj = yi;
+    }
+    return inside;
   }
 
   /// Returns the closest point on the perimeter of any polygon ring in
@@ -636,49 +736,65 @@ class GeoMath {
 
     final origin = work.first;
     final cosLat0 = math.cos(toRadians(origin.latitude));
-    final xs = <double>[
-      for (final p in work)
-        earthRadiusMeters * toRadians(p.longitude - origin.longitude) * cosLat0,
-    ];
-    final ys = <double>[
-      for (final p in work)
-        earthRadiusMeters * toRadians(p.latitude - origin.latitude),
-    ];
+    final n = work.length;
+    final xs = Float64List(n);
+    final ys = Float64List(n);
+    for (var i = 0; i < n; i++) {
+      final p = work[i];
+      xs[i] = earthRadiusMeters * toRadians(p.longitude - origin.longitude) * cosLat0;
+      ys[i] = earthRadiusMeters * toRadians(p.latitude - origin.latitude);
+    }
 
-    List<int> rdp(int start, int end, double tolSq) {
-      if (end - start <= 1) return [start, end];
-      final ax = xs[start];
-      final ay = ys[start];
-      final dx = xs[end] - ax;
-      final dy = ys[end] - ay;
-      final lenSq = dx * dx + dy * dy;
-      var maxDistSq = -1.0;
-      var maxIdx = start;
-      for (var i = start + 1; i < end; i++) {
-        final px = xs[i] - ax;
-        final py = ys[i] - ay;
-        final t = lenSq <= 1e-12 ? 0.0 : ((px * dx + py * dy) / lenSq).clamp(0.0, 1.0);
-        final ex = px - t * dx;
-        final ey = py - t * dy;
-        final dSq = ex * ex + ey * ey;
-        if (dSq > maxDistSq) {
-          maxDistSq = dSq;
-          maxIdx = i;
+    List<int> rdpIterative(double tolSq) {
+      final keep = List<bool>.filled(n, false);
+      keep[0] = true;
+      keep[n - 1] = true;
+      final stack = <int>[0, n - 1];
+      while (stack.isNotEmpty) {
+        final end = stack.removeLast();
+        final start = stack.removeLast();
+        if (end - start <= 1) continue;
+        final ax = xs[start];
+        final ay = ys[start];
+        final dx = xs[end] - ax;
+        final dy = ys[end] - ay;
+        final lenSq = dx * dx + dy * dy;
+        var maxDistSq = -1.0;
+        var maxIdx = start;
+        for (var i = start + 1; i < end; i++) {
+          final px = xs[i] - ax;
+          final py = ys[i] - ay;
+          final t = lenSq <= 1e-12
+              ? 0.0
+              : ((px * dx + py * dy) / lenSq).clamp(0.0, 1.0);
+          final ex = px - t * dx;
+          final ey = py - t * dy;
+          final dSq = ex * ex + ey * ey;
+          if (dSq > maxDistSq) {
+            maxDistSq = dSq;
+            maxIdx = i;
+          }
+        }
+        if (maxDistSq > tolSq) {
+          keep[maxIdx] = true;
+          stack
+            ..add(maxIdx)
+            ..add(end)
+            ..add(start)
+            ..add(maxIdx);
         }
       }
-      if (maxDistSq > tolSq) {
-        final left = rdp(start, maxIdx, tolSq);
-        final right = rdp(maxIdx, end, tolSq);
-        return [...left.sublist(0, left.length - 1), ...right];
-      }
-      return [start, end];
+      return [
+        for (var i = 0; i < n; i++)
+          if (keep[i]) i,
+      ];
     }
 
     var tol = toleranceMeters;
-    List<int> indices = rdp(0, work.length - 1, tol * tol);
+    var indices = rdpIterative(tol * tol);
     while (indices.length > maxPoints && tol < 2000.0) {
       tol *= 1.6;
-      indices = rdp(0, work.length - 1, tol * tol);
+      indices = rdpIterative(tol * tol);
     }
     final result = [for (final i in indices) work[i]];
     if (isClosed && result.length >= 2) {
@@ -708,3 +824,11 @@ class GeoMath {
     return normalized - 180.0;
   }
 }
+
+/// Axis-aligned geographic bounding box in WGS84 degrees.
+typedef GeoBBox = ({
+  double minLat,
+  double maxLat,
+  double minLng,
+  double maxLng,
+});

@@ -30,11 +30,15 @@ import '../services/train_station_service.dart';
 
 part 'game_controller_gps.dart';
 part 'game_controller_regions.dart';
+part 'game_controller_cache.dart';
 part 'game_controller_questions.dart';
 part 'game_controller_lobby.dart';
 part 'game_controller_auto_answer.dart';
 part 'game_controller_session.dart';
+part 'game_controller_cards.dart';
 const _uuid = Uuid();
+final RegExp _legacyGameNamePattern =
+    RegExp(r'^(Game \d+) \((Small|Medium|Large|Custom)\)$');
 
 enum MapPlacementTool {
   none,
@@ -310,6 +314,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   Timer? _lobbyTimer;
   int _mapOverlayRevision = 0;
   Set<String>? _cachedValidStationIds;
+  Set<String>? _cachedActiveStationIds;
   RegionAnalysis? _cachedValidStationAnalysis;
   List<TrainStation>? _cachedValidStationList;
   double? _cachedValidStationRadiusMeters;
@@ -784,14 +789,20 @@ abstract class _GameControllerBase extends ChangeNotifier {
     GeoPoint location, {
     String fallback = '',
   }) {
+    final lat = location.latitude;
+    final lng = location.longitude;
     for (final pin in _activeGame.landmarksForCategory(category)) {
-      if (GeoMath.haversineMeters(pin.location, location) < 1.0) {
+      if ((pin.location.latitude - lat).abs() < 0.0001 &&
+          (pin.location.longitude - lng).abs() < 0.0002 &&
+          GeoMath.haversineMeters(pin.location, location) < 1.0) {
         return pin.name;
       }
     }
     if (category == MeasuringCategory.railStation) {
       for (final station in _activeGame.activeStations) {
-        if (GeoMath.haversineMeters(station.location, location) < 1.0) {
+        if ((station.location.latitude - lat).abs() < 0.0001 &&
+            (station.location.longitude - lng).abs() < 0.0002 &&
+            GeoMath.haversineMeters(station.location, location) < 1.0) {
           return station.name;
         }
       }
@@ -915,44 +926,42 @@ abstract class _GameControllerBase extends ChangeNotifier {
               !q.isStationNameLength,
         )
         .toList();
-    final askedTentacles = mapQuestions
-        .whereType<TentacleQuestion>()
-        .where((q) => q.isActive && q.isAnswerRevealed)
-        .toList();
-    if (askedMeasuring.isEmpty &&
-        askedMatching.isEmpty &&
-        askedTentacles.isEmpty) {
+    if (askedMeasuring.isEmpty && askedMatching.isEmpty) {
       return const [];
     }
 
     final askedCategories = {
       ...askedMeasuring.map((q) => q.category),
       ...askedMatching.map((q) => q.category),
-      ...askedTentacles.map((q) => q.category.landmarkCategory),
     };
     final result =
         <({GeoPoint location, String name, MeasuringCategory category})>[];
-    final seen = <String>{};
+    final seen = <(MeasuringCategory, int, int)>{};
 
     void addCandidate(
       GeoPoint location,
-      String name,
       MeasuringCategory category,
+      String Function() nameBuilder,
     ) {
-      final key =
-          '${category.name}:${location.latitude.toStringAsFixed(6)},${location.longitude.toStringAsFixed(6)}';
+      final key = (
+        category,
+        (location.latitude * 1e6).round(),
+        (location.longitude * 1e6).round(),
+      );
       if (seen.add(key)) {
-        result.add((location: location, name: name, category: category));
+        result.add(
+          (location: location, name: nameBuilder(), category: category),
+        );
       }
     }
 
     for (final cat in askedCategories) {
       for (final lm in _activeGame.landmarksForCategory(cat)) {
-        addCandidate(lm.location, lm.name, cat);
+        addCandidate(lm.location, cat, () => lm.name);
       }
       if (cat == MeasuringCategory.railStation) {
         for (final st in _activeGame.activeStations) {
-          addCandidate(st.location, st.name, cat);
+          addCandidate(st.location, cat, () => st.name);
         }
       }
     }
@@ -960,8 +969,12 @@ abstract class _GameControllerBase extends ChangeNotifier {
       for (final loc in q.landmarks) {
         addCandidate(
           loc,
-          resolveLandmarkName(q.category, loc, fallback: q.categoryDisplay),
           q.category,
+          () => resolveLandmarkName(
+            q.category,
+            loc,
+            fallback: q.categoryDisplay,
+          ),
         );
       }
     }
@@ -969,22 +982,13 @@ abstract class _GameControllerBase extends ChangeNotifier {
       for (final loc in q.landmarks) {
         addCandidate(
           loc,
-          resolveLandmarkName(q.category, loc, fallback: q.categoryDisplay),
           q.category,
+          () => resolveLandmarkName(
+            q.category,
+            loc,
+            fallback: q.categoryDisplay,
+          ),
         );
-      }
-    }
-    for (final q in askedTentacles) {
-      for (var i = 0; i < q.candidateLocations.length; i++) {
-        final loc = q.candidateLocations[i];
-        final name = i < q.candidateNames.length
-            ? q.candidateNames[i]
-            : resolveLandmarkName(
-                q.category.landmarkCategory,
-                loc,
-                fallback: q.category.label,
-              );
-        addCandidate(loc, name, q.category.landmarkCategory);
       }
     }
     return result;
@@ -1257,7 +1261,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
       return _cachedValidStationIds!;
     }
     final valid = <String>{};
+    final allActiveIds = <String>{};
     for (final s in stations) {
+      allActiveIds.add(s.id);
       if (endgame != null &&
           GeoMath.haversineMeters(s.location, endgame) >= 1.0) {
         continue;
@@ -1271,6 +1277,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
       }
     }
     _cachedValidStationIds = valid;
+    _cachedActiveStationIds = allActiveIds;
     _cachedValidStationAnalysis = _analysis;
     _cachedValidStationList = stations;
     _cachedValidStationRadiusMeters = radiusMeters;
@@ -1280,11 +1287,10 @@ abstract class _GameControllerBase extends ChangeNotifier {
 
   bool isStationInValidRegion(TrainStation station) {
     if (!_activeGame.hasGameArea) return true;
-    final stations = activeStations;
     // Fast O(1) lookup for active stations; direct geometry fallback for ad-hoc instances.
     final validIds = _ensureValidStationIds();
     if (validIds.contains(station.id)) return true;
-    if (stations.any((s) => s.id == station.id)) return false;
+    if (_cachedActiveStationIds?.contains(station.id) ?? false) return false;
     final endgame = _activeGame.endgameStation;
     if (endgame != null &&
         GeoMath.haversineMeters(station.location, endgame) >= 1.0) {
@@ -1378,18 +1384,17 @@ abstract class _GameControllerBase extends ChangeNotifier {
         // legacy "(Small|Medium|Large|Custom)" suffixes from default "Game N" names.
         final shouldMigrateLegacyNtfy =
             savedRelay == null && _defaultRelayBaseUrl.trim().isNotEmpty;
-        final legacyNamePattern =
-            RegExp(r'^(Game \d+) \((Small|Medium|Large|Custom)\)$');
         _games = loaded.games.map((g) {
           var next = g;
           if (shouldMigrateLegacyNtfy &&
-              next.lobby.relayBaseUrl.trim().replaceAll(RegExp(r'/+$'), '') ==
+              LobbySyncService.normalizeRelayUrl(next.lobby.relayBaseUrl) ==
                   GameLobbyState.legacyNtfyRelayBaseUrl) {
             next = next.copyWith(
               lobby: next.lobby.copyWith(relayBaseUrl: _defaultRelayBaseUrl),
             );
           }
-          final legacyNameMatch = legacyNamePattern.firstMatch(next.name.trim());
+          final legacyNameMatch =
+              _legacyGameNamePattern.firstMatch(next.name.trim());
           if (legacyNameMatch != null) {
             next = next.copyWith(name: legacyNameMatch.group(1)!);
           }
@@ -1573,6 +1578,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
   });
   void _resetLobbySyncStateForNewSession();
   Future<void> _seedCachedRegionsFromGames();
+  Future<void> _syncActiveRegionsToCache();
+  List<CachedRegionData>? _cachedEntriesForSelectedRegions();
   Future<void> _recordOwnGroupLocation(
     GeoPoint point, {
     required bool publishIfLive,
@@ -1768,9 +1775,20 @@ abstract class _GameControllerBase extends ChangeNotifier {
   // Internals
   // ---------------------------------------------------------------------------
 
+  static const int _maxUndoHistoryEntries = 50;
+
+  List<List<T>> _pushBoundedHistory<T>(
+    List<List<T>> history,
+    List<T> snapshot,
+  ) {
+    final next = [...history, List<T>.unmodifiable(snapshot)];
+    if (next.length > _maxUndoHistoryEntries) {
+      return next.sublist(next.length - _maxUndoHistoryEntries);
+    }
+    return next;
+  }
+
   void _recomputeRegion() {
-    _cachedValidStationIds = null;
-    _cachedValidStationAnalysis = null;
     try {
       _analysis = MapGeometryEngine.analyze(
         gameAreaOuter: _activeGame.gameAreaPoints,
@@ -1800,8 +1818,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   void _syncTicker() {
     final hasActiveQuestionCountdown =
         _activeGame.questions.any((q) => q.answerAvailableAtEpochMs != null);
-    final hasTimedActiveCurse =
-        _activeGame.activeCurses.any((c) => c.hasTimer);
+    final hasTimedActiveCurse = _activeGame.hasTimedActiveCurse;
     final isActiveRoundRunning = _activeGame.runTimerRunning &&
         (_activeGame.phase == GamePhase.selectingZone ||
             _activeGame.phase == GamePhase.playing);
@@ -1822,8 +1839,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
         }
         final now = DateTime.now();
         final nowMs = now.millisecondsSinceEpoch;
-        final hasExpiredCurse =
-            _activeGame.activeCurses.any((c) => c.isExpired(now));
+        final hasExpiredCurse = _activeGame.hasExpiredActiveCurse(now);
         if (hasExpiredCurse) {
           unawaited(expireTimedCursesNow(now: now));
         }
@@ -2077,10 +2093,12 @@ class GameController extends _GameControllerBase
     with
         _GameControllerGps,
         _GameControllerRegions,
+        _GameControllerCache,
         _GameControllerQuestions,
         _GameControllerLobby,
         _GameControllerAutoAnswer,
-        _GameControllerSession {
+        _GameControllerSession,
+        _GameControllerCards {
   GameController({
     super.storage,
     super.locationService,

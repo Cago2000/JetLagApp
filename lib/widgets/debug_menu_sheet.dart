@@ -4,7 +4,6 @@ import '../models/geo_models.dart';
 import '../models/lobby_models.dart';
 import '../state/game_controller.dart';
 import 'lobby_sheet.dart';
-import 'map_hud_widgets.dart';
 import 'ui_kit.dart';
 
 /// Opens the Debug Menu for Mock GPS, Hider GPS visibility override, and Map Previews.

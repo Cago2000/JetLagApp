@@ -6,7 +6,8 @@ import '../models/game_models.dart';
 import '../models/lobby_models.dart';
 import '../models/question_models.dart';
 import '../state/game_controller.dart';
-import 'map_hud_widgets.dart';
+import 'curse_widgets.dart';
+import 'ui_kit.dart';
 
 /// Prompts the Hider with an incoming question and lets them choose to send
 /// the automatic GPS-evaluated response early or wait out the 5-minute timer.

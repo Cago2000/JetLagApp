@@ -357,26 +357,13 @@ mixin _GameControllerLobby on _GameControllerBase {
   }
 
   /// Normalizes a user-entered Firebase RTDB / relay base URL cleanly.
-  static String normalizeRelayUrlInput(String rawUrl) {
-    var trimmed = rawUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    if (trimmed.endsWith('/.json')) {
-      trimmed = trimmed.substring(0, trimmed.length - 6);
-    } else if (trimmed.endsWith('.json')) {
-      trimmed = trimmed.substring(0, trimmed.length - 5);
-    }
-    return trimmed.replaceAll(RegExp(r'/+$'), '');
-  }
+  static String normalizeRelayUrlInput(String rawUrl) =>
+      LobbySyncService.normalizeRelayUrl(rawUrl);
 
   /// Validates a normalized or raw Firebase RTDB / sync relay URL.
   /// Empty strings are considered valid (representing an unset/local URL).
-  static bool isValidRelayUrlInput(String rawUrl) {
-    final cleaned = normalizeRelayUrlInput(rawUrl);
-    if (cleaned.isEmpty) return true;
-    final parsed = Uri.tryParse(cleaned);
-    return parsed != null &&
-        (parsed.scheme == 'https' || parsed.scheme == 'http') &&
-        parsed.host.trim().isNotEmpty;
-  }
+  static bool isValidRelayUrlInput(String rawUrl) =>
+      LobbySyncService.isValidRelayUrl(rawUrl);
 
   /// Host updates the active lobby's Firebase Database URL before Round 1 starts.
   ///
@@ -619,7 +606,7 @@ mixin _GameControllerLobby on _GameControllerBase {
               ? cleanName
               : _activeGame.lobby.playerName,
           relayBaseUrl: effectiveRelay?.trim().isNotEmpty == true
-              ? effectiveRelay!.trim().replaceAll(RegExp(r'/+$'), '')
+              ? LobbySyncService.normalizeRelayUrl(effectiveRelay!)
               : _defaultRelayBaseUrl,
         ),
       );
@@ -1179,7 +1166,9 @@ mixin _GameControllerLobby on _GameControllerBase {
     );
     final elapsed = now.difference(prev.at);
     final distMeters = GeoMath.haversineMeters(prev.point, point);
-    if (distMeters >= 5.0 && elapsed >= const Duration(seconds: 3) && isFirebase) {
+    if (distMeters >= LocationService.liveDistanceFilterMeters &&
+        elapsed >= const Duration(seconds: 3) &&
+        isFirebase) {
       return true;
     }
     if (distMeters >= 10.0) {
@@ -2139,10 +2128,35 @@ mixin _GameControllerLobby on _GameControllerBase {
     final prevPhase = _activeGame.phase;
     final prevRoundNumber = _activeGame.roundNumber;
     final phaseChanged = nextPhase != prevPhase;
-    _lastLobbySyncAt = DateTime.now();
+    final now = DateTime.now();
+    _lastLobbySyncAt = now;
     final shouldRecomputeForPreview = _activeGame.role == PlayerRole.hider &&
         _hiderPreviewPendingQuestionIds.isNotEmpty &&
         poll.hiderGps != null;
+    final hasDurableChange = phaseChanged ||
+        nextRoundNumber != prevRoundNumber ||
+        nextRole != _activeGame.role ||
+        nextSetupComplete != _activeGame.isSetupComplete ||
+        questionsChanged ||
+        cardsChanged ||
+        forceRecompute ||
+        resetRoundLocalCollections ||
+        clearHidingStation ||
+        nextHidingStation != _activeGame.hidingStation ||
+        syncedHidingTimer != null ||
+        nextRunTimerRunning != null ||
+        nextLobby.roomCode != _activeGame.lobby.roomCode ||
+        nextLobby.isHost != _activeGame.lobby.isHost ||
+        nextLobby.debugModeEnabled != _activeGame.lobby.debugModeEnabled ||
+        nextLobby.players.length != _activeGame.lobby.players.length ||
+        nextRoundHistory.length != _activeGame.roundHistory.length ||
+        poll.sharedGameJson != null;
+    final shouldPersistPoll = hasDurableChange ||
+        _lastGpsPersistAt == null ||
+        now.difference(_lastGpsPersistAt!) >= const Duration(seconds: 15);
+    if (shouldPersistPoll) {
+      _lastGpsPersistAt = now;
+    }
     await _updateActiveGame(
       _activeGame.copyWith(
         role: nextRole,
@@ -2172,6 +2186,7 @@ mixin _GameControllerLobby on _GameControllerBase {
         roundHistory: nextRoundHistory,
       ),
       recompute: forceRecompute || questionsChanged || shouldRecomputeForPreview,
+      persist: shouldPersistPoll,
     );
     if (questionsChanged) {
       if (suppressHistoricalResolvedNotifications) {

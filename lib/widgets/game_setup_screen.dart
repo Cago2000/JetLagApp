@@ -11,7 +11,7 @@ import '../state/game_controller.dart';
 import 'custom_questions_screen.dart';
 import 'debug_menu_sheet.dart';
 import 'fast_map_layers.dart';
-import 'map_hud_widgets.dart';
+import 'ui_kit.dart';
 import 'map_overlays_builder.dart';
 import 'map_tracker_tab.dart';
 import 'region_picker_widgets.dart';
@@ -150,6 +150,10 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
   List<SelectedRegion>? _cachedPreviewSelectedSrc;
   List<DistrictBoundary>? _cachedPreviewCitiesSrc;
   List<GeoPoint>? _cachedPreviewAreaPtsSrc;
+  List<SelectedRegion>? _lastFittedSelectedRegions;
+  List<DistrictBoundary>? _lastFittedCities;
+  List<GeoPoint>? _lastFittedAreaPoints;
+  bool _relayFieldHasText = false;
   List<TrainStation>? _cachedPreviewStationsSrc;
   bool? _cachedPreviewShowStations;
   bool? _cachedPreviewJetLag;
@@ -170,6 +174,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
         ? widget.controller.lobby.relayBaseUrl.trim()
         : _lastSyncedDefaultRelay;
     _relayUrlController = TextEditingController(text: initialRelay);
+    _relayFieldHasText = initialRelay.isNotEmpty;
     _trackedGameId = widget.controller.activeGame.id;
     _customHidingMinController = TextEditingController(
       text: '${widget.controller.activeGame.customHidingPeriodMinutes}',
@@ -271,11 +276,21 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
   GeoPoint get _fallbackCenter =>
       widget.controller.currentLocation ?? GeoMath.defaultCenter;
 
-  void _fitPreviewIfReady() {
-    final points = widget.controller.activeGame.allRegionBoundaryPoints;
+  void _fitPreviewIfReady({bool force = false}) {
+    final game = widget.controller.activeGame;
+    if (!force &&
+        identical(_lastFittedSelectedRegions, game.selectedRegions) &&
+        identical(_lastFittedCities, game.cities) &&
+        identical(_lastFittedAreaPoints, game.gameAreaPoints)) {
+      return;
+    }
+    final points = game.allRegionBoundaryPoints;
     if (!_previewMapReady || points.length < 3 || widget.mapBuilder != null) {
       return;
     }
+    _lastFittedSelectedRegions = game.selectedRegions;
+    _lastFittedCities = game.cities;
+    _lastFittedAreaPoints = game.gameAreaPoints;
     final bounds = LatLngBounds.fromPoints(
       points.map((p) => LatLng(p.latitude, p.longitude)).toList(),
     );
@@ -533,7 +548,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                   ),
                                   onMapReady: () {
                                     _previewMapReady = true;
-                                    _fitPreviewIfReady();
+                                    _fitPreviewIfReady(force: true);
                                   },
                                 ),
                                 children: [
@@ -567,7 +582,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                     const SizedBox(height: 12),
                     CityRegionSearchPanel(
                       controller: widget.controller,
-                      onRegionChanged: _fitPreviewIfReady,
+                      onRegionChanged: () => _fitPreviewIfReady(force: true),
                     ),
                     if (hasArea && game.selectedRegions.isEmpty) ...[
                       const SizedBox(height: 8),
@@ -1334,13 +1349,16 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                         fillColor: fieldFill,
                         border: const OutlineInputBorder(),
                         isDense: true,
-                        suffixIcon: _relayUrlController.text.isNotEmpty
+                        suffixIcon: _relayFieldHasText
                             ? IconButton(
                                 tooltip: 'Clear lobby Firebase URL',
                                 icon: const Icon(Icons.clear, size: 18),
                                 onPressed: () {
                                   _relayUrlController.clear();
-                                  setState(() => _relayUrlError = null);
+                                  setState(() {
+                                    _relayUrlError = null;
+                                    _relayFieldHasText = false;
+                                  });
                                   widget.controller
                                       .setDraftLobbyRelayBaseUrl('');
                                 },
@@ -1348,7 +1366,14 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                             : null,
                       ),
                       onChanged: (val) {
-                        setState(() => _relayUrlError = null);
+                        final hasText = val.isNotEmpty;
+                        if (_relayUrlError != null ||
+                            hasText != _relayFieldHasText) {
+                          setState(() {
+                            _relayUrlError = null;
+                            _relayFieldHasText = hasText;
+                          });
+                        }
                         if (GameController.isValidRelayUrlInput(val)) {
                           widget.controller.setDraftLobbyRelayBaseUrl(val);
                         }
