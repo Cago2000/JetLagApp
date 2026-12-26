@@ -666,10 +666,17 @@ class QuestionCatalog {
     for (final item in items) item.key: item,
   };
 
+  static final Map<QuestionType, List<QuestionCatalogItem>> _itemsByType = {
+    for (final type in QuestionType.values)
+      type: List<QuestionCatalogItem>.unmodifiable(
+        items.where((i) => i.type == type),
+      ),
+  };
+
   static QuestionCatalogItem? byKey(String key) => _byKey[key];
 
   static List<QuestionCatalogItem> itemsForType(QuestionType type) =>
-      items.where((i) => i.type == type).toList();
+      _itemsByType[type] ?? const [];
 
   static bool isKeyEnabledForSize(
     String key,
@@ -829,6 +836,10 @@ sealed class TrackedQuestion {
     return (diffMs / 1000).ceil();
   }
 
+  /// Map coordinate from which this question was sent, or `null` for
+  /// non-spatial questions (such as [PhotoQuestion]).
+  GeoPoint? get originPosition => null;
+
   TrackedQuestion copyWith({
     bool? isActive,
     String? notes,
@@ -883,6 +894,9 @@ class RadarQuestion extends TrackedQuestion {
 
   @override
   QuestionType get type => QuestionType.radar;
+
+  @override
+  GeoPoint get originPosition => center;
 
   @override
   String get title => 'Radar ${GeoMath.formatMeters(radiusMeters)}';
@@ -1009,6 +1023,9 @@ class ThermometerQuestion extends TrackedQuestion {
 
   @override
   QuestionType get type => QuestionType.thermometer;
+
+  @override
+  GeoPoint get originPosition => end;
 
   @override
   String get title =>
@@ -1222,18 +1239,23 @@ class MeasuringQuestion extends TrackedQuestion {
   QuestionType get type => QuestionType.measuring;
 
   @override
+  GeoPoint get originPosition => seekerPosition;
+
+  @override
   String get title => 'Measuring: $categoryDisplay';
 
   @override
   String get answerLabel => isCloser ? positiveAnswerLabel : negativeAnswerLabel;
 
   @override
-  String get positiveAnswerLabel =>
-      isSeaLevelMeasuring ? 'LOWER' : 'CLOSER';
+  String get positiveAnswerLabel => isSeaLevelMeasuring
+      ? 'LOWER than ${seekerElevationMeters!.round()} m'
+      : 'CLOSER';
 
   @override
-  String get negativeAnswerLabel =>
-      isSeaLevelMeasuring ? 'HIGHER' : 'FURTHER';
+  String get negativeAnswerLabel => isSeaLevelMeasuring
+      ? 'HIGHER than ${seekerElevationMeters!.round()} m'
+      : 'FURTHER';
 
   @override
   bool get currentOutcome => isCloser;
@@ -1242,7 +1264,7 @@ class MeasuringQuestion extends TrackedQuestion {
   String get summary {
     if (isSeaLevelMeasuring) {
       final elev = seekerElevationMeters!.round();
-      return '$categoryDisplay (${elev}m) -> ${isCloser ? 'Lower' : 'Higher'}';
+      return '$categoryDisplay (${elev}m) -> ${isCloser ? 'LOWER' : 'HIGHER'} than $elev m';
     }
     return '$categoryDisplay (${GeoMath.formatMeters(seekerNearestDistanceMeters)}) -> ${isCloser ? 'Closer' : 'Further'}';
   }
@@ -1481,6 +1503,9 @@ class MatchingQuestion extends TrackedQuestion {
   QuestionType get type => QuestionType.matching;
 
   @override
+  GeoPoint get originPosition => seekerPosition;
+
+  @override
   String get title {
     if (isCityBoundaryMatch) {
       final c = districtName.trim();
@@ -1693,6 +1718,9 @@ class TentacleQuestion extends TrackedQuestion {
 
   @override
   QuestionType get type => QuestionType.tentacles;
+
+  @override
+  GeoPoint get originPosition => seekerPosition;
 
   @override
   String get title =>

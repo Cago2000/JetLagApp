@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart' hide Path;
 import 'package:material_ui/material_ui.dart';
@@ -34,10 +37,12 @@ class MapTrackerTab extends StatefulWidget {
     super.key,
     required this.controller,
     this.mapBuilder,
+    this.focusRequestListenable,
   });
 
   final GameController controller;
   final MapCanvasBuilder? mapBuilder;
+  final ValueListenable<({GeoPoint point, int seq})?>? focusRequestListenable;
 
   @override
   State<MapTrackerTab> createState() => _MapTrackerTabState();
@@ -52,6 +57,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
   final MapController _mapController = MapController();
   final ValueNotifier<double> _mapRotationNotifier = ValueNotifier<double>(0.0);
   LatLng _cameraCenter = _defaultCenter;
+  GeoPoint? _pendingFocusPoint;
   bool _hasAutoCentered = false;
   bool _mapReady = false;
   bool _mockGpsExpanded = false;
@@ -76,16 +82,43 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
   @override
   void initState() {
     super.initState();
+    widget.focusRequestListenable?.addListener(_onFocusRequest);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _autoCenterIfReady();
     });
   }
 
   @override
+  void didUpdateWidget(covariant MapTrackerTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusRequestListenable != widget.focusRequestListenable) {
+      oldWidget.focusRequestListenable?.removeListener(_onFocusRequest);
+      widget.focusRequestListenable?.addListener(_onFocusRequest);
+    }
+  }
+
+  @override
   void dispose() {
+    widget.focusRequestListenable?.removeListener(_onFocusRequest);
     _mapRotationNotifier.dispose();
     _mapController.dispose();
     super.dispose();
+  }
+
+  void _onFocusRequest() {
+    final req = widget.focusRequestListenable?.value;
+    if (req == null || !mounted) return;
+    final target = LatLng(req.point.latitude, req.point.longitude);
+    _cameraCenter = target;
+    _hasAutoCentered = true;
+    if (_mapReady) {
+      final zoom = math.max(_mapController.camera.zoom, 15.0);
+      _mapController.move(target, zoom);
+      _pendingFocusPoint = null;
+    } else {
+      _pendingFocusPoint = req.point;
+      setState(() {});
+    }
   }
 
   Future<void> _autoCenterIfReady() async {
@@ -181,10 +214,13 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
 
   void _onGpsPinTap(
     GeoPoint position, {
+    GeoPoint? Function()? positionProvider,
     required String title,
     required Color accent,
     DateTime? updatedAt,
     DateTime? Function()? updatedAtProvider,
+    bool isOwnPosition = false,
+    PlayerRole? pinRole,
   }) {
     if (widget.controller.activeTool != MapPlacementTool.none) {
       _onMapTap(_toLatLng(position));
@@ -194,10 +230,13 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
       context,
       widget.controller,
       position: position,
+      positionProvider: positionProvider,
       title: title,
       accent: accent,
       updatedAt: updatedAt,
       updatedAtProvider: updatedAtProvider,
+      isOwnPosition: isOwnPosition,
+      pinRole: pinRole,
     );
   }
 
@@ -400,7 +439,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
             !hideBottomPanel && widget.controller.isCursedQuestionBlocked;
         final isJetLagTheme =
             widget.controller.themeMode == AppThemeMode.jetLag;
-        final questionPanelInvert = isCursedBlocked || isJetLagTheme;
+        final questionPanelInvert = isJetLagTheme;
         final showBottomQuestionPreview =
             tool == MapPlacementTool.none && isPreviewing;
         final bottomBanner = isQuestionPlacement
@@ -419,7 +458,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                 : null);
         final bottomClearance = bottomBanner != null
             ? 78.0
-            : (hideBottomPanel ? 0.0 : (isCursedBlocked ? 124.0 : 102.0));
+            : (hideBottomPanel ? 0.0 : (isCursedBlocked ? 130.0 : 102.0));
 
         return Stack(
           children: [
@@ -444,7 +483,16 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                           initialZoom: 12.0,
                           onMapReady: () {
                             _mapReady = true;
-                            if (game.hasGameArea) {
+                            final pending = _pendingFocusPoint;
+                            if (pending != null) {
+                              _pendingFocusPoint = null;
+                              final target = LatLng(
+                                pending.latitude,
+                                pending.longitude,
+                              );
+                              _cameraCenter = target;
+                              _mapController.move(target, 15.0);
+                            } else if (game.hasGameArea) {
                               _fitGameArea();
                             }
                           },
@@ -619,175 +667,196 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                 child: SafeArea(
                   top: false,
                   child: bottomBanner ??
-                      Card(
-                    color: isCursedBlocked
-                        ? Colors.deepPurple.shade700
-                        : (isJetLagTheme ? JetLagPalette.navy : null),
-                    shape: isCursedBlocked
-                        ? RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(20),
-                            side: BorderSide(
-                              color: Colors.deepPurple.shade200
-                                  .withValues(alpha: 0.65),
-                              width: 1.4,
-                            ),
-                          )
-                        : (isJetLagTheme
-                            ? RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(20),
-                                side: const BorderSide(
-                                  color: JetLagPalette.borderStrong,
-                                ),
-                              )
-                            : RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(20),
-                              )),
-                    elevation: 7,
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        8,
-                        isCursedBlocked ? 7 : 8,
-                        8,
-                        7,
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                      Stack(
+                        clipBehavior: Clip.none,
+                        alignment: Alignment.topLeft,
                         children: [
                           if (isCursedBlocked)
-                            Padding(
-                              padding: const EdgeInsets.only(
-                                left: 4,
-                                bottom: 4,
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(
-                                    Icons.auto_fix_high,
-                                    size: 13,
-                                    color: Colors.white,
+                            Positioned(
+                              top: 0,
+                              left: 16,
+                              right: 16,
+                              child: Align(
+                                alignment: Alignment.topLeft,
+                                child: Container(
+                                  key: const Key('cursed_question_notch'),
+                                  padding: const EdgeInsets.fromLTRB(
+                                    12,
+                                    5,
+                                    12,
+                                    14,
                                   ),
-                                  const SizedBox(width: 4),
-                                  Flexible(
-                                    child: Text(
-                                      'Cursed! Cannot ask questions!',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .labelSmall
-                                          ?.copyWith(
-                                            color: Colors.white,
-                                            fontWeight: FontWeight.w700,
-                                          ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.deepPurple.shade700,
+                                    borderRadius: const BorderRadius.vertical(
+                                      top: Radius.circular(14),
                                     ),
+                                    border: Border.all(
+                                      color: Colors.deepPurple.shade200
+                                          .withValues(alpha: 0.65),
+                                      width: 1.2,
+                                    ),
+                                    boxShadow: const [
+                                      BoxShadow(
+                                        color: Colors.black26,
+                                        blurRadius: 6,
+                                        offset: Offset(0, -1),
+                                      ),
+                                    ],
                                   ),
-                                ],
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(
+                                        Icons.auto_fix_high,
+                                        size: 13,
+                                        color: Colors.white,
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Flexible(
+                                        child: Text(
+                                          'Cursed! You cannot ask questions!',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .labelSmall
+                                              ?.copyWith(
+                                                color: Colors.white,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               ),
                             ),
-                          Row(
-                            children: [
-                              for (final (type, icon, label, onOpen) in [
-                                (
-                                  QuestionType.radar,
-                                  Icons.radar,
-                                  'Radar',
-                                  () => showRadarSheet(
-                                        context,
-                                        widget.controller,
-                                        fallbackCenter:
-                                            _toGeoPoint(_cameraCenter),
+                          Padding(
+                            padding: EdgeInsets.only(
+                              top: isCursedBlocked ? 24 : 0,
+                            ),
+                            child: Card(
+                              color: isJetLagTheme ? JetLagPalette.navy : null,
+                              shape: isJetLagTheme
+                                  ? RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(20),
+                                      side: const BorderSide(
+                                        color: JetLagPalette.borderStrong,
                                       ),
-                                ),
-                                (
-                                  QuestionType.thermometer,
-                                  Icons.thermostat,
-                                  'Thermo',
-                                  () => showThermometerSheet(
-                                        context,
-                                        widget.controller,
-                                      ),
-                                ),
-                                (
-                                  QuestionType.measuring,
-                                  Icons.straighten,
-                                  'Measure',
-                                  () => showMeasuringSheet(
-                                        context,
-                                        widget.controller,
-                                      ),
-                                ),
-                                (
-                                  QuestionType.matching,
-                                  Icons.compare_arrows,
-                                  'Matching',
-                                  () => showMatchingSheet(
-                                        context,
-                                        widget.controller,
-                                      ),
-                                ),
-                                (
-                                  QuestionType.tentacles,
-                                  Icons.hub,
-                                  'Tentacles',
-                                  () => showTentaclesSheet(
-                                        context,
-                                        widget.controller,
-                                      ),
-                                ),
-                                (
-                                  QuestionType.photo,
-                                  Icons.photo_camera,
-                                  'Photo',
-                                  () => showPhotoSheet(
-                                        context,
-                                        widget.controller,
-                                      ),
-                                ),
-                              ])
-                                if (game.hasAnyEnabledQuestion(type))
-                                  Expanded(
-                                    child: MapActionButton(
-                                      icon: icon,
-                                      label: label,
-                                      accentColor: questionTypeAccentColor(
-                                        type,
-                                        isDark: questionPanelInvert ||
-                                            Theme.of(context).brightness ==
-                                                Brightness.dark,
-                                      ),
-                                      foregroundColor: questionPanelInvert
-                                          ? Colors.white
-                                          : null,
-                                      isBlocked: isCursedBlocked,
-                                      onPressed:
-                                          isCursedBlocked ? null : onOpen,
+                                    )
+                                  : RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(20),
                                     ),
-                                  ),
-                              if (game.enabledQuestionCount == 0)
-                                Expanded(
-                                  child: Padding(
-                                    padding:
-                                        const EdgeInsets.symmetric(vertical: 8),
-                                    child: Text(
-                                      'No questions enabled for this game.',
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: questionPanelInvert
-                                            ? Colors.white
-                                            : null,
+                              elevation: 7,
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(8, 8, 8, 7),
+                                child: Row(
+                                  children: [
+                                    for (final (type, icon, label, onOpen) in [
+                                      (
+                                        QuestionType.radar,
+                                        Icons.radar,
+                                        'Radar',
+                                        () => showRadarSheet(
+                                              context,
+                                              widget.controller,
+                                              fallbackCenter:
+                                                  _toGeoPoint(_cameraCenter),
+                                            ),
                                       ),
-                                    ),
-                                  ),
+                                      (
+                                        QuestionType.thermometer,
+                                        Icons.thermostat,
+                                        'Thermo',
+                                        () => showThermometerSheet(
+                                              context,
+                                              widget.controller,
+                                            ),
+                                      ),
+                                      (
+                                        QuestionType.measuring,
+                                        Icons.straighten,
+                                        'Measure',
+                                        () => showMeasuringSheet(
+                                              context,
+                                              widget.controller,
+                                            ),
+                                      ),
+                                      (
+                                        QuestionType.matching,
+                                        Icons.compare_arrows,
+                                        'Matching',
+                                        () => showMatchingSheet(
+                                              context,
+                                              widget.controller,
+                                            ),
+                                      ),
+                                      (
+                                        QuestionType.tentacles,
+                                        Icons.hub,
+                                        'Tentacles',
+                                        () => showTentaclesSheet(
+                                              context,
+                                              widget.controller,
+                                            ),
+                                      ),
+                                      (
+                                        QuestionType.photo,
+                                        Icons.photo_camera,
+                                        'Photo',
+                                        () => showPhotoSheet(
+                                              context,
+                                              widget.controller,
+                                            ),
+                                      ),
+                                    ])
+                                      if (game.hasAnyEnabledQuestion(type))
+                                        Expanded(
+                                          child: MapActionButton(
+                                            icon: icon,
+                                            label: label,
+                                            accentColor:
+                                                questionTypeAccentColor(
+                                              type,
+                                              isDark: questionPanelInvert ||
+                                                  Theme.of(context)
+                                                          .brightness ==
+                                                      Brightness.dark,
+                                            ),
+                                            foregroundColor: questionPanelInvert
+                                                ? Colors.white
+                                                : null,
+                                            isBlocked: isCursedBlocked,
+                                            onPressed:
+                                                isCursedBlocked ? null : onOpen,
+                                          ),
+                                        ),
+                                    if (game.enabledQuestionCount == 0)
+                                      Expanded(
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            vertical: 8,
+                                          ),
+                                          child: Text(
+                                            'No questions enabled for this game.',
+                                            textAlign: TextAlign.center,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              color: questionPanelInvert
+                                                  ? Colors.white
+                                                  : null,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
                                 ),
-                            ],
+                              ),
+                            ),
                           ),
                         ],
                       ),
-                    ),
-                  ),
                 ),
               ),
           ],

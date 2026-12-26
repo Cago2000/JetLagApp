@@ -9,7 +9,7 @@ import 'cached_data_screen.dart';
 import 'debug_menu_sheet.dart';
 import 'game_setup_screen.dart';
 import 'lobby_sheet.dart';
-import 'map_hud_widgets.dart';
+import 'ui_kit.dart';
 import 'settings_tab.dart';
 import 'map_tracker_tab.dart';
 

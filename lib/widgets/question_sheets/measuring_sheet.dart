@@ -515,7 +515,7 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                         if (eval != null)
                           Text(
                             isSeaLevel
-                                ? 'Hider elevation: ~${eval.hiderMinMeters.round()} m → ${eval.isCloser ? 'LOWER' : 'HIGHER'}'
+                                ? 'Hider elevation: ~${eval.hiderMinMeters.round()} m → ${eval.isCloser ? 'LOWER' : 'HIGHER'} than ${seekerElevationMeters!.round()} m'
                                 : 'Hider nearest: ${GeoMath.formatMeters(eval.hiderMinMeters)} → ${eval.isCloser ? 'CLOSER' : 'FURTHER'}',
                             style: Theme.of(context).textTheme.bodySmall,
                           ),
@@ -572,7 +572,7 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                     }
                     final msg = res != null
                         ? (widget.controller.debugDisableQuestionWait
-                            ? 'Measuring: ${isSeaLevel ? (res.isCloser ? 'LOWER' : 'HIGHER') : (res.isCloser ? 'CLOSER' : 'FURTHER')}'
+                            ? 'Measuring: ${isSeaLevel ? '${res.isCloser ? 'LOWER' : 'HIGHER'} than ${res.seekerMinMeters.round()} m' : (res.isCloser ? 'CLOSER' : 'FURTHER')}'
                             : 'Measuring question sent.')
                         : 'Measuring question sent (waiting for Hider GPS).';
                     ScaffoldMessenger.of(context).showSnackBar(

@@ -11,7 +11,7 @@ import '../state/game_controller.dart';
 import 'custom_questions_screen.dart';
 import 'debug_menu_sheet.dart';
 import 'fast_map_layers.dart';
-import 'map_hud_widgets.dart';
+import 'ui_kit.dart';
 import 'map_overlays_builder.dart';
 import 'map_tracker_tab.dart';
 import 'region_picker_widgets.dart';
@@ -129,11 +129,14 @@ class GameSetupScreen extends StatefulWidget {
 
 class _GameSetupScreenState extends State<GameSetupScreen> {
   late final TextEditingController _nameController;
+  late final TextEditingController _relayUrlController;
   late final TextEditingController _customHidingMinController;
   late final TextEditingController _customZoneRadiusMetersController;
   final MapController _previewMapController = MapController();
 
   String _trackedGameId = '';
+  String _lastSyncedDefaultRelay = '';
+  String? _relayUrlError;
   bool _previewMapReady = false;
   late bool _loadTrainStations;
   bool _loadSubwayLightRail = false;
@@ -147,6 +150,10 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
   List<SelectedRegion>? _cachedPreviewSelectedSrc;
   List<DistrictBoundary>? _cachedPreviewCitiesSrc;
   List<GeoPoint>? _cachedPreviewAreaPtsSrc;
+  List<SelectedRegion>? _lastFittedSelectedRegions;
+  List<DistrictBoundary>? _lastFittedCities;
+  List<GeoPoint>? _lastFittedAreaPoints;
+  bool _relayFieldHasText = false;
   List<TrainStation>? _cachedPreviewStationsSrc;
   bool? _cachedPreviewShowStations;
   bool? _cachedPreviewJetLag;
@@ -162,6 +169,12 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
     _nameController = TextEditingController(
       text: widget.controller.activeGame.name,
     );
+    _lastSyncedDefaultRelay = widget.controller.defaultRelayBaseUrl;
+    final initialRelay = widget.controller.lobby.relayBaseUrl.trim().isNotEmpty
+        ? widget.controller.lobby.relayBaseUrl.trim()
+        : _lastSyncedDefaultRelay;
+    _relayUrlController = TextEditingController(text: initialRelay);
+    _relayFieldHasText = initialRelay.isNotEmpty;
     _trackedGameId = widget.controller.activeGame.id;
     _customHidingMinController = TextEditingController(
       text: '${widget.controller.activeGame.customHidingPeriodMinutes}',
@@ -177,6 +190,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
   void dispose() {
     widget.controller.removeListener(_onControllerChanged);
     _nameController.dispose();
+    _relayUrlController.dispose();
     _customHidingMinController.dispose();
     _customZoneRadiusMetersController.dispose();
     _previewMapController.dispose();
@@ -185,13 +199,25 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
 
   void _onControllerChanged() {
     final game = widget.controller.activeGame;
+    final currentDefault = widget.controller.defaultRelayBaseUrl;
     if (game.id != _trackedGameId) {
       _trackedGameId = game.id;
       _nameController.text = game.name;
+      final nextRelay = game.lobby.relayBaseUrl.trim().isNotEmpty
+          ? game.lobby.relayBaseUrl.trim()
+          : currentDefault;
+      _relayUrlController.text = nextRelay;
+      _lastSyncedDefaultRelay = currentDefault;
+      _relayUrlError = null;
       _customHidingMinController.text = '${game.customHidingPeriodMinutes}';
       _customZoneRadiusMetersController.text =
           game.customHidingZoneRadiusMeters.toStringAsFixed(0);
       _loadTrainStations = true;
+    } else if (currentDefault != _lastSyncedDefaultRelay &&
+        _relayUrlController.text.trim() == _lastSyncedDefaultRelay) {
+      _lastSyncedDefaultRelay = currentDefault;
+      _relayUrlController.text = currentDefault;
+      _relayUrlError = null;
     }
     _fitPreviewIfReady();
   }
@@ -250,11 +276,21 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
   GeoPoint get _fallbackCenter =>
       widget.controller.currentLocation ?? GeoMath.defaultCenter;
 
-  void _fitPreviewIfReady() {
-    final points = widget.controller.activeGame.allRegionBoundaryPoints;
+  void _fitPreviewIfReady({bool force = false}) {
+    final game = widget.controller.activeGame;
+    if (!force &&
+        identical(_lastFittedSelectedRegions, game.selectedRegions) &&
+        identical(_lastFittedCities, game.cities) &&
+        identical(_lastFittedAreaPoints, game.gameAreaPoints)) {
+      return;
+    }
+    final points = game.allRegionBoundaryPoints;
     if (!_previewMapReady || points.length < 3 || widget.mapBuilder != null) {
       return;
     }
+    _lastFittedSelectedRegions = game.selectedRegions;
+    _lastFittedCities = game.cities;
+    _lastFittedAreaPoints = game.gameAreaPoints;
     final bounds = LatLngBounds.fromPoints(
       points.map((p) => LatLng(p.latitude, p.longitude)).toList(),
     );
@@ -290,11 +326,37 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
       }
       return;
     }
+    final rawRelay = _relayUrlController.text;
+    if (!GameController.isValidRelayUrlInput(rawRelay)) {
+      setState(() {
+        _relayUrlError = 'Enter a valid https:// Firebase Database URL.';
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text(
+              'Enter a valid https:// Firebase Database URL in Step 4.',
+            ),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+      return;
+    }
+    if (_relayUrlError != null) {
+      setState(() => _relayUrlError = null);
+    }
     await _saveGameNameIfNeeded();
+    final cleanedRelay = GameController.normalizeRelayUrlInput(rawRelay);
+    if (cleanedRelay != widget.controller.lobby.relayBaseUrl.trim()) {
+      await widget.controller.setDraftLobbyRelayBaseUrl(cleanedRelay);
+    }
     if (widget.onSetupFinished != null) {
       await widget.onSetupFinished!();
     } else {
-      await widget.controller.finishHostSetupAndOpenLobby();
+      await widget.controller.finishHostSetupAndOpenLobby(
+        relayBaseUrl: cleanedRelay,
+      );
     }
   }
 
@@ -486,7 +548,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                   ),
                                   onMapReady: () {
                                     _previewMapReady = true;
-                                    _fitPreviewIfReady();
+                                    _fitPreviewIfReady(force: true);
                                   },
                                 ),
                                 children: [
@@ -520,7 +582,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                     const SizedBox(height: 12),
                     CityRegionSearchPanel(
                       controller: widget.controller,
-                      onRegionChanged: _fitPreviewIfReady,
+                      onRegionChanged: () => _fitPreviewIfReady(force: true),
                     ),
                     if (hasArea && game.selectedRegions.isEmpty) ...[
                       const SizedBox(height: 8),
@@ -1254,6 +1316,69 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                           ],
                         ),
                       ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              // 4. Lobby Sync Server (Firebase URL autofilled from Settings default)
+              SetupSectionCard(
+                stepNumber: '4',
+                title: 'Lobby Server',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Autofilled from your default in Settings. Only this lobby\'s URL is used — joiners automatically connect via your invite link or QR code.',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      key: const Key('setup_firebase_url_field'),
+                      controller: _relayUrlController,
+                      keyboardType: TextInputType.url,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      style: fieldStyle,
+                      decoration: InputDecoration(
+                        labelText: 'Firebase Database URL',
+                        hintText:
+                            'https://your-project-default-rtdb.firebasedatabase.app',
+                        errorText: _relayUrlError,
+                        filled: isDark,
+                        fillColor: fieldFill,
+                        border: const OutlineInputBorder(),
+                        isDense: true,
+                        suffixIcon: _relayFieldHasText
+                            ? IconButton(
+                                tooltip: 'Clear lobby Firebase URL',
+                                icon: const Icon(Icons.clear, size: 18),
+                                onPressed: () {
+                                  _relayUrlController.clear();
+                                  setState(() {
+                                    _relayUrlError = null;
+                                    _relayFieldHasText = false;
+                                  });
+                                  widget.controller
+                                      .setDraftLobbyRelayBaseUrl('');
+                                },
+                              )
+                            : null,
+                      ),
+                      onChanged: (val) {
+                        final hasText = val.isNotEmpty;
+                        if (_relayUrlError != null ||
+                            hasText != _relayFieldHasText) {
+                          setState(() {
+                            _relayUrlError = null;
+                            _relayFieldHasText = hasText;
+                          });
+                        }
+                        if (GameController.isValidRelayUrlInput(val)) {
+                          widget.controller.setDraftLobbyRelayBaseUrl(val);
+                        }
+                      },
+                    ),
                   ],
                 ),
               ),

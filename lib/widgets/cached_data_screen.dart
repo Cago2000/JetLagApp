@@ -6,7 +6,7 @@ import '../models/geo_models.dart';
 import '../models/question_models.dart';
 import '../services/lobby_sync_service.dart';
 import '../state/game_controller.dart';
-import 'map_hud_widgets.dart';
+import 'ui_kit.dart';
 
 /// Opens the Main Menu Cached Data management page.
 Future<void> openCachedDataPage(

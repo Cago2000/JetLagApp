@@ -5,6 +5,7 @@ import 'lobby_models.dart';
 import 'question_models.dart';
 import 'station_models.dart';
 
+export 'card_catalog.dart';
 export 'lobby_models.dart' show PlayerRole, LobbyPlayer;
 
 /// High-level lifecycle stage of a Jet Lag game.
@@ -46,7 +47,10 @@ class HiderCard {
     required this.name,
     required this.type,
     required this.description,
+    this.castingCost,
     this.bonusMinutes = 0,
+    this.durationMinutes,
+    this.expiresAtEpochMs,
     this.isInHand = true,
     this.isPlayed = false,
     this.blocksQuestions = false,
@@ -58,26 +62,64 @@ class HiderCard {
   final String name;
   final DeckCardType type;
   final String description;
+  final String? castingCost;
   final int bonusMinutes;
+  final int? durationMinutes;
+  final int? expiresAtEpochMs;
   final bool isInHand;
   final bool isPlayed;
   final bool blocksQuestions;
   final String? clearedByRole;
   final int? clearedAtEpochMs;
 
+  /// Whether this active curse has a running auto-expiry countdown timer.
+  bool get hasTimer =>
+      type == DeckCardType.curse && !isPlayed && expiresAtEpochMs != null;
+
+  /// Remaining countdown seconds until automatic expiration (0 when expired).
+  int remainingSeconds([DateTime? now]) {
+    if (expiresAtEpochMs == null || isPlayed) return 0;
+    final currentMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    final diffMs = expiresAtEpochMs! - currentMs;
+    if (diffMs <= 0) return 0;
+    return (diffMs / 1000).ceil();
+  }
+
+  /// Whether this active timed curse's countdown has reached zero.
+  bool isExpired([DateTime? now]) =>
+      hasTimer &&
+      (now ?? DateTime.now()).millisecondsSinceEpoch >= expiresAtEpochMs!;
+
+  /// Whether this curse was cleared automatically by its timer expiring.
+  bool get wasAutoExpired => clearedByRole == 'timer';
+
   /// Returns `true` when [text] describes a curse that forbids asking
   /// questions until the curse is cleared.
   static bool descriptionBlocksQuestions(String text) {
     final lower = text.toLowerCase();
-    return lower.contains('before asking') ||
-        lower.contains('cannot ask') ||
-        lower.contains("can't ask") ||
-        lower.contains('cant ask') ||
+    if (lower.contains('before asking') ||
+        lower.contains('before they can ask') ||
+        lower.contains('or ask another question') ||
+        lower.contains('cannot ask another question') ||
+        lower.contains("can't ask another question") ||
+        lower.contains('cant ask another question') ||
         lower.contains('unable to ask') ||
         lower.contains('may not ask') ||
         lower.contains('must not ask') ||
         lower.contains('blocked from asking') ||
-        lower.contains('no questions');
+        lower.contains('no questions')) {
+      return true;
+    }
+    // Partial or situational restrictions (e.g. banning 3 specific questions or
+    // banning questions only while on transit) do not block all questions.
+    if (lower.contains('cannot ask those') ||
+        lower.contains('cannot ask questions when') ||
+        lower.contains('cannot ask questions while')) {
+      return false;
+    }
+    return lower.contains('cannot ask') ||
+        lower.contains("can't ask") ||
+        lower.contains('cant ask');
   }
 
   /// Whether this curse prevents Seekers from asking questions while active.
@@ -86,6 +128,11 @@ class HiderCard {
       (blocksQuestions || descriptionBlocksQuestions(description));
 
   HiderCard copyWith({
+    String? description,
+    String? castingCost,
+    int? durationMinutes,
+    int? expiresAtEpochMs,
+    bool clearExpiresAt = false,
     bool? isInHand,
     bool? isPlayed,
     bool? blocksQuestions,
@@ -96,8 +143,13 @@ class HiderCard {
         id: id,
         name: name,
         type: type,
-        description: description,
+        description: description ?? this.description,
+        castingCost: castingCost ?? this.castingCost,
         bonusMinutes: bonusMinutes,
+        durationMinutes: durationMinutes ?? this.durationMinutes,
+        expiresAtEpochMs: clearExpiresAt
+            ? null
+            : (expiresAtEpochMs ?? this.expiresAtEpochMs),
         isInHand: isInHand ?? this.isInHand,
         isPlayed: isPlayed ?? this.isPlayed,
         blocksQuestions: blocksQuestions ?? this.blocksQuestions,
@@ -110,7 +162,12 @@ class HiderCard {
         'name': name,
         'type': type.name,
         'description': description,
+        if (castingCost != null && castingCost!.trim().isNotEmpty)
+          'castingCost': castingCost,
         'bonusMinutes': bonusMinutes,
+        if (durationMinutes != null && durationMinutes! > 0)
+          'durationMinutes': durationMinutes,
+        if (expiresAtEpochMs != null) 'expiresAtEpochMs': expiresAtEpochMs,
         'isInHand': isInHand,
         'isPlayed': isPlayed,
         if (blocksQuestions) 'blocksQuestions': true,
@@ -126,7 +183,10 @@ class HiderCard {
           orElse: () => DeckCardType.powerup,
         ),
         description: json['description'] as String? ?? '',
+        castingCost: json['castingCost'] as String?,
         bonusMinutes: json['bonusMinutes'] as int? ?? 0,
+        durationMinutes: (json['durationMinutes'] as num?)?.toInt(),
+        expiresAtEpochMs: (json['expiresAtEpochMs'] as num?)?.toInt(),
         isInHand: json['isInHand'] as bool? ?? true,
         isPlayed: json['isPlayed'] as bool? ?? false,
         blocksQuestions: json['blocksQuestions'] as bool? ?? false,
@@ -230,6 +290,8 @@ class JetLagGame {
     this.expertModeEnabled = false,
     this.undoQuestionHistory = const [],
     this.redoQuestionHistory = const [],
+    this.undoCardHistory = const [],
+    this.redoCardHistory = const [],
     this.roundHistory = const [],
     this.vetoTokens = 0,
     this.randomizeTokens = 0,
@@ -249,6 +311,8 @@ class JetLagGame {
   final List<TrackedQuestion> questions;
   final List<List<TrackedQuestion>> undoQuestionHistory;
   final List<List<TrackedQuestion>> redoQuestionHistory;
+  final List<List<HiderCard>> undoCardHistory;
+  final List<List<HiderCard>> redoCardHistory;
   final List<RoundRecord> roundHistory;
   final int vetoTokens;
   final int randomizeTokens;
@@ -312,35 +376,16 @@ class JetLagGame {
       Expando<List<SelectedRegion>>('effectiveCityRegions');
   static final Expando<List<List<GeoPoint>>> _effectiveRegionPolygonsCache =
       Expando<List<List<GeoPoint>>>('effectiveRegionPolygons');
+  static final Expando<List<TrainStation>> _activeStationsCache =
+      Expando<List<TrainStation>>('activeStations');
+  static final Expando<List<RailTrack>> _visibleRailTracksCache =
+      Expando<List<RailTrack>>('visibleRailTracks');
 
-  static GeoPoint _ringCentroid(List<GeoPoint> ring) {
-    var sumLat = 0.0;
-    var sumLng = 0.0;
-    for (final p in ring) {
-      sumLat += p.latitude;
-      sumLng += p.longitude;
-    }
-    return GeoPoint(sumLat / ring.length, sumLng / ring.length);
-  }
+  static GeoPoint _ringCentroid(List<GeoPoint> ring) =>
+      GeoMath.ringCentroid(ring);
 
-  static bool _isPointInRing(GeoPoint point, List<GeoPoint> ring) {
-    if (ring.length < 3) return false;
-    var inside = false;
-    final x = point.longitude;
-    final y = point.latitude;
-    for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-      final xi = ring[i].longitude;
-      final yi = ring[i].latitude;
-      final xj = ring[j].longitude;
-      final yj = ring[j].latitude;
-      final intersect = ((yi > y) != (yj > y)) &&
-          (x <
-              (xj - xi) * (y - yi) / ((yj - yi) == 0 ? 1e-12 : (yj - yi)) +
-                  xi);
-      if (intersect) inside = !inside;
-    }
-    return inside;
-  }
+  static bool _isPointInRing(GeoPoint point, List<GeoPoint> ring) =>
+      GeoMath.isPointInRing(point, ring);
 
   /// Resolves the active play region into constituent city regions whenever an
   /// aggregate non-city region (such as Ruhrgebiet) has 2+ constituent cities
@@ -653,13 +698,35 @@ class JetLagGame {
       .where((c) => c.type == DeckCardType.curse && !c.isPlayed)
       .toList();
 
-  bool get hasQuestionBlockingCurse =>
-      activeCurses.any((c) => c.effectiveBlocksQuestions);
+  List<HiderCard> get clearedCurses {
+    final cleared = cards
+        .where((c) => c.type == DeckCardType.curse && c.isPlayed)
+        .toList();
+    cleared.sort(
+      (a, b) => (b.clearedAtEpochMs ?? 0).compareTo(a.clearedAtEpochMs ?? 0),
+    );
+    return cleared;
+  }
+
+  bool get hasQuestionBlockingCurse => cards.any(
+        (c) =>
+            c.type == DeckCardType.curse &&
+            !c.isPlayed &&
+            c.effectiveBlocksQuestions,
+      );
+
+  bool get hasTimedActiveCurse => cards.any((c) => c.hasTimer);
+
+  bool hasExpiredActiveCurse([DateTime? now]) {
+    final current = now ?? DateTime.now();
+    return cards.any((c) => c.hasTimer && c.isExpired(current));
+  }
 
   List<TrainStation> get activeStations => switch (stationSourceMode) {
         StationSourceMode.api => apiStations,
         StationSourceMode.custom => customStations,
-        StationSourceMode.both => [...apiStations, ...customStations],
+        StationSourceMode.both => _activeStationsCache[this] ??=
+            List<TrainStation>.unmodifiable([...apiStations, ...customStations]),
       };
 
   bool get hasRailTracks => railTracks.isNotEmpty;
@@ -677,17 +744,20 @@ class JetLagGame {
   /// loaded).
   List<RailTrack> get visibleRailTracks {
     if (!showRailsOnMap || railTracks.isEmpty) return const [];
+    final cached = _visibleRailTracksCache[this];
+    if (cached != null) return cached;
     final hasLightRailStations =
         apiStations.any((s) => s.isSubwayOrLightRail);
     final hasHeavyRailStations =
         apiStations.any((s) => !s.isSubwayOrLightRail);
-    if (hasHeavyRailStations && !hasLightRailStations) {
-      return [
-        for (final t in railTracks)
-          if (t.category == RailTrackCategory.heavyRail) t,
-      ];
-    }
-    return railTracks;
+    final result = (hasHeavyRailStations && !hasLightRailStations)
+        ? List<RailTrack>.unmodifiable([
+            for (final t in railTracks)
+              if (t.category == RailTrackCategory.heavyRail) t,
+          ])
+        : railTracks;
+    _visibleRailTracksCache[this] = result;
+    return result;
   }
 
   /// All outer polygon rings that form the active play region.
@@ -735,6 +805,8 @@ class JetLagGame {
     List<TrackedQuestion>? questions,
     List<List<TrackedQuestion>>? undoQuestionHistory,
     List<List<TrackedQuestion>>? redoQuestionHistory,
+    List<List<HiderCard>>? undoCardHistory,
+    List<List<HiderCard>>? redoCardHistory,
     List<RoundRecord>? roundHistory,
     int? vetoTokens,
     int? randomizeTokens,
@@ -788,6 +860,8 @@ class JetLagGame {
         questions: questions ?? this.questions,
         undoQuestionHistory: undoQuestionHistory ?? this.undoQuestionHistory,
         redoQuestionHistory: redoQuestionHistory ?? this.redoQuestionHistory,
+        undoCardHistory: undoCardHistory ?? this.undoCardHistory,
+        redoCardHistory: redoCardHistory ?? this.redoCardHistory,
         roundHistory: roundHistory ?? this.roundHistory,
         vetoTokens: vetoTokens ?? this.vetoTokens,
         randomizeTokens: randomizeTokens ?? this.randomizeTokens,
@@ -855,6 +929,14 @@ class JetLagGame {
         if (redoQuestionHistory.isNotEmpty)
           'redoQuestionHistory': redoQuestionHistory
               .map((snap) => snap.map((q) => q.toJson()).toList())
+              .toList(),
+        if (undoCardHistory.isNotEmpty)
+          'undoCardHistory': undoCardHistory
+              .map((snap) => snap.map((c) => c.toJson()).toList())
+              .toList(),
+        if (redoCardHistory.isNotEmpty)
+          'redoCardHistory': redoCardHistory
+              .map((snap) => snap.map((c) => c.toJson()).toList())
               .toList(),
         if (roundHistory.isNotEmpty)
           'roundHistory': roundHistory.map((r) => r.toJson()).toList(),
@@ -954,6 +1036,8 @@ class JetLagGame {
           .toList(),
       undoQuestionHistory: _parseQuestionHistory(json['undoQuestionHistory']),
       redoQuestionHistory: _parseQuestionHistory(json['redoQuestionHistory']),
+      undoCardHistory: _parseCardHistory(json['undoCardHistory']),
+      redoCardHistory: _parseCardHistory(json['redoCardHistory']),
       roundHistory: (json['roundHistory'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(RoundRecord.fromJson)
@@ -1052,6 +1136,18 @@ class JetLagGame {
     ];
   }
 
+  static List<List<HiderCard>> _parseCardHistory(dynamic raw) {
+    if (raw is! List<dynamic>) return const [];
+    return [
+      for (final snap in raw)
+        if (snap is List<dynamic>)
+          [
+            for (final item in snap)
+              if (item is Map<String, dynamic>) HiderCard.fromJson(item),
+          ],
+    ];
+  }
+
   static Map<String, QuestionCostOverride> _parseCustomQuestionCosts(
     dynamic raw,
   ) {
@@ -1096,97 +1192,4 @@ class RoundRecord {
           (json['durationSeconds'] as num?)?.toInt() ?? 0,
         ),
       );
-}
-
-/// Catalog of standard cards inspired by Jet Lag: Hide & Seek / lifack.ch.
-class CardCatalog {
-  static List<HiderCard> get curses =>
-      templates.where((c) => c.type == DeckCardType.curse).toList();
-
-  static const List<HiderCard> templates = [
-    HiderCard(
-      id: 'bonus_2',
-      name: '+2 Min Time Bonus',
-      type: DeckCardType.timeBonus,
-      description: 'Adds 2 minutes (Small) / 3 min (Med) / 5 min (Large) to your final hiding time.',
-      bonusMinutes: 2,
-    ),
-    HiderCard(
-      id: 'bonus_4',
-      name: '+4 Min Time Bonus',
-      type: DeckCardType.timeBonus,
-      description: 'Adds 4 minutes to your final hiding time if kept in hand when caught.',
-      bonusMinutes: 4,
-    ),
-    HiderCard(
-      id: 'bonus_8',
-      name: '+8 Min Time Bonus',
-      type: DeckCardType.timeBonus,
-      description: 'Adds 8 minutes to your final hiding time if kept in hand when caught.',
-      bonusMinutes: 8,
-    ),
-    HiderCard(
-      id: 'bonus_12',
-      name: '+12 Min Time Bonus',
-      type: DeckCardType.timeBonus,
-      description: 'Adds 12 minutes to your final hiding time if kept in hand when caught.',
-      bonusMinutes: 12,
-    ),
-    HiderCard(
-      id: 'veto',
-      name: 'Veto Question',
-      type: DeckCardType.powerup,
-      description: 'Cancel the current question without answering. Seekers do not get a refund.',
-    ),
-    HiderCard(
-      id: 'randomize',
-      name: 'Randomize Question',
-      type: DeckCardType.powerup,
-      description: 'Force the seekers to ask a randomly chosen question from the same category.',
-    ),
-    HiderCard(
-      id: 'duplicate',
-      name: 'Duplicate Card',
-      type: DeckCardType.powerup,
-      description: 'Duplicate another card currently in your hand.',
-    ),
-    HiderCard(
-      id: 'move',
-      name: 'Move',
-      type: DeckCardType.powerup,
-      description: 'Establish a new hiding zone within a fresh travel window.',
-    ),
-    HiderCard(
-      id: 'curse_ransom',
-      name: 'Curse of the Ransom Note',
-      type: DeckCardType.curse,
-      description: 'Seekers must spell out their next question using letters cut or photographed from public signs.',
-    ),
-    HiderCard(
-      id: 'curse_chalice',
-      name: 'Curse of the Overflowing Chalice',
-      type: DeckCardType.curse,
-      description: 'Measuring/selected questions draw extra cards until the curse is cleared.',
-    ),
-    HiderCard(
-      id: 'curse_gambler',
-      name: "Curse of the Gambler's Feet",
-      type: DeckCardType.curse,
-      description: 'Seekers must roll a die before taking steps or boarding transit.',
-    ),
-    HiderCard(
-      id: 'curse_bird',
-      name: 'Curse of the Bird Guide',
-      type: DeckCardType.curse,
-      description: 'Seekers must film and identify a bird before asking their next question.',
-      blocksQuestions: true,
-    ),
-    HiderCard(
-      id: 'curse_hangman',
-      name: 'Curse of the Hidden Hangman',
-      type: DeckCardType.curse,
-      description: 'Seekers must win a game of Hangman before asking another question.',
-      blocksQuestions: true,
-    ),
-  ];
 }

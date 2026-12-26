@@ -877,4 +877,173 @@ void main() {
     expect(svc.decodeGames('{not json', idGenerator: () => 'x').isSuccess, isFalse);
     expect(svc.decodeGames('{"foo":"bar"}', idGenerator: () => 'x').isSuccess, isFalse);
   });
+
+  test(
+      'CardCatalog includes all 24 lifack.ch curses in metric with accurate blocking tags and size resolution',
+      () {
+    final curses = CardCatalog.curses;
+    expect(curses.length, 24);
+    expect(curses.map((c) => c.id).toSet().length, 24);
+    expect(curses.first.id, 'curse_ransom');
+
+    // Every curse uses metric units only (no feet/miles/inches/yards/pounds/gallons)
+    final imperialPattern = RegExp(
+      r'\b(foot|feet|ft|mile|miles|mi|inch|inches|yard|yards|pound|pounds|gallon|gallons)\b',
+      caseSensitive: false,
+    );
+    for (final c in curses) {
+      expect(
+        imperialPattern.hasMatch('${c.description} ${c.castingCost ?? ''}'),
+        isFalse,
+        reason: '${c.name} must not contain imperial units',
+      );
+      expect(
+        (c.castingCost ?? '').trim(),
+        isNotEmpty,
+        reason: '${c.name} should include its casting cost',
+      );
+      // JSON round-trip preserves castingCost and blocksQuestions
+      final rt = HiderCard.fromJson(c.toJson());
+      expect(rt.castingCost, c.castingCost);
+      expect(rt.blocksQuestions, c.blocksQuestions);
+      expect(rt.effectiveBlocksQuestions, c.effectiveBlocksQuestions);
+    }
+
+    // Exact blocking vs non-blocking classification across all 24 curses
+    const expectedBlockingIds = {
+      'curse_bird',
+      'curse_bridge_troll',
+      'curse_cairn',
+      'curse_distant_cuisine',
+      'curse_egg_partner',
+      'curse_endless_tumble',
+      'curse_hangman',
+      'curse_impressionable_consumer',
+      'curse_labyrinth',
+      'curse_lemon_phylactery',
+      'curse_luxury_car',
+      'curse_mediocre_travel_agent',
+      'curse_unguided_tourist',
+      'curse_water_weight',
+      'curse_zoologist',
+    };
+    const expectedNonBlockingIds = {
+      'curse_ransom',
+      'curse_drained_brain',
+      'curse_gambler',
+      'curse_jammed_door',
+      'curse_chalice',
+      'curse_right_turn',
+      'curse_spotty_memory',
+      'curse_uturn',
+      'curse_urban_explorer',
+    };
+    expect(
+      curses
+          .where((c) => c.effectiveBlocksQuestions)
+          .map((c) => c.id)
+          .toSet(),
+      expectedBlockingIds,
+    );
+    expect(
+      curses
+          .where((c) => !c.effectiveBlocksQuestions)
+          .map((c) => c.id)
+          .toSet(),
+      expectedNonBlockingIds,
+    );
+
+    // S / M / L resolution picks concrete metric values without leaving tier syntax
+    for (final size in [GameSize.small, GameSize.medium, GameSize.large]) {
+      final resolved = CardCatalog.cursesForSize(size);
+      expect(resolved.length, 24);
+      for (final c in resolved) {
+        expect(c.description, isNot(contains('(S:')));
+        expect(c.castingCost ?? '', isNot(contains('(S:')));
+      }
+    }
+
+    final smallBridge = CardCatalog.cursesForSize(GameSize.small)
+        .firstWhere((c) => c.id == 'curse_bridge_troll');
+    expect(smallBridge.castingCost, contains('1.6 km'));
+    final medBridge = CardCatalog.cursesForSize(GameSize.medium)
+        .firstWhere((c) => c.id == 'curse_bridge_troll');
+    expect(medBridge.castingCost, contains('8 km'));
+    final largeBridge = CardCatalog.cursesForSize(GameSize.large)
+        .firstWhere((c) => c.id == 'curse_bridge_troll');
+    expect(largeBridge.castingCost, contains('48 km'));
+
+    final smallHangman = CardCatalog.cursesForSize(GameSize.small)
+        .firstWhere((c) => c.id == 'curse_hangman');
+    expect(smallHangman.description, contains('After 1 loss,'));
+    final largeAgent = CardCatalog.cursesForSize(GameSize.large)
+        .firstWhere((c) => c.id == 'curse_mediocre_travel_agent');
+    expect(largeAgent.description, contains('800 meters'));
+
+    // Custom keeps S/M/L labels visible
+    final customBridge = CardCatalog.cursesForSize(GameSize.custom)
+        .firstWhere((c) => c.id == 'curse_bridge_troll');
+    expect(customBridge.castingCost, contains('(S: 1.6 km / M: 8 km / L: 48 km)'));
+
+    // Timed curses resolve exact durations per game size (and stay open in Custom)
+    expect(
+      CardCatalog.cursesForSize(GameSize.small)
+          .firstWhere((c) => c.id == 'curse_gambler')
+          .durationMinutes,
+      20,
+    );
+    expect(
+      CardCatalog.cursesForSize(GameSize.medium)
+          .firstWhere((c) => c.id == 'curse_gambler')
+          .durationMinutes,
+      40,
+    );
+    expect(
+      CardCatalog.cursesForSize(GameSize.large)
+          .firstWhere((c) => c.id == 'curse_gambler')
+          .durationMinutes,
+      60,
+    );
+    expect(
+      CardCatalog.cursesForSize(GameSize.small)
+          .firstWhere((c) => c.id == 'curse_jammed_door')
+          .durationMinutes,
+      30,
+    );
+    expect(
+      CardCatalog.cursesForSize(GameSize.medium)
+          .firstWhere((c) => c.id == 'curse_jammed_door')
+          .durationMinutes,
+      60,
+    );
+    expect(
+      CardCatalog.cursesForSize(GameSize.large)
+          .firstWhere((c) => c.id == 'curse_jammed_door')
+          .durationMinutes,
+      180,
+    );
+    expect(
+      CardCatalog.cursesForSize(GameSize.medium)
+          .firstWhere((c) => c.id == 'curse_right_turn')
+          .durationMinutes,
+      40,
+    );
+    expect(
+      CardCatalog.cursesForSize(GameSize.custom)
+          .firstWhere((c) => c.id == 'curse_gambler')
+          .durationMinutes,
+      isNull,
+    );
+    expect(
+      CardCatalog.cursesForSize(GameSize.medium)
+          .firstWhere((c) => c.id == 'curse_ransom')
+          .durationMinutes,
+      isNull,
+    );
+    expect(CardCatalog.formatDurationMinutes(40), '40m');
+    expect(CardCatalog.formatDurationMinutes(60), '1h');
+    expect(CardCatalog.formatDurationMinutes(180), '3h');
+    expect(CardCatalog.formatCountdownSeconds(125), '02:05');
+    expect(CardCatalog.formatCountdownSeconds(3661), '1:01:01');
+  });
 }

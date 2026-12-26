@@ -3,7 +3,6 @@ import 'package:material_ui/material_ui.dart';
 import '../../models/geo_models.dart';
 import '../../models/question_models.dart';
 import '../../state/game_controller.dart';
-import '../map_hud_widgets.dart';
 import '../ui_kit.dart';
 export '../ui_kit.dart' show KeyboardInsetSpacer, questionSheetBottomPadding;
 
@@ -228,7 +227,7 @@ class QuestionSendLockBanners extends StatelessWidget {
                 SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'Cursed! Cannot ask questions!',
+                    'Cursed! You cannot ask questions!',
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,

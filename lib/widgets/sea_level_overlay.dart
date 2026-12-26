@@ -7,7 +7,7 @@ import 'package:latlong2/latlong.dart' hide Path;
 import 'package:material_ui/material_ui.dart';
 
 import '../models/geo_models.dart';
-import 'map_hud_widgets.dart';
+import 'ui_kit.dart';
 
 /// Colour palette used by the Sea Level terrain layer.
 class SeaLevelPalette {
@@ -184,7 +184,7 @@ class _SeaLevelOverlayLayerState extends State<SeaLevelOverlayLayer> {
       for (var x = 0; x < w; x++) {
         if (mask != null && mask[y * w + x] == 0) continue;
         final lng = grid.minLng + (x / (w - 1)) * lngSpan;
-        final e = grid.sampleMeters(GeoPoint(lat, lng));
+        final e = grid.sampleMetersLatLng(lat, lng);
         if (e == null) continue;
         final c = SeaLevelPalette.colorFor(e, minM, maxM);
         final i = (y * w + x) * 4;

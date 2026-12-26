@@ -415,14 +415,14 @@ class RegionSearchService {
 
     final splitByLng =
         (bbox.maxLng - bbox.minLng) >= (bbox.maxLat - bbox.minLat);
+    final sortKeyByItem = <DistrictBoundary, double>{
+      for (final item in items)
+        item: splitByLng
+            ? GeoMath.ringCentroid(item.points).longitude
+            : GeoMath.ringCentroid(item.points).latitude,
+    };
     final sorted = List<DistrictBoundary>.from(items)
-      ..sort((a, b) {
-        final ca = ringCentroid(a.points);
-        final cb = ringCentroid(b.points);
-        return splitByLng
-            ? ca.longitude.compareTo(cb.longitude)
-            : ca.latitude.compareTo(cb.latitude);
-      });
+      ..sort((a, b) => sortKeyByItem[a]!.compareTo(sortKeyByItem[b]!));
     final mid = sorted.length ~/ 2;
     return [
       ..._clusterBoundaries(
@@ -896,12 +896,15 @@ class RegionSearchService {
     final rings = <List<GeoPoint>>[];
     while (segments.isNotEmpty) {
       final ring = List<GeoPoint>.from(segments.removeAt(0));
+      // Points prepended before ring.first are pushed onto prefix in reverse so
+      // prepending stays O(1) amortized instead of shifting the ring list.
+      final prefix = <GeoPoint>[];
       while (segments.isNotEmpty) {
-        if (ring.length >= 4 && _closePoints(ring.first, ring.last)) {
+        final head = prefix.isEmpty ? ring.first : prefix.last;
+        final tail = ring.last;
+        if (ring.length + prefix.length >= 4 && _closePoints(head, tail)) {
           break;
         }
-        final tail = ring.last;
-        final head = ring.first;
         var matchedIndex = -1;
         var appendAtEnd = true;
         var reverse = false;
@@ -934,18 +937,34 @@ class RegionSearchService {
         }
         if (matchedIndex == -1) break;
         final next = segments.removeAt(matchedIndex);
-        final ordered = reverse ? next.reversed.toList() : next;
         if (appendAtEnd) {
-          ring.addAll(ordered.skip(1));
+          if (reverse) {
+            for (var i = next.length - 2; i >= 0; i--) {
+              ring.add(next[i]);
+            }
+          } else {
+            for (var i = 1; i < next.length; i++) {
+              ring.add(next[i]);
+            }
+          }
         } else {
-          ring.insertAll(0, ordered.sublist(0, ordered.length - 1));
+          if (reverse) {
+            for (var i = 1; i < next.length; i++) {
+              prefix.add(next[i]);
+            }
+          } else {
+            for (var i = next.length - 2; i >= 0; i--) {
+              prefix.add(next[i]);
+            }
+          }
         }
       }
-      if (ring.length >= 2 && _closePoints(ring.first, ring.last)) {
-        ring.removeLast();
+      final combined = prefix.isEmpty ? ring : [...prefix.reversed, ...ring];
+      if (combined.length >= 2 && _closePoints(combined.first, combined.last)) {
+        combined.removeLast();
       }
-      if (ring.length >= 3) {
-        rings.add(ring);
+      if (combined.length >= 3) {
+        rings.add(combined);
       }
     }
     if (rings.isEmpty) return null;
@@ -966,13 +985,6 @@ class RegionSearchService {
       (a.latitude - b.latitude).abs() < 1e-4 &&
       (a.longitude - b.longitude).abs() < 1e-4;
 
-  static GeoPoint ringCentroid(List<GeoPoint> ring) {
-    var sumLat = 0.0;
-    var sumLng = 0.0;
-    for (final p in ring) {
-      sumLat += p.latitude;
-      sumLng += p.longitude;
-    }
-    return GeoPoint(sumLat / ring.length, sumLng / ring.length);
-  }
+  static GeoPoint ringCentroid(List<GeoPoint> ring) =>
+      GeoMath.ringCentroid(ring);
 }

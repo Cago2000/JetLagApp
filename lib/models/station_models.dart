@@ -110,6 +110,10 @@ class StationParseResult {
 /// - `47.3779, 8.5402, Zurich HB`
 /// - `47.3779, 8.5402` (auto-named)
 class StationListParser {
+  static final RegExp _lineBreakPattern = RegExp(r'\r?\n');
+  static final RegExp _delimiterPattern = RegExp(r'[,;\t|]');
+  static final RegExp _whitespacePattern = RegExp(r'\s+');
+
   static StationParseResult parse(
     String rawText, {
     required String Function() idGenerator,
@@ -117,7 +121,7 @@ class StationListParser {
   }) {
     final stations = <TrainStation>[];
     final errors = <String>[];
-    final lines = rawText.split(RegExp(r'\r?\n'));
+    final lines = rawText.split(_lineBreakPattern);
     var customNumber = startingCustomIndex;
 
     for (var i = 0; i < lines.length; i++) {
@@ -213,15 +217,15 @@ class StationListParser {
   }
 
   static List<String> _splitParts(String input) {
-    if (RegExp(r'[,;\t|]').hasMatch(input)) {
+    if (_delimiterPattern.hasMatch(input)) {
       return input
-          .split(RegExp(r'[,;\t|]'))
+          .split(_delimiterPattern)
           .map((s) => s.trim())
           .where((s) => s.isNotEmpty)
           .toList();
     }
     return input
-        .split(RegExp(r'\s+'))
+        .split(_whitespacePattern)
         .map((s) => s.trim())
         .where((s) => s.isNotEmpty)
         .toList();

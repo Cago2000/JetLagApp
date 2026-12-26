@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/game_models.dart';
 import '../state/game_controller.dart';
-import 'map_hud_widgets.dart';
+import 'ui_kit.dart';
 
 /// Full-screen post-game podium ("Siegertreppchen") displaying the top 3 hiding
 /// runs once the Host ends the game.

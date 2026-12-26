@@ -4,230 +4,16 @@ import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
 
-import '../geometry/map_geometry_engine.dart';
 import '../models/game_models.dart';
 import '../models/geo_models.dart';
 import '../models/lobby_models.dart';
 import '../models/question_models.dart';
 import 'firebase_security_service.dart';
 import 'game_transfer_service.dart';
+import 'lobby_sync_compaction.dart';
+import 'lobby_sync_models.dart';
 
-class LobbyPublishResult {
-  const LobbyPublishResult.success({this.setupTs})
-      : errorMessage = null,
-        isRateLimited = false,
-        retryAfterSeconds = null;
-
-  const LobbyPublishResult.failure(
-    this.errorMessage, {
-    this.isRateLimited = false,
-    this.retryAfterSeconds,
-  }) : setupTs = null;
-
-  final String? errorMessage;
-  final bool isRateLimited;
-  final int? retryAfterSeconds;
-  final int? setupTs;
-
-  bool get isSuccess => errorMessage == null;
-}
-
-/// Event emitted by [LobbySyncService.openFirebaseRoomStream].
-/// When [snapshot] is non-null it can be applied directly in memory without
-/// issuing a follow-up REST `GET` request.
-class FirebaseRoomStreamEvent {
-  const FirebaseRoomStreamEvent.snapshot(this.snapshot);
-  const FirebaseRoomStreamEvent.needsPoll() : snapshot = null;
-
-  final LobbyPollResult? snapshot;
-  bool get hasSnapshot => snapshot != null;
-}
-
-/// Authoritative lobby lifecycle event (Start Game, Zone Selected, Round Over).
-class LobbyControlEvent {
-  const LobbyControlEvent({
-    required this.action,
-    required this.phase,
-    required this.roundNumber,
-    required this.ts,
-    this.eventId = '',
-    this.senderId = '',
-    this.players,
-    this.hidingStation,
-    this.hidingEndsAtEpochMs,
-    this.roundStartedAtEpochMs,
-    this.roundHistory,
-    this.debugModeEnabled,
-    this.newRoomCode,
-    this.leftPlayerId,
-    this.newHostId,
-  });
-
-  final String action;
-  final GamePhase phase;
-  final int roundNumber;
-  final int ts;
-  final String eventId;
-  final String senderId;
-  final List<LobbyPlayer>? players;
-  final GeoPoint? hidingStation;
-  final int? hidingEndsAtEpochMs;
-  final int? roundStartedAtEpochMs;
-  final List<RoundRecord>? roundHistory;
-  final bool? debugModeEnabled;
-  final String? newRoomCode;
-  final String? leftPlayerId;
-  final String? newHostId;
-
-  String get effectiveEventId =>
-      eventId.isNotEmpty ? eventId : '$action:$roundNumber:$ts:$senderId';
-
-  Map<String, dynamic> toJson() => {
-        'kind': 'game_control',
-        'action': action,
-        'phase': phase.name,
-        'roundNumber': roundNumber,
-        'ts': ts,
-        if (eventId.isNotEmpty) 'eventId': eventId,
-        if (senderId.isNotEmpty) 'senderId': senderId,
-        if (players != null)
-          'players': players!.map((p) => p.toJson()).toList(),
-        if (hidingStation != null) 'hidingStation': hidingStation!.toJson(),
-        if (hidingEndsAtEpochMs != null)
-          'hidingEndsAtEpochMs': hidingEndsAtEpochMs,
-        if (roundStartedAtEpochMs != null)
-          'roundStartedAtEpochMs': roundStartedAtEpochMs,
-        if (roundHistory != null)
-          'roundHistory': roundHistory!.map((r) => r.toJson()).toList(),
-        if (debugModeEnabled != null) 'debugModeEnabled': debugModeEnabled,
-        if (newRoomCode != null && newRoomCode!.isNotEmpty)
-          'newRoomCode': newRoomCode,
-        if (leftPlayerId != null && leftPlayerId!.isNotEmpty)
-          'leftPlayerId': leftPlayerId,
-        if (newHostId != null && newHostId!.isNotEmpty)
-          'newHostId': newHostId,
-      };
-
-  static LobbyControlEvent? fromJson(
-    Map<String, dynamic> json, {
-    required int fallbackTs,
-  }) {
-    final action = json['action'] as String?;
-    final phaseName = json['phase'] as String?;
-    if (action == null || phaseName == null) return null;
-    final phase = GamePhase.values.firstWhere(
-      (p) => p.name == phaseName,
-      orElse: () => GamePhase.lobby,
-    );
-    final rawPlayers = json['players'];
-    List<LobbyPlayer>? players;
-    if (rawPlayers is List<dynamic>) {
-      players = rawPlayers
-          .whereType<Map<String, dynamic>>()
-          .map(LobbyPlayer.fromJson)
-          .where((p) => p.id.isNotEmpty)
-          .toList();
-    }
-    final rawStation = json['hidingStation'];
-    final hidingStation = rawStation is Map<String, dynamic>
-        ? GeoPoint.fromJson(rawStation)
-        : null;
-    final roundNum = (json['roundNumber'] as num?)?.toInt() ?? 1;
-    final hidingEndsAt = (json['hidingEndsAtEpochMs'] as num?)?.toInt();
-    final roundStartedAt = (json['roundStartedAtEpochMs'] as num?)?.toInt();
-    final rawHistory = json['roundHistory'];
-    final roundHistory = rawHistory is List<dynamic>
-        ? rawHistory
-            .whereType<Map<String, dynamic>>()
-            .map(RoundRecord.fromJson)
-            .toList()
-        : null;
-    final debugMode = json['debugModeEnabled'] as bool?;
-    return LobbyControlEvent(
-      action: action,
-      phase: phase,
-      roundNumber: roundNum < 1 ? 1 : roundNum,
-      ts: (json['ts'] as num?)?.toInt() ?? fallbackTs,
-      eventId: json['eventId'] as String? ?? '',
-      senderId: json['senderId'] as String? ?? '',
-      players: players,
-      hidingStation: hidingStation,
-      hidingEndsAtEpochMs: hidingEndsAt,
-      roundStartedAtEpochMs: roundStartedAt,
-      roundHistory: roundHistory,
-      debugModeEnabled: debugMode,
-      newRoomCode: json['newRoomCode'] as String?,
-      leftPlayerId: json['leftPlayerId'] as String?,
-      newHostId: json['newHostId'] as String?,
-    );
-  }
-}
-
-class LobbyPollResult {
-  const LobbyPollResult.success({
-    this.seekerGps,
-    this.hiderGps,
-    this.sharedGameJson,
-    this.sharedSetupTs,
-    this.sharedQuestions,
-    this.sharedCards,
-    this.sharedQuestionsUpdatedAtMs,
-    this.sharedQuestionsClientId,
-    this.sharedQuestionsBatchId,
-    this.sharedCardsUpdatedAtMs,
-    this.sharedCardsClientId,
-    this.sharedCardsBatchId,
-    this.playerUpdates,
-    this.controlEvent,
-    this.controlEvents,
-    this.latestServerEventTimeSeconds,
-  })  : errorMessage = null,
-        isRateLimited = false,
-        retryAfterSeconds = null;
-
-  const LobbyPollResult.failure(
-    this.errorMessage, {
-    this.isRateLimited = false,
-    this.retryAfterSeconds,
-  })  : seekerGps = null,
-        hiderGps = null,
-        sharedGameJson = null,
-        sharedSetupTs = null,
-        sharedQuestions = null,
-        sharedCards = null,
-        sharedQuestionsUpdatedAtMs = null,
-        sharedQuestionsClientId = null,
-        sharedQuestionsBatchId = null,
-        sharedCardsUpdatedAtMs = null,
-        sharedCardsClientId = null,
-        sharedCardsBatchId = null,
-        playerUpdates = null,
-        controlEvent = null,
-        controlEvents = null,
-        latestServerEventTimeSeconds = null;
-
-  final GroupGpsReading? seekerGps;
-  final GroupGpsReading? hiderGps;
-  final String? sharedGameJson;
-  final int? sharedSetupTs;
-  final List<TrackedQuestion>? sharedQuestions;
-  final List<HiderCard>? sharedCards;
-  final int? sharedQuestionsUpdatedAtMs;
-  final String? sharedQuestionsClientId;
-  final String? sharedQuestionsBatchId;
-  final int? sharedCardsUpdatedAtMs;
-  final String? sharedCardsClientId;
-  final String? sharedCardsBatchId;
-  final List<LobbyPlayer>? playerUpdates;
-  final LobbyControlEvent? controlEvent;
-  final List<LobbyControlEvent>? controlEvents;
-  final int? latestServerEventTimeSeconds;
-  final String? errorMessage;
-  final bool isRateLimited;
-  final int? retryAfterSeconds;
-
-  bool get isSuccess => errorMessage == null;
-}
+export 'lobby_sync_models.dart';
 
 /// Syncs Seeker & Hider group GPS coordinates and optional game config over a
 /// room topic (defaults to ntfy.sh HTTP JSON pub/sub, or a custom relay URL).
@@ -291,11 +77,40 @@ class LobbySyncService {
     return clean;
   }
 
+  static final RegExp _nonAlnumHyphenRegex = RegExp(r'[^a-z0-9]+');
+  static final RegExp _edgeHyphenRegex = RegExp(r'^-+|-+$');
+  static final RegExp _unsafeFirebaseKeyRegex = RegExp(r'[^a-zA-Z0-9_-]');
+  static final RegExp _trailingSlashRegex = RegExp(r'/+$');
+  static final RegExp _edgeSlashRegex = RegExp(r'^/+|/+$');
+
+  /// Normalizes a user-entered Firebase RTDB / sync relay base URL by trimming
+  /// whitespace, trailing slashes, and trailing `.json` / `/.json`.
+  static String normalizeRelayUrl(String rawUrl) {
+    var trimmed = rawUrl.trim().replaceAll(_trailingSlashRegex, '');
+    if (trimmed.endsWith('/.json')) {
+      trimmed = trimmed.substring(0, trimmed.length - 6);
+    } else if (trimmed.endsWith('.json')) {
+      trimmed = trimmed.substring(0, trimmed.length - 5);
+    }
+    return trimmed.replaceAll(_trailingSlashRegex, '');
+  }
+
+  /// Validates a raw or normalized Firebase RTDB / sync relay URL.
+  /// Empty strings are considered valid (representing an unset/local URL).
+  static bool isValidRelayUrl(String rawUrl) {
+    final cleaned = normalizeRelayUrl(rawUrl);
+    if (cleaned.isEmpty) return true;
+    final parsed = Uri.tryParse(cleaned);
+    return parsed != null &&
+        (parsed.scheme == 'https' || parsed.scheme == 'http') &&
+        parsed.host.trim().isNotEmpty;
+  }
+
   static String topicForRoom(String roomCode) {
     final clean = normalizeRoomCode(roomCode)
         .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
-        .replaceAll(RegExp(r'^-+|-+$'), '');
+        .replaceAll(_nonAlnumHyphenRegex, '-')
+        .replaceAll(_edgeHyphenRegex, '');
     return 'jetlag-hs-${clean.isEmpty ? 'default' : clean}';
   }
 
@@ -311,7 +126,7 @@ class LobbySyncService {
   }
 
   static String _safeFirebaseKey(String raw) {
-    final clean = raw.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    final clean = raw.replaceAll(_unsafeFirebaseKeyRegex, '_');
     return clean.isEmpty ? 'item' : clean;
   }
 
@@ -319,24 +134,9 @@ class LobbySyncService {
     String relayBaseUrl,
     String path,
   ) {
-    var base = relayBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    if (base.endsWith('.json')) {
-      base = base.substring(0, base.length - 5).replaceAll(RegExp(r'/+$'), '');
-    }
-    final cleanPath = path.replaceAll(RegExp(r'^/+|/+$'), '');
+    final base = normalizeRelayUrl(relayBaseUrl);
+    final cleanPath = path.replaceAll(_edgeSlashRegex, '');
     return Uri.parse('$base/$cleanPath.json');
-  }
-
-  Uri _firebaseTopicUri(
-    String relayBaseUrl,
-    String topic, {
-    String subpath = '',
-  }) {
-    final cleanSub = subpath.replaceAll(RegExp(r'^/+|/+$'), '');
-    return _firebasePathUri(
-      relayBaseUrl,
-      cleanSub.isEmpty ? 'rooms/$topic' : 'rooms/$topic/$cleanSub',
-    );
   }
 
   Future<Uri> _authenticatedFirebasePathUri(
@@ -358,7 +158,7 @@ class LobbySyncService {
     String relayBaseUrl, {
     String subpath = '',
   }) {
-    final cleanSub = subpath.replaceAll(RegExp(r'^/+|/+$'), '');
+    final cleanSub = subpath.replaceAll(_edgeSlashRegex, '');
     return _authenticatedFirebasePathUri(
       relayBaseUrl,
       cleanSub.isEmpty
@@ -368,13 +168,12 @@ class LobbySyncService {
   }
 
   String _roomCacheKey(String relayBaseUrl, String roomCode, String uid) {
-    final base = relayBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final base = normalizeRelayUrl(relayBaseUrl);
     return '$base|${topicForRoom(roomCode)}|$uid';
   }
 
   void _invalidateRoomMembershipCache(String relayBaseUrl, String roomCode) {
-    final prefix =
-        '${relayBaseUrl.trim().replaceAll(RegExp(r'/+$'), '')}|${topicForRoom(roomCode)}|';
+    final prefix = '${normalizeRelayUrl(relayBaseUrl)}|${topicForRoom(roomCode)}|';
     _claimedHostRoomKeys.removeWhere((k) => k.startsWith(prefix));
     _joinedMemberRoomKeys.removeWhere((k) => k.startsWith(prefix));
   }
@@ -383,15 +182,11 @@ class LobbySyncService {
     String relayBaseUrl,
     String topic, {
     String subpath = '',
-  }) async {
-    final baseUri = _firebaseTopicUri(relayBaseUrl, topic, subpath: subpath);
-    final token = await firebaseSecurityService?.getAuthIdToken();
-    if (token == null || token.isEmpty) return baseUri;
-    return baseUri.replace(
-      queryParameters: {
-        ...baseUri.queryParameters,
-        'auth': token,
-      },
+  }) {
+    final cleanSub = subpath.replaceAll(_edgeSlashRegex, '');
+    return _authenticatedFirebasePathUri(
+      relayBaseUrl,
+      cleanSub.isEmpty ? 'rooms/$topic' : 'rooms/$topic/$cleanSub',
     );
   }
 
@@ -608,327 +403,29 @@ class LobbySyncService {
     'controls',
   ];
 
-  static bool _samePointList(List<GeoPoint> a, List<GeoPoint> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
-    }
-    return true;
-  }
-
-  static bool _sameStringList(List<String> a, List<String> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
-    }
-    return true;
-  }
-
-  static bool _samePolyList(List<List<GeoPoint>> a, List<List<GeoPoint>> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (!_samePointList(a[i], b[i])) return false;
-    }
-    return true;
-  }
-
-  static List<GeoPoint>? _findUniqueBoundaryPoints(
-    JetLagGame game, {
-    required bool isCity,
-    required String name,
-    required GeoPoint seekerPosition,
-  }) {
-    final target = name.trim().toLowerCase();
-    if (target.isEmpty) return null;
-    final candidates = <List<GeoPoint>>[];
-    if (isCity) {
-      for (final c in game.cities) {
-        if (c.name.trim().toLowerCase() == target && c.points.length >= 3) {
-          candidates.add(c.points);
-        }
-      }
-      if (candidates.isEmpty) {
-        for (final r in game.effectiveCityRegions) {
-          if (r.name.trim().toLowerCase() == target && r.points.length >= 3) {
-            candidates.add(r.points);
-          }
-        }
-      }
-    } else {
-      for (final d in game.districts) {
-        if (d.name.trim().toLowerCase() == target && d.points.length >= 3) {
-          candidates.add(d.points);
-        }
-      }
-    }
-    if (candidates.isEmpty) return null;
-    if (candidates.length == 1) return candidates.first;
-    final containing = candidates
-        .where((ring) => MapGeometryEngine.isPointInRing(seekerPosition, ring))
-        .toList();
-    return containing.length == 1 ? containing.first : null;
-  }
-
-  /// Strips static region/landmark geometry from [questions] when the exact
-  /// same geometry already exists in [game] (synced once via `/setup`), saving
-  /// hundreds of KB per Measuring/Matching question on Firebase sync.
   static List<TrackedQuestion> compactQuestionsForSync(
     List<TrackedQuestion> questions,
     JetLagGame game,
   ) =>
-      [for (final q in questions) compactQuestionForSync(q, game)];
+      LobbySyncCompaction.compactQuestionsForSync(questions, game);
 
   static TrackedQuestion compactQuestionForSync(
     TrackedQuestion q,
     JetLagGame game,
-  ) {
-    if (q is MeasuringQuestion) {
-      var borderPolys = q.borderPolygons;
-      var waterLines = q.waterPolylines;
-      var landmarks = q.landmarks;
-      var changed = false;
+  ) =>
+      LobbySyncCompaction.compactQuestionForSync(q, game);
 
-      if (q.category == MeasuringCategory.border &&
-          borderPolys.isNotEmpty &&
-          _samePolyList(borderPolys, game.effectiveRegionPolygons)) {
-        borderPolys = const [];
-        changed = true;
-      } else if (q.category == MeasuringCategory.coastlineOrWater &&
-          waterLines.isNotEmpty) {
-        final gameWater = [
-          for (final wf in game.waterFeatures) ...wf.polylines,
-        ];
-        if (gameWater.isNotEmpty && _samePolyList(waterLines, gameWater)) {
-          waterLines = const [];
-          changed = true;
-        }
-      } else if (landmarks.isNotEmpty &&
-          q.category != MeasuringCategory.custom &&
-          q.category != MeasuringCategory.seaLevel &&
-          q.category != MeasuringCategory.border &&
-          q.category != MeasuringCategory.coastlineOrWater) {
-        final gamePts = q.category == MeasuringCategory.railStation
-            ? [for (final s in game.activeStations) s.location]
-            : [for (final l in game.landmarksForCategory(q.category)) l.location];
-        if (gamePts.isNotEmpty && _samePointList(landmarks, gamePts)) {
-          landmarks = const [];
-          changed = true;
-        }
-      }
-      if (!changed) return q;
-      return MeasuringQuestion(
-        id: q.id,
-        createdAt: q.createdAt,
-        isActive: q.isActive,
-        seekerPosition: q.seekerPosition,
-        landmarks: landmarks,
-        borderPolygons: borderPolys,
-        waterPolylines: waterLines,
-        seekerElevationMeters: q.seekerElevationMeters,
-        elevationGrid: q.elevationGrid,
-        seaLevelPolygons: q.seaLevelPolygons,
-        category: q.category,
-        isCloser: q.isCloser,
-        customLabel: q.customLabel,
-        notes: q.notes,
-        answerAvailableAtEpochMs: q.answerAvailableAtEpochMs,
-        isAwaitingHiderGps: q.isAwaitingHiderGps,
-        isVetoed: q.isVetoed,
-        isRandomizedReplaced: q.isRandomizedReplaced,
-        isRandomizedReplacement: q.isRandomizedReplacement,
-      );
-    }
-
-    if (q is MatchingQuestion) {
-      var districtPoly = q.districtPolygon;
-      var landmarks = q.landmarks;
-      var landmarkNames = q.landmarkNames;
-      var changed = false;
-
-      if (q.isAdministrativeBoundaryMatch && districtPoly.isNotEmpty) {
-        final localPts = _findUniqueBoundaryPoints(
-          game,
-          isCity: q.isCityBoundaryMatch,
-          name: q.districtName,
-          seekerPosition: q.seekerPosition,
-        );
-        if (localPts != null && _samePointList(districtPoly, localPts)) {
-          districtPoly = const [];
-          changed = true;
-        }
-      } else if (!q.isAdministrativeBoundaryMatch &&
-          landmarks.isNotEmpty &&
-          q.category != MeasuringCategory.custom) {
-        final useStations =
-            q.isStationNameLength || q.category == MeasuringCategory.railStation;
-        final gamePts = useStations
-            ? [for (final s in game.activeStations) s.location]
-            : [for (final l in game.landmarksForCategory(q.category)) l.location];
-        final gameNames = useStations
-            ? [for (final s in game.activeStations) s.name]
-            : [for (final l in game.landmarksForCategory(q.category)) l.name];
-        final namesMatch = landmarkNames.isEmpty ||
-            _sameStringList(landmarkNames, gameNames);
-        if (gamePts.isNotEmpty &&
-            _samePointList(landmarks, gamePts) &&
-            namesMatch) {
-          landmarks = const [];
-          landmarkNames = const [];
-          changed = true;
-        }
-      }
-      if (!changed) return q;
-      return MatchingQuestion(
-        id: q.id,
-        createdAt: q.createdAt,
-        isActive: q.isActive,
-        seekerPosition: q.seekerPosition,
-        landmarks: landmarks,
-        category: q.category,
-        isSame: q.isSame,
-        customLabel: q.customLabel,
-        districtName: q.districtName,
-        districtPolygon: districtPoly,
-        landmarkNames: landmarkNames,
-        isStationNameLength: q.isStationNameLength,
-        isCityMatch: q.isCityMatch,
-        notes: q.notes,
-        answerAvailableAtEpochMs: q.answerAvailableAtEpochMs,
-        isAwaitingHiderGps: q.isAwaitingHiderGps,
-        questionKey: q.questionKey,
-        isVetoed: q.isVetoed,
-        isRandomizedReplaced: q.isRandomizedReplaced,
-        isRandomizedReplacement: q.isRandomizedReplacement,
-      );
-    }
-    return q;
-  }
-
-  /// Restores stripped static region/landmark geometry on received [questions]
-  /// using the receiver's local [game] setup data.
   static List<TrackedQuestion> hydrateQuestionsFromGame(
     List<TrackedQuestion> questions,
     JetLagGame game,
   ) =>
-      [for (final q in questions) hydrateQuestionFromGame(q, game)];
+      LobbySyncCompaction.hydrateQuestionsFromGame(questions, game);
 
   static TrackedQuestion hydrateQuestionFromGame(
     TrackedQuestion q,
     JetLagGame game,
-  ) {
-    if (q is MeasuringQuestion) {
-      var borderPolys = q.borderPolygons;
-      var waterLines = q.waterPolylines;
-      var landmarks = q.landmarks;
-      var changed = false;
-
-      if (q.category == MeasuringCategory.border &&
-          borderPolys.isEmpty &&
-          game.effectiveRegionPolygons.isNotEmpty) {
-        borderPolys = game.effectiveRegionPolygons;
-        changed = true;
-      } else if (q.category == MeasuringCategory.coastlineOrWater &&
-          waterLines.isEmpty &&
-          game.waterFeatures.isNotEmpty) {
-        waterLines = [for (final wf in game.waterFeatures) ...wf.polylines];
-        if (waterLines.isNotEmpty) changed = true;
-      } else if (landmarks.isEmpty &&
-          q.category != MeasuringCategory.custom &&
-          q.category != MeasuringCategory.seaLevel &&
-          q.category != MeasuringCategory.border &&
-          q.category != MeasuringCategory.coastlineOrWater) {
-        final gamePts = q.category == MeasuringCategory.railStation
-            ? [for (final s in game.activeStations) s.location]
-            : [for (final l in game.landmarksForCategory(q.category)) l.location];
-        if (gamePts.isNotEmpty) {
-          landmarks = gamePts;
-          changed = true;
-        }
-      }
-      if (!changed) return q;
-      return MeasuringQuestion(
-        id: q.id,
-        createdAt: q.createdAt,
-        isActive: q.isActive,
-        seekerPosition: q.seekerPosition,
-        landmarks: landmarks,
-        borderPolygons: borderPolys,
-        waterPolylines: waterLines,
-        seekerElevationMeters: q.seekerElevationMeters,
-        elevationGrid: q.elevationGrid,
-        seaLevelPolygons: q.seaLevelPolygons,
-        category: q.category,
-        isCloser: q.isCloser,
-        customLabel: q.customLabel,
-        notes: q.notes,
-        answerAvailableAtEpochMs: q.answerAvailableAtEpochMs,
-        isAwaitingHiderGps: q.isAwaitingHiderGps,
-        isVetoed: q.isVetoed,
-        isRandomizedReplaced: q.isRandomizedReplaced,
-        isRandomizedReplacement: q.isRandomizedReplacement,
-      );
-    }
-
-    if (q is MatchingQuestion) {
-      var districtPoly = q.districtPolygon;
-      var landmarks = q.landmarks;
-      var landmarkNames = q.landmarkNames;
-      var changed = false;
-
-      if (q.isAdministrativeBoundaryMatch && districtPoly.isEmpty) {
-        final localPts = _findUniqueBoundaryPoints(
-          game,
-          isCity: q.isCityBoundaryMatch,
-          name: q.districtName,
-          seekerPosition: q.seekerPosition,
-        );
-        if (localPts != null) {
-          districtPoly = localPts;
-          changed = true;
-        }
-      } else if (!q.isAdministrativeBoundaryMatch &&
-          landmarks.isEmpty &&
-          q.category != MeasuringCategory.custom) {
-        final useStations =
-            q.isStationNameLength || q.category == MeasuringCategory.railStation;
-        final gamePts = useStations
-            ? [for (final s in game.activeStations) s.location]
-            : [for (final l in game.landmarksForCategory(q.category)) l.location];
-        final gameNames = useStations
-            ? [for (final s in game.activeStations) s.name]
-            : [for (final l in game.landmarksForCategory(q.category)) l.name];
-        if (gamePts.isNotEmpty) {
-          landmarks = gamePts;
-          landmarkNames = gameNames;
-          changed = true;
-        }
-      }
-      if (!changed) return q;
-      return MatchingQuestion(
-        id: q.id,
-        createdAt: q.createdAt,
-        isActive: q.isActive,
-        seekerPosition: q.seekerPosition,
-        landmarks: landmarks,
-        category: q.category,
-        isSame: q.isSame,
-        customLabel: q.customLabel,
-        districtName: q.districtName,
-        districtPolygon: districtPoly,
-        landmarkNames: landmarkNames,
-        isStationNameLength: q.isStationNameLength,
-        isCityMatch: q.isCityMatch,
-        notes: q.notes,
-        answerAvailableAtEpochMs: q.answerAvailableAtEpochMs,
-        isAwaitingHiderGps: q.isAwaitingHiderGps,
-        questionKey: q.questionKey,
-        isVetoed: q.isVetoed,
-        isRandomizedReplaced: q.isRandomizedReplaced,
-        isRandomizedReplacement: q.isRandomizedReplacement,
-      );
-    }
-    return q;
-  }
+  ) =>
+      LobbySyncCompaction.hydrateQuestionFromGame(q, game);
 
   /// Applies a Firebase RTDB REST SSE `put` or `patch` mutation onto [root]
   /// under [subpath]. Returns `false` if the mutation cannot be merged safely
@@ -1173,7 +670,7 @@ class LobbySyncService {
   Uri _topicUri(String relayBaseUrl, String roomCode, {String suffix = ''}) {
     final base = relayBaseUrl.trim().isEmpty
         ? GameLobbyState.defaultRelayBaseUrl
-        : relayBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+        : relayBaseUrl.trim().replaceAll(_trailingSlashRegex, '');
     final topic = topicForRoom(roomCode);
     return Uri.parse('$base/$topic$suffix');
   }
@@ -1564,11 +1061,7 @@ class LobbySyncService {
           player.updatedAtEpochMs > rawNowMs ? player.updatedAtEpochMs : rawNowMs;
       final updatedPlayer =
           player.copyWith(updatedAtEpochMs: effectiveUpdatedMs);
-      final payload = jsonEncode({
-        'kind': 'player_presence',
-        'ts': effectiveUpdatedMs,
-        'player': updatedPlayer.toJson(),
-      });
+      final playerJson = updatedPlayer.toJson();
 
       final res = isFirebaseUrl(relayBaseUrl)
           ? await _client
@@ -1581,14 +1074,18 @@ class LobbySyncService {
                 headers: await _firebaseHeaders(const {
                   'Content-Type': 'application/json; charset=UTF-8',
                 }),
-                body: jsonEncode(updatedPlayer.toJson()),
+                body: jsonEncode(playerJson),
               )
               .timeout(const Duration(seconds: 10))
           : await _client
               .post(
                 _topicUri(relayBaseUrl, roomCode),
                 headers: const {'Content-Type': 'text/plain; charset=UTF-8'},
-                body: payload,
+                body: jsonEncode({
+                  'kind': 'player_presence',
+                  'ts': effectiveUpdatedMs,
+                  'player': playerJson,
+                }),
               )
               .timeout(const Duration(seconds: 10));
 

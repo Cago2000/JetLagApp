@@ -17,10 +17,11 @@ import 'ui_kit.dart';
 LobbyInvite buildLobbyInviteForController(GameController controller) {
   final lobby = controller.lobby;
   final rawRelay = lobby.relayBaseUrl.trim();
-  final relay = (rawRelay.isNotEmpty
-          ? rawRelay
-          : controller.defaultRelayBaseUrl.trim())
-      .replaceAll(RegExp(r'/+$'), '');
+  final relay = GameController.normalizeRelayUrlInput(
+    rawRelay.isNotEmpty
+        ? rawRelay
+        : (lobby.isHost ? controller.defaultRelayBaseUrl : ''),
+  );
   return LobbyInvite(
     roomCode: lobby.roomCode,
     relayBaseUrl: relay.isNotEmpty ? relay : null,

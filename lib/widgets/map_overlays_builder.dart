@@ -368,13 +368,17 @@ int _tryRecolorSingleNeighbor(
   return (colors: colorOf, conflicts: conflicts);
 }
 
+final List<List<Color>> _multiCityPalettePrefixes = List.unmodifiable([
+  for (var len = 0; len <= _multiCityPalette.length; len++)
+    List<Color>.unmodifiable(_multiCityPalette.take(len)),
+]);
+
 /// Assigns a palette color to each region in [regions] so that adjacent or
 /// overlapping cities do not share the same color.
 List<Color> cityColorsForRegions(List<SelectedRegion> regions) {
   final n = regions.length;
-  if (n == 0) return const [];
   if (n <= _multiCityPalette.length) {
-    return List<Color>.generate(n, (i) => _multiCityPalette[i], growable: false);
+    return _multiCityPalettePrefixes[n];
   }
   final cached = _regionColorsCache[regions];
   if (cached != null && cached.length == n) return cached;
@@ -546,10 +550,13 @@ MapOverlayBundle buildMapOverlays({
   required GameController controller,
   required void Function(
     GeoPoint pos, {
+    GeoPoint? Function()? positionProvider,
     required String title,
     required Color accent,
     DateTime? updatedAt,
     DateTime? Function()? updatedAtProvider,
+    bool isOwnPosition,
+    PlayerRole? pinRole,
   }) onGpsPinTap,
   required void Function(String message) onShowMessage,
   bool includeRegionPolygonsAndBorders = true,
@@ -795,7 +802,14 @@ void _addActiveQuestionOverlays({
           ),
         );
         markers.add(
-          _badgeMarker(point: _toLatLng(r.center), label: 'R$qNum', color: color),
+          _questionBadgeMarker(
+            point: _toLatLng(r.center),
+            icon: Icons.radar,
+            number: qNum,
+            color: color,
+            tooltip: '#$qNum · ${r.popupTitle}',
+            markerKey: Key('map_q_badge_${r.id}'),
+          ),
         );
       case ThermometerQuestion t:
         if (!showGuides) break;
@@ -826,26 +840,33 @@ void _addActiveQuestionOverlays({
           _thermometerBadgeMarker(
             point: _toLatLng(t.start),
             letter: 'A',
-            tooltip: 'A$qNum · Thermometer Start',
+            number: qNum,
+            tooltip: '#$qNum · Thermometer Start (A)',
             color: Colors.blue.shade700,
+            markerKey: Key('map_q_badge_a_${t.id}'),
           ),
         );
         markers.add(
           _thermometerBadgeMarker(
             point: _toLatLng(t.end),
             letter: 'B',
+            number: qNum,
             tooltip:
-                'B$qNum · Thermometer (${t.isHotter ? 'Hotter' : 'Colder'})',
+                '#$qNum · Thermometer (${t.isHotter ? 'Hotter' : 'Colder'})',
             color: Colors.deepOrange.shade700,
+            markerKey: Key('map_q_badge_b_${t.id}'),
           ),
         );
       case MeasuringQuestion m:
         if (!showMatchedMeasuring) break;
         markers.add(
-          _badgeMarker(
+          _questionBadgeMarker(
             point: _toLatLng(m.seekerPosition),
-            label: 'S$qNum',
+            icon: Icons.straighten,
+            number: qNum,
             color: Colors.indigo,
+            tooltip: '#$qNum · ${m.popupTitle}',
+            markerKey: Key('map_q_badge_${m.id}'),
           ),
         );
         final nearest = _nearestPointForMeasuringQuestion(m);
@@ -874,10 +895,13 @@ void _addActiveQuestionOverlays({
           if (!showGuides) break;
           final color = m.isSame ? Colors.teal : Colors.deepPurple;
           markers.add(
-            _badgeMarker(
+            _questionBadgeMarker(
               point: _toLatLng(m.seekerPosition),
-              label: 'M$qNum',
+              icon: Icons.compare_arrows,
+              number: qNum,
               color: color,
+              tooltip: '#$qNum · ${m.popupTitle}',
+              markerKey: Key('map_q_badge_${m.id}'),
             ),
           );
           if (m.districtPolygon.length >= 3) {
@@ -896,10 +920,13 @@ void _addActiveQuestionOverlays({
           if (!showGuides) break;
           final color = m.isSame ? Colors.teal : Colors.deepPurple;
           markers.add(
-            _badgeMarker(
+            _questionBadgeMarker(
               point: _toLatLng(m.seekerPosition),
-              label: 'M$qNum',
+              icon: Icons.compare_arrows,
+              number: qNum,
               color: color,
+              tooltip: '#$qNum · ${m.popupTitle}',
+              markerKey: Key('map_q_badge_${m.id}'),
             ),
           );
           final nearest = m.seekerNearestLandmark;
@@ -916,10 +943,13 @@ void _addActiveQuestionOverlays({
         } else if (showMatchedMeasuring) {
           final color = m.isSame ? Colors.teal : Colors.deepPurple;
           markers.add(
-            _badgeMarker(
+            _questionBadgeMarker(
               point: _toLatLng(m.seekerPosition),
-              label: 'M$qNum',
+              icon: Icons.compare_arrows,
+              number: qNum,
               color: color,
+              tooltip: '#$qNum · ${m.popupTitle}',
+              markerKey: Key('map_q_badge_${m.id}'),
             ),
           );
           final nearest = m.seekerNearestLandmark;
@@ -958,10 +988,13 @@ void _addActiveQuestionOverlays({
           ),
         );
         markers.add(
-          _badgeMarker(
+          _questionBadgeMarker(
             point: _toLatLng(t.seekerPosition),
-            label: 'TN$qNum',
+            icon: Icons.hub,
+            number: qNum,
             color: color,
+            tooltip: '#$qNum · ${t.popupTitle}',
+            markerKey: Key('map_q_badge_${t.id}'),
           ),
         );
         final matched = t.matchedPlaceLocation;
@@ -990,12 +1023,21 @@ bool _shouldSuppressRailLandmarkMarker(
   JetLagGame game,
   MeasuringCategory category,
   GeoPoint target,
-) =>
-    category == MeasuringCategory.railStation &&
-    game.showStationsOnMap &&
-    game.activeStations.any(
-      (s) => GeoMath.haversineMeters(s.location, target) < 25.0,
-    );
+) {
+  if (category != MeasuringCategory.railStation || !game.showStationsOnMap) {
+    return false;
+  }
+  final lat = target.latitude;
+  final lng = target.longitude;
+  for (final s in game.activeStations) {
+    if ((s.location.latitude - lat).abs() < 0.0003 &&
+        (s.location.longitude - lng).abs() < 0.0006 &&
+        GeoMath.haversineMeters(s.location, target) < 25.0) {
+      return true;
+    }
+  }
+  return false;
+}
 
 void _addMatchedLandmarkOverlay({
   required JetLagGame game,
@@ -1010,7 +1052,18 @@ void _addMatchedLandmarkOverlay({
   required List<Marker> markers,
   required void Function(String message) onShowMessage,
 }) {
-  if (!matchedLocations.any((p) => GeoMath.haversineMeters(p, target) < 5.0)) {
+  final lat = target.latitude;
+  final lng = target.longitude;
+  var alreadyMatched = false;
+  for (final p in matchedLocations) {
+    if ((p.latitude - lat).abs() < 0.0001 &&
+        (p.longitude - lng).abs() < 0.0002 &&
+        GeoMath.haversineMeters(p, target) < 5.0) {
+      alreadyMatched = true;
+      break;
+    }
+  }
+  if (!alreadyMatched) {
     matchedLocations.add(target);
     if (!_shouldSuppressRailLandmarkMarker(game, category, target)) {
       markers.add(
@@ -1126,7 +1179,8 @@ void _addDraftAndPreviewOverlays({
       markers.add(
         _badgeMarker(
           point: _toLatLng(draftRadarEdge),
-          label: 'R2',
+          icon: Icons.adjust,
+          tooltip: 'Radar Edge',
           color: Colors.teal.shade700,
         ),
       );
@@ -1134,7 +1188,8 @@ void _addDraftAndPreviewOverlays({
     markers.add(
       _badgeMarker(
         point: _toLatLng(draftRadarCenter),
-        label: 'R*',
+        icon: Icons.radar,
+        tooltip: 'Radar Center',
         color: Colors.teal,
       ),
     );
@@ -1270,10 +1325,16 @@ void _addDraftAndPreviewOverlays({
           activePreview == QuestionMapPreviewType.measuring ||
           activePreview == QuestionMapPreviewType.matching ||
           activePreview == QuestionMapPreviewType.tentacles)) {
+    final draftIcon = switch (activePreview) {
+      QuestionMapPreviewType.matching => Icons.compare_arrows,
+      QuestionMapPreviewType.tentacles => Icons.hub,
+      _ => Icons.straighten,
+    };
     markers.add(
       _badgeMarker(
         point: _toLatLng(measuringSeeker),
-        label: 'S*',
+        icon: draftIcon,
+        tooltip: 'Seeker Position',
         color: Colors.indigo,
       ),
     );
@@ -1787,10 +1848,13 @@ void _addGpsAndTeamOverlays({
   required List<Marker> markers,
   required void Function(
     GeoPoint pos, {
+    GeoPoint? Function()? positionProvider,
     required String title,
     required Color accent,
     DateTime? updatedAt,
     DateTime? Function()? updatedAtProvider,
+    bool isOwnPosition,
+    PlayerRole? pinRole,
   }) onGpsPinTap,
 }) {
   String pinTitle(GroupGpsReading reading, PlayerRole role) {
@@ -1811,11 +1875,15 @@ void _addGpsAndTeamOverlays({
           color: seekerColor,
           onTap: () => onGpsPinTap(
             seekerGps.location,
+            positionProvider: () =>
+                controller.activeGame.lobby.seekerGroupGps?.location,
             title: pinTitle(seekerGps, PlayerRole.seeker),
             accent: seekerColor,
             updatedAt: seekerGps.updatedAt,
             updatedAtProvider: () =>
                 controller.activeGame.lobby.seekerGroupGps?.updatedAt,
+            isOwnPosition: false,
+            pinRole: PlayerRole.seeker,
           ),
         ),
       );
@@ -1829,11 +1897,15 @@ void _addGpsAndTeamOverlays({
           color: hiderColor,
           onTap: () => onGpsPinTap(
             hiderGps.location,
+            positionProvider: () =>
+                controller.activeGame.lobby.hiderGroupGps?.location,
             title: pinTitle(hiderGps, PlayerRole.hider),
             accent: hiderColor,
             updatedAt: hiderGps.updatedAt,
             updatedAtProvider: () =>
                 controller.activeGame.lobby.hiderGroupGps?.updatedAt,
+            isOwnPosition: false,
+            pinRole: PlayerRole.hider,
           ),
         ),
       );
@@ -1854,10 +1926,13 @@ void _addGpsAndTeamOverlays({
           behavior: HitTestBehavior.opaque,
           onTap: () => onGpsPinTap(
             controller.currentLocation!,
+            positionProvider: () => controller.currentLocation,
             title: 'Your Position (${controller.activeGame.role.label})',
             accent: dotAccent,
             updatedAt: controller.lastLocationFetchedAt,
             updatedAtProvider: () => controller.lastLocationFetchedAt,
+            isOwnPosition: true,
+            pinRole: controller.activeGame.role,
           ),
           child: Center(
             child: Container(
@@ -2097,14 +2172,18 @@ Marker _landmarkPreviewMarker({
   );
 }
 
-Marker _thermometerBadgeMarker({
+Marker _questionBadgeMarker({
   required LatLng point,
-  required String letter,
+  required IconData icon,
+  required String number,
   required Color color,
   required String tooltip,
+  Key? markerKey,
 }) {
+  final width = number.length > 1 ? 50.0 : 44.0;
   final badge = Container(
-    padding: const EdgeInsets.symmetric(horizontal: 5),
+    key: markerKey,
+    padding: const EdgeInsets.symmetric(horizontal: 4),
     alignment: Alignment.center,
     decoration: BoxDecoration(
       color: color,
@@ -2118,30 +2197,130 @@ Marker _thermometerBadgeMarker({
         ),
       ],
     ),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        const Icon(Icons.thermostat, color: Colors.white, size: 15),
-        Text(
-          letter,
-          maxLines: 1,
-          softWrap: false,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 10.5,
-            fontWeight: FontWeight.w800,
-            height: 1.0,
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(icon, color: Colors.white, size: 15),
+          const SizedBox(width: 2),
+          Text(
+            number,
+            maxLines: 1,
+            softWrap: false,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w800,
+              height: 1.0,
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     ),
   );
   return Marker(
     point: point,
-    width: 40,
+    width: width,
     height: 30,
     child: Tooltip(message: tooltip, child: badge),
+  );
+}
+
+Marker _thermometerBadgeMarker({
+  required LatLng point,
+  required String letter,
+  String? number,
+  required Color color,
+  required String tooltip,
+  Key? markerKey,
+}) {
+  final pill = Container(
+    key: number == null ? markerKey : null,
+    height: 28,
+    padding: const EdgeInsets.symmetric(horizontal: 4),
+    alignment: Alignment.center,
+    decoration: BoxDecoration(
+      color: color,
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(color: Colors.white, width: 2),
+      boxShadow: const [
+        BoxShadow(
+          color: Colors.black26,
+          blurRadius: 3,
+          offset: Offset(0, 1),
+        ),
+      ],
+    ),
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const Icon(Icons.thermostat, color: Colors.white, size: 15),
+          Text(
+            letter,
+            maxLines: 1,
+            softWrap: false,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w800,
+              height: 1.0,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+  if (number == null) {
+    return Marker(
+      point: point,
+      width: 44,
+      height: 30,
+      child: Tooltip(message: tooltip, child: pill),
+    );
+  }
+  final badged = Stack(
+    key: markerKey,
+    clipBehavior: Clip.none,
+    alignment: Alignment.center,
+    children: [
+      pill,
+      Positioned(
+        right: -2,
+        top: -2,
+        child: Container(
+          constraints: const BoxConstraints(minWidth: 15, minHeight: 15),
+          padding: const EdgeInsets.symmetric(horizontal: 3),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: JetLagPalette.navy,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: Colors.white, width: 1.4),
+          ),
+          child: Text(
+            number,
+            maxLines: 1,
+            softWrap: false,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 8.5,
+              fontWeight: FontWeight.w900,
+              height: 1.0,
+            ),
+          ),
+        ),
+      ),
+    ],
+  );
+  return Marker(
+    point: point,
+    width: 48,
+    height: 34,
+    child: Tooltip(message: tooltip, child: badged),
   );
 }
 

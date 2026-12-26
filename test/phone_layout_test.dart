@@ -876,7 +876,7 @@ void main() {
       CardCatalog.curses.firstWhere((c) => c.id == 'curse_gambler'),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Cursed! Cannot ask questions!'), findsNothing);
+    expect(find.text('Cursed! You cannot ask questions!'), findsNothing);
     var seekerPanelCard = tester.widget<Card>(
       find.ancestor(of: find.text('Radar'), matching: find.byType(Card)).first,
     );
@@ -886,47 +886,44 @@ void main() {
       CardCatalog.curses.firstWhere((c) => c.id == 'curse_bird'),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Cursed! Cannot ask questions!'), findsOneWidget);
-    expectSingleLineText(tester, find.text('Cursed! Cannot ask questions!'));
+    expect(find.text('Cursed! You cannot ask questions!'), findsOneWidget);
+    expectSingleLineText(tester, find.text('Cursed! You cannot ask questions!'));
+    final cursedNotchFinder = find.byKey(const Key('cursed_question_notch'));
+    expect(cursedNotchFinder, findsOneWidget);
+    final cursedNotchRect = tester.getRect(cursedNotchFinder);
     final cursedHeaderRect =
-        tester.getRect(find.text('Cursed! Cannot ask questions!'));
+        tester.getRect(find.text('Cursed! You cannot ask questions!'));
     final radarTextRect = tester.getRect(find.text('Radar'));
     final cursedPanelFinder =
         find.ancestor(of: find.text('Radar'), matching: find.byType(Card)).first;
     seekerPanelCard = tester.widget<Card>(cursedPanelFinder);
-    expect(seekerPanelCard.color, Colors.deepPurple.shade700);
+    // Original question panel stays navy while the purple notch peeks out behind its top edge
+    expect(seekerPanelCard.color, JetLagPalette.navy);
     expect(cursedHeaderRect.bottom, lessThanOrEqualTo(radarTextRect.top));
     expect(
+      cursedNotchRect.top,
+      lessThan(tester.getRect(cursedPanelFinder).top),
+    );
+    expect(
       tester.getRect(find.byType(SeaLevelLegend)).bottom,
-      lessThanOrEqualTo(tester.getRect(cursedPanelFinder).top),
-      reason: 'Sea level legend must clear taller purple cursed panel cleanly',
+      lessThanOrEqualTo(cursedNotchRect.top),
+      reason: 'Sea level legend must clear purple cursed notch cleanly',
     );
     final actionButtons = tester
         .widgetList<MapActionButton>(find.byType(MapActionButton))
         .toList();
-    final blockedIconColors = <int>{};
     for (final btn in actionButtons) {
       expect(btn.onPressed, isNull);
       expect(btn.foregroundColor, Colors.white);
       expect(btn.isBlocked, isTrue);
-      expect(btn.accentColor, isNotNull);
       final qIcon = tester.widget<Icon>(
         find.descendant(
           of: find.byWidget(btn),
           matching: find.byIcon(btn.icon),
         ),
       );
-      expect(qIcon.color, btn.accentColor);
-      blockedIconColors.add(qIcon.color!.toARGB32());
+      expect(qIcon.color, Colors.grey.shade400);
     }
-    expect(blockedIconColors.length, actionButtons.length);
-    expect(
-      find.descendant(
-        of: cursedPanelFinder,
-        matching: find.byIcon(Icons.block),
-      ),
-      findsNWidgets(actionButtons.length),
-    );
     await tester.tap(find.text('Radar'));
     await tester.pumpAndSettle();
     expect(find.text('Radar Question'), findsNothing);
@@ -974,8 +971,8 @@ void main() {
         .id;
     await setupController.clearCurse(birdCurseId);
     await tester.pumpAndSettle();
-    expect(find.text('Cursed! Cannot ask questions!'), findsNothing);
-    expect(find.byIcon(Icons.block), findsNothing);
+    expect(find.text('Cursed! You cannot ask questions!'), findsNothing);
+    expect(find.byKey(const Key('cursed_question_notch')), findsNothing);
     seekerPanelCard = tester.widget<Card>(cursedPanelFinder);
     expect(seekerPanelCard.color, JetLagPalette.navy);
     for (final btn in tester.widgetList<MapActionButton>(

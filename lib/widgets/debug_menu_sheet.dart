@@ -4,7 +4,6 @@ import '../models/geo_models.dart';
 import '../models/lobby_models.dart';
 import '../state/game_controller.dart';
 import 'lobby_sheet.dart';
-import 'map_hud_widgets.dart';
 import 'ui_kit.dart';
 
 /// Opens the Debug Menu for Mock GPS, Hider GPS visibility override, and Map Previews.
@@ -156,17 +155,20 @@ Future<void> showDebugMenuSheet(
                         onChanged: controller.setDebugRevealHiderToSeeker,
                       ),
                       SwitchListTile.adaptive(
+                        key: const Key('debug_skip_all_timers_switch'),
                         contentPadding: EdgeInsets.zero,
-                        title: const Text('Disable 5-Min Question Wait'),
+                        title: const Text('Skip All Timers'),
                         subtitle: Text(
-                          controller.debugDisableQuestionWait
-                              ? 'Disabled: answers resolve immediately with no cooldown'
+                          controller.debugSkipAllTimers
+                              ? 'Enabled: skips hiding, question answer, and curse timers'
                               : (controller.isQuestionWaitActive
-                                  ? 'Wait active: ${controller.questionWaitRemainingSeconds}s remaining'
-                                  : 'Enforces 5:00 wait before revealing answers / next question'),
+                                  ? 'Question wait: ${controller.questionWaitRemainingSeconds}s remaining'
+                                  : (controller.activeTimedCurseCount > 0
+                                      ? '${controller.activeTimedCurseCount} timed curse(s) active'
+                                      : 'Skips hiding, question answer, and curse timers')),
                         ),
-                        value: controller.debugDisableQuestionWait,
-                        onChanged: controller.setDebugDisableQuestionWait,
+                        value: controller.debugSkipAllTimers,
+                        onChanged: controller.setDebugSkipAllTimers,
                       ),
                       const Divider(height: 24),
                       SwitchListTile.adaptive(

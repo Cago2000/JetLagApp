@@ -820,6 +820,16 @@ class _FastStationsPainter extends CustomPainter {
 
   static final Map<double, TextPainter> _trainIconPainters = {};
   static const Distance _distance = Distance();
+  static final Paint _fillPaint = Paint()
+    ..style = PaintingStyle.fill
+    ..isAntiAlias = true;
+  static final Paint _borderPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..isAntiAlias = true;
+  static final Paint _shadowPaint = Paint()
+    ..style = PaintingStyle.fill
+    ..color = Colors.black.withValues(alpha: 0.22)
+    ..isAntiAlias = true;
 
   static TextPainter _trainIconPainter(double fontSize) =>
       _trainIconPainters.putIfAbsent(fontSize, () {
@@ -847,12 +857,8 @@ class _FastStationsPainter extends CustomPainter {
     final width = size.width;
     final height = size.height;
 
-    final fillPaint = Paint()
-      ..style = PaintingStyle.fill
-      ..isAntiAlias = true;
-    final borderPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..isAntiAlias = true;
+    final fillPaint = _fillPaint;
+    final borderPaint = _borderPaint;
 
     // Pass 1: Optional per-station hiding-zone circles (single pixelsPerMeter calc)
     if (hasAnyHidingZone) {
@@ -889,10 +895,9 @@ class _FastStationsPainter extends CustomPainter {
     }
 
     // Pass 2: Station pins (shadow + colored disk + border ring + train glyph)
-    final shadowPaint = Paint()
-      ..style = PaintingStyle.fill
-      ..color = Colors.black.withValues(alpha: 0.22)
-      ..isAntiAlias = true;
+    final shadowPaint = _shadowPaint;
+    double? lastIconSize;
+    TextPainter? lastTp;
 
     for (final entry in pins) {
       final pin = entry.pin;
@@ -923,7 +928,10 @@ class _FastStationsPainter extends CustomPainter {
         canvas.drawCircle(center, innerR, borderPaint);
       }
 
-      final tp = _trainIconPainter(pin.iconSizePx);
+      final iconSize = pin.iconSizePx;
+      final tp = (lastTp != null && lastIconSize == iconSize)
+          ? lastTp
+          : (lastTp = _trainIconPainter(lastIconSize = iconSize));
       tp.paint(
         canvas,
         Offset(sx - tp.width * 0.5, sy - tp.height * 0.5),
@@ -969,20 +977,31 @@ class FastRailTracksScene {
     required Crs crs,
     required List<RailTrack> tracks,
   }) {
+    // Project every rail track vertex once, gathering anchor bounds in pass 1.
     var minX = double.infinity;
     var maxX = double.negativeInfinity;
     var minY = double.infinity;
     var maxY = double.negativeInfinity;
+    final projectedTracks = <({bool isLight, Float64List coords})>[];
 
     for (final track in tracks) {
-      if (track.points.length < 2) continue;
-      for (final p in track.points) {
+      final pts = track.points;
+      if (pts.length < 2) continue;
+      final coords = Float64List(pts.length * 2);
+      for (var i = 0; i < pts.length; i++) {
+        final p = pts[i];
         final (wx, wy) = crs.latLngToXY(LatLng(p.latitude, p.longitude), 1.0);
+        coords[i * 2] = wx;
+        coords[i * 2 + 1] = wy;
         if (wx < minX) minX = wx;
         if (wx > maxX) maxX = wx;
         if (wy < minY) minY = wy;
         if (wy > maxY) maxY = wy;
       }
+      projectedTracks.add((
+        isLight: track.category == RailTrackCategory.lightRail,
+        coords: coords,
+      ));
     }
 
     final refWx = minX.isFinite ? (minX + maxX) * 0.5 : 0.5;
@@ -992,24 +1011,23 @@ class FastRailTracksScene {
     var heavyCount = 0;
     var lightCount = 0;
 
-    for (final track in tracks) {
-      final pts = track.points;
-      if (pts.length < 2) continue;
-      final target = track.category == RailTrackCategory.lightRail
-          ? lightPath
-          : heavyPath;
-      if (track.category == RailTrackCategory.lightRail) {
+    for (final item in projectedTracks) {
+      final coords = item.coords;
+      final target = item.isLight ? lightPath : heavyPath;
+      if (item.isLight) {
         lightCount++;
       } else {
         heavyCount++;
       }
-      final p0 = pts.first;
-      final (wx0, wy0) = crs.latLngToXY(LatLng(p0.latitude, p0.longitude), 1.0);
-      target.moveTo((wx0 - refWx) * refScale, (wy0 - refWy) * refScale);
-      for (var i = 1; i < pts.length; i++) {
-        final p = pts[i];
-        final (wx, wy) = crs.latLngToXY(LatLng(p.latitude, p.longitude), 1.0);
-        target.lineTo((wx - refWx) * refScale, (wy - refWy) * refScale);
+      target.moveTo(
+        (coords[0] - refWx) * refScale,
+        (coords[1] - refWy) * refScale,
+      );
+      for (var i = 2; i < coords.length; i += 2) {
+        target.lineTo(
+          (coords[i] - refWx) * refScale,
+          (coords[i + 1] - refWy) * refScale,
+        );
       }
     }
 
@@ -1101,6 +1119,31 @@ class _FastRailTracksPainter extends CustomPainter {
   final FastRailTracksScene scene;
   final MapCamera camera;
 
+  static final Paint _lightCasingPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..color = Colors.white.withValues(alpha: 0.72)
+    ..strokeJoin = StrokeJoin.round
+    ..strokeCap = StrokeCap.round
+    ..isAntiAlias = true;
+  static final Paint _lightCorePaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..color = const Color(0xFF0891B2).withValues(alpha: 0.90)
+    ..strokeJoin = StrokeJoin.round
+    ..strokeCap = StrokeCap.round
+    ..isAntiAlias = true;
+  static final Paint _heavyCasingPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..color = Colors.white.withValues(alpha: 0.80)
+    ..strokeJoin = StrokeJoin.round
+    ..strokeCap = StrokeCap.round
+    ..isAntiAlias = true;
+  static final Paint _heavyCorePaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..color = const Color(0xFF1E293B).withValues(alpha: 0.92)
+    ..strokeJoin = StrokeJoin.round
+    ..strokeCap = StrokeCap.round
+    ..isAntiAlias = true;
+
   @override
   void paint(Canvas canvas, Size size) {
     final zoomScale = camera.crs.scale(camera.zoom);
@@ -1132,42 +1175,18 @@ class _FastRailTracksPainter extends CustomPainter {
 
     // Draw urban light rail / U-Bahn / tram underneath heavy rail.
     if (scene.lightRailSegmentCount > 0) {
-      final lightCasing = Paint()
-        ..style = PaintingStyle.stroke
-        ..color = Colors.white.withValues(alpha: 0.72)
-        ..strokeWidth = (2.6 + 1.4 * zoomFactor) / k
-        ..strokeJoin = StrokeJoin.round
-        ..strokeCap = StrokeCap.round
-        ..isAntiAlias = true;
-      final lightCore = Paint()
-        ..style = PaintingStyle.stroke
-        ..color = const Color(0xFF0891B2).withValues(alpha: 0.90)
-        ..strokeWidth = (1.5 + 0.9 * zoomFactor) / k
-        ..strokeJoin = StrokeJoin.round
-        ..strokeCap = StrokeCap.round
-        ..isAntiAlias = true;
-      canvas.drawPath(scene.lightRailPath, lightCasing);
-      canvas.drawPath(scene.lightRailPath, lightCore);
+      _lightCasingPaint.strokeWidth = (2.6 + 1.4 * zoomFactor) / k;
+      _lightCorePaint.strokeWidth = (1.5 + 0.9 * zoomFactor) / k;
+      canvas.drawPath(scene.lightRailPath, _lightCasingPaint);
+      canvas.drawPath(scene.lightRailPath, _lightCorePaint);
     }
 
     // Draw heavy passenger rail (ICE / IC / RE / RB / S-Bahn) cleanly on top.
     if (scene.heavyRailSegmentCount > 0) {
-      final heavyCasing = Paint()
-        ..style = PaintingStyle.stroke
-        ..color = Colors.white.withValues(alpha: 0.80)
-        ..strokeWidth = (3.4 + 1.8 * zoomFactor) / k
-        ..strokeJoin = StrokeJoin.round
-        ..strokeCap = StrokeCap.round
-        ..isAntiAlias = true;
-      final heavyCore = Paint()
-        ..style = PaintingStyle.stroke
-        ..color = const Color(0xFF1E293B).withValues(alpha: 0.92)
-        ..strokeWidth = (2.1 + 1.1 * zoomFactor) / k
-        ..strokeJoin = StrokeJoin.round
-        ..strokeCap = StrokeCap.round
-        ..isAntiAlias = true;
-      canvas.drawPath(scene.heavyRailPath, heavyCasing);
-      canvas.drawPath(scene.heavyRailPath, heavyCore);
+      _heavyCasingPaint.strokeWidth = (3.4 + 1.8 * zoomFactor) / k;
+      _heavyCorePaint.strokeWidth = (2.1 + 1.1 * zoomFactor) / k;
+      canvas.drawPath(scene.heavyRailPath, _heavyCasingPaint);
+      canvas.drawPath(scene.heavyRailPath, _heavyCorePaint);
     }
 
     canvas.restore();

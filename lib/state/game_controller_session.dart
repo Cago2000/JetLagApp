@@ -213,8 +213,18 @@ mixin _GameControllerSession on _GameControllerBase {
   /// Finalizes & locks Host Game Setup, generates/keeps a room code,
   /// opens the Lobby Waiting Room, and publishes the setup for players to join.
   /// Requires at least 1 active train station so Hiding Zone selection can run.
+  /// Updates the draft lobby's Firebase Database URL during Game Setup without
+  /// modifying the user's saved default Firebase URL in Settings.
+  Future<void> setDraftLobbyRelayBaseUrl(String rawUrl) async {
+    if (isSetupLocked) return;
+    _draftRelayExplicitlySet = true;
+    final cleaned = _GameControllerLobby.normalizeRelayUrlInput(rawUrl);
+    await updateLobbyConfig(relayBaseUrl: cleaned);
+  }
+
   Future<LobbyPublishResult> finishHostSetupAndOpenLobby({
     String? roomCode,
+    String? relayBaseUrl,
     bool publishSetup = true,
   }) async {
     if (_activeGame.activeStations.isEmpty) {
@@ -222,12 +232,22 @@ mixin _GameControllerSession on _GameControllerBase {
         'Add or load at least 1 train station before opening the lobby.',
       );
     }
+    if (relayBaseUrl != null &&
+        !_GameControllerLobby.isValidRelayUrlInput(relayBaseUrl)) {
+      return const LobbyPublishResult.failure(
+        'Enter a valid https:// Firebase Database URL.',
+      );
+    }
     final activeRelay = _activeGame.lobby.relayBaseUrl.trim();
-    final effectiveRelay =
-        (activeRelay.isEmpty || activeRelay == GameLobbyState.defaultRelayBaseUrl) &&
+    final effectiveRelay = relayBaseUrl != null
+        ? _GameControllerLobby.normalizeRelayUrlInput(relayBaseUrl)
+        : (!_draftRelayExplicitlySet &&
+                (activeRelay.isEmpty ||
+                    activeRelay == GameLobbyState.defaultRelayBaseUrl) &&
                 _defaultRelayBaseUrl.trim().isNotEmpty
             ? _defaultRelayBaseUrl.trim()
-            : activeRelay;
+            : activeRelay);
+    _draftRelayExplicitlySet = false;
     final hasRemoteRelay = effectiveRelay.isNotEmpty;
     final existingCode =
         LobbySyncService.normalizeRoomCode(_activeGame.lobby.roomCode);
@@ -329,7 +349,7 @@ mixin _GameControllerSession on _GameControllerBase {
     final nowMs = _nextMonotonicControlTs();
     final hidingSeconds = hidingDurationSecondsOverride ??
         (_activeGame.effectiveHidingPeriodMinutes * 60);
-    final skipTimer = hidingSeconds <= 0;
+    final skipTimer = hidingSeconds <= 0 || _debugDisableQuestionWait;
     final nextPhase = skipTimer ? GamePhase.selectingZone : GamePhase.hiding;
     final nextHidingTimer = skipTimer
         ? CountdownTimerState(
@@ -629,7 +649,17 @@ mixin _GameControllerSession on _GameControllerBase {
     _cardsRetryTimer?.cancel();
     _lastPublishedPresenceSignature = null;
     _hiderPreviewPendingQuestionIds.clear();
+    for (final c in _activeGame.activeCurses) {
+      if (c.hasTimer) {
+        unawaited(
+          _notificationService.cancel(
+            GameController.curseReceivedNotificationId(c.id),
+          ),
+        );
+      }
+    }
     _pendingClearedCurseAlerts.clear();
+    _pendingExpiredCurseAlerts.clear();
     _pendingSeekerCurseAlerts.clear();
     _pendingSeekerAnswerAlerts.clear();
     _pendingHiderAnswerAlerts.clear();
@@ -674,6 +704,8 @@ mixin _GameControllerSession on _GameControllerBase {
         questions: const [],
         undoQuestionHistory: const [],
         redoQuestionHistory: const [],
+        undoCardHistory: const [],
+        redoCardHistory: const [],
         cards: const [],
         clearHidingStation: true,
         clearEndgame: true,
@@ -863,6 +895,7 @@ mixin _GameControllerSession on _GameControllerBase {
   /// overwriting a currently running game on disk. The running game is only
   /// replaced once [finishHostSetupAndOpenLobby] succeeds.
   Future<void> beginHostSetupDraft() async {
+    _draftRelayExplicitlySet = false;
     if (_stashedRunningGameId == null &&
         (_activeGame.isSetupComplete || _activeGame.phase != GamePhase.setup)) {
       _stashedRunningGameId = _activeGame.id;
@@ -888,7 +921,14 @@ mixin _GameControllerSession on _GameControllerBase {
       notifyListeners();
       return;
     }
-    await updateLobbyConfig(enabled: true, isHost: true);
+    await updateLobbyConfig(
+      enabled: true,
+      isHost: true,
+      relayBaseUrl: _activeGame.lobby.relayBaseUrl.trim().isEmpty &&
+              _defaultRelayBaseUrl.trim().isNotEmpty
+          ? _defaultRelayBaseUrl
+          : null,
+    );
   }
 
   /// Cancels an uncommitted Host setup draft and restores the previously
@@ -925,6 +965,7 @@ mixin _GameControllerSession on _GameControllerBase {
     double customHidingZoneRadiusMeters = 500,
   }) async {
     _lobbySessionEpoch++;
+    _draftRelayExplicitlySet = false;
     final created = JetLagGame.createDefault(
       id: _uuid.v4(),
       name: name.trim().isEmpty ? 'Hide & Seek' : name.trim(),
@@ -1071,88 +1112,4 @@ mixin _GameControllerSession on _GameControllerBase {
     notifyListeners();
     return GameImportResult.success(imported);
   }
-
-  // ---------------------------------------------------------------------------
-  // Cards & Curses
-  // ---------------------------------------------------------------------------
-
-  Future<void> addCardFromCatalog(HiderCard template) async {
-    final instance = HiderCard(
-      id: _uuid.v4(),
-      name: template.name,
-      type: template.type,
-      description: template.description,
-      bonusMinutes: template.bonusMinutes,
-      blocksQuestions: template.blocksQuestions,
-      isInHand: true,
-      isPlayed: false,
-    );
-    await _updateActiveGame(
-      _activeGame.copyWith(cards: [..._activeGame.cards, instance]),
-    );
-    _hasPendingCardsPublish = true;
-    notifyListeners();
-    await _publishCardsToLobby();
-  }
-
-  Future<void> addCustomCard({
-    required String name,
-    required DeckCardType type,
-    required String description,
-    int bonusMinutes = 0,
-    bool blocksQuestions = false,
-  }) async {
-    final card = HiderCard(
-      id: _uuid.v4(),
-      name: name.trim(),
-      type: type,
-      description: description.trim(),
-      bonusMinutes: bonusMinutes,
-      blocksQuestions: blocksQuestions,
-      isInHand: true,
-      isPlayed: false,
-    );
-    await _updateActiveGame(
-      _activeGame.copyWith(cards: [..._activeGame.cards, card]),
-    );
-    _hasPendingCardsPublish = true;
-    notifyListeners();
-    await _publishCardsToLobby();
-  }
-
-  /// Marks a curse cleared so it disappears from active curses and notifies Hiders.
-  /// Only Seekers are allowed to clear curses.
-  Future<void> clearCurse(String curseId) async {
-    if (_activeGame.role != PlayerRole.seeker) return;
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final updated = _activeGame.cards
-        .map((c) => c.id == curseId
-            ? c.copyWith(
-                isPlayed: true,
-                isInHand: false,
-                clearedByRole: _activeGame.role.name,
-                clearedAtEpochMs: nowMs,
-              )
-            : c)
-        .toList();
-    await _updateActiveGame(_activeGame.copyWith(cards: updated));
-    _hasPendingCardsPublish = true;
-    notifyListeners();
-    await _publishCardsToLobby();
-  }
-
-  @override
-  void dismissClearedCurseAlert(String curseId) {
-    _acknowledgedClearedCurseIds.add(curseId);
-    _pendingClearedCurseAlerts.removeWhere((c) => c.id == curseId);
-    _persistSeenCurseIds();
-    notifyListeners();
-  }
-
-  void dismissSeekerCurseAlert(String curseId) {
-    _notifiedSeekerCurseIds.add(curseId);
-    _pendingSeekerCurseAlerts.removeWhere((c) => c.id == curseId);
-    _persistSeenCurseIds();
-  }
-
 }
