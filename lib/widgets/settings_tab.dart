@@ -29,6 +29,9 @@ class SettingsTab extends StatelessWidget {
         final isJetLag = controller.themeMode == AppThemeMode.jetLag;
         final headerIconColor =
             isJetLag ? Colors.white : Theme.of(context).colorScheme.primary;
+        final showDefaultSyncServer = (designOnly && !showDebugModeSetting) ||
+            !controller.lobby.enabled ||
+            controller.lobby.isHost;
         Widget buildList(BuildContext panelCtx) {
           final panelTheme = Theme.of(panelCtx);
           final titleStyle = panelTheme.textTheme.titleMedium?.copyWith(
@@ -41,43 +44,46 @@ class SettingsTab extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
               children: [
               AppearanceSettingsCard(controller: controller),
-              const SizedBox(height: 12),
-              SyncServerSettingsCard(controller: controller),
-              const SizedBox(height: 12),
-              BackgroundGpsSettingsCard(controller: controller),
               if (!designOnly) ...[
                 const SizedBox(height: 12),
                 Card(
-                color: isJetLag ? jetLagNavyColor : null,
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(Icons.layers, color: headerIconColor),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Map Visuals & Previews',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: titleStyle,
+                  color: isJetLag ? jetLagNavyColor : null,
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(Icons.layers, color: headerIconColor),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Map Visuals & Previews',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: titleStyle,
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      MapVisualSettingsSection(controller: controller),
-                    ],
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        MapVisualSettingsSection(controller: controller),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-              const Padding(
-                padding: EdgeInsets.only(top: 12),
-                child: BackgroundReadinessBanner(),
-              ),
+              ],
+              const SizedBox(height: 12),
+              BackgroundGpsSettingsCard(controller: controller),
+              if (!designOnly)
+                const Padding(
+                  padding: EdgeInsets.only(top: 12),
+                  child: BackgroundReadinessBanner(),
+                ),
+              if (showDefaultSyncServer) ...[
+                const SizedBox(height: 12),
+                SyncServerSettingsCard(controller: controller),
               ],
               if (showDebugModeSetting &&
                   controller.lobby.enabled &&
@@ -471,8 +477,8 @@ class _SyncServerSettingsCardState extends State<SyncServerSettingsCard> {
     showAppSnackBar(
       context,
       _lastSyncedUrl.isEmpty
-          ? 'Sync server URL cleared.'
-          : 'Firebase / sync server URL saved.',
+          ? 'Default sync server URL cleared.'
+          : 'Default sync server URL saved.',
     );
   }
 
@@ -493,10 +499,10 @@ class _SyncServerSettingsCardState extends State<SyncServerSettingsCard> {
       final accent = isJetLag ? Colors.white : theme.colorScheme.primary;
       final isConfigured = currentSaved.trim().isNotEmpty;
       final statusText = !isConfigured
-          ? 'Not configured — enter your Firebase Database URL to host or join.'
+          ? 'Not set — autofills when creating a lobby. Joiners use the host\'s lobby URL.'
           : controller.isFirebaseSecurityActive
-              ? 'Configured • Auth & App Check active'
-              : 'Configured locally • auto-shared in QR & invite links';
+              ? 'Default for new lobbies • Auth & App Check active'
+              : 'Default for new lobbies • joiners use the host\'s lobby URL';
       return Card(
         color: isJetLag ? jetLagNavyColor : null,
         child: Padding(
@@ -510,7 +516,7 @@ class _SyncServerSettingsCardState extends State<SyncServerSettingsCard> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Sync Server',
+                      'Default Sync Server',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleMedium?.copyWith(
@@ -543,7 +549,7 @@ class _SyncServerSettingsCardState extends State<SyncServerSettingsCard> {
                 enableSuggestions: false,
                 style: isJetLag ? const TextStyle(color: Colors.white) : null,
                 decoration: InputDecoration(
-                  labelText: 'Firebase Realtime Database URL',
+                  labelText: 'Default Firebase Database URL',
                   hintText:
                       'https://your-project-default-rtdb.firebasedatabase.app',
                   errorText: _validationError,

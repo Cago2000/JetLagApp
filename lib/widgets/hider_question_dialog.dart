@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../models/game_models.dart';
@@ -858,16 +860,25 @@ Future<void> showQuestionRandomizedPopup(
 /// Shows an in-app popup to Seekers when the Hider plays a new curse.
 Future<void> showCurseReceivedPopup(
   BuildContext context,
-  HiderCard curse,
-) =>
-    _showCursePopup(
-      context,
-      icon: Icons.auto_fix_high,
-      title: 'Curse Played',
-      curseName: curse.name,
-      detailText: curse.description.trim(),
-      blocksQuestions: curse.effectiveBlocksQuestions,
-    );
+  HiderCard curse, {
+  GameController? controller,
+  GameSize? gameSize,
+}) {
+  final resolved =
+      gameSize != null ? CardCatalog.resolveForGameSize(curse, gameSize) : curse;
+  return _showCursePopup(
+    context,
+    controller: controller,
+    curseId: resolved.id,
+    icon: Icons.auto_fix_high,
+    title: 'Curse Played',
+    curseName: resolved.name,
+    detailText: resolved.description.trim(),
+    castingCost: (resolved.castingCost ?? '').trim(),
+    blocksQuestions: resolved.effectiveBlocksQuestions,
+    expiresAtEpochMs: resolved.hasTimer ? resolved.expiresAtEpochMs : null,
+  );
+}
 
 /// Shows an in-app popup to Hiders when Seekers clear an active curse.
 Future<void> showCurseClearedPopup(
@@ -882,83 +893,224 @@ Future<void> showCurseClearedPopup(
       detailText: 'Seekers cleared "${curse.name}".',
     );
 
+/// Shows an in-app popup when a timed curse automatically expires.
+Future<void> showCurseExpiredPopup(
+  BuildContext context,
+  HiderCard curse, {
+  bool isHider = false,
+}) =>
+    _showCursePopup(
+      context,
+      icon: Icons.timer_off_outlined,
+      title: 'Curse Expired',
+      curseName: curse.name,
+      detailText: isHider
+          ? 'The timer for "${curse.name}" has expired. Seekers are no longer afflicted by this curse.'
+          : 'The timer for "${curse.name}" has expired. You are no longer afflicted by this curse.',
+    );
+
 Future<void> _showCursePopup(
   BuildContext context, {
+  GameController? controller,
+  String? curseId,
   required IconData icon,
+  Color? iconColor,
   required String title,
   required String curseName,
   required String detailText,
+  String castingCost = '',
   bool blocksQuestions = false,
+  int? expiresAtEpochMs,
 }) {
+  var closed = false;
   return showAppDialog<void>(
     context: context,
-    builder: (ctx) => AlertDialog(
-      title: Row(
+    builder: (ctx) {
+      void closeOnce() {
+        if (closed) return;
+        closed = true;
+        if (ctx.mounted && Navigator.of(ctx).canPop()) {
+          Navigator.of(ctx).pop();
+        }
+      }
+
+      Widget buildDialog(BuildContext dialogCtx) {
+        if (controller != null &&
+            curseId != null &&
+            expiresAtEpochMs != null &&
+            !closed) {
+          final match = controller.activeGame.cards
+              .where((c) => c.id == curseId)
+              .firstOrNull;
+          if (match != null && match.isPlayed) {
+            WidgetsBinding.instance.addPostFrameCallback((_) => closeOnce());
+          }
+        }
+        return AlertDialog(
+          title: Row(
+            children: [
+              Icon(
+                icon,
+                color: iconColor ??
+                    (Theme.of(dialogCtx).brightness == Brightness.dark
+                        ? Colors.deepPurple.shade200
+                        : Colors.deepPurple.shade400),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              if (blocksQuestions) ...[
+                const SizedBox(width: 8),
+                const NoQuestionsBlockedIcon(),
+              ],
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  curseName,
+                  style: Theme.of(dialogCtx).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+                if (detailText.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    detailText,
+                    key: const Key('curse_popup_description'),
+                    style: Theme.of(dialogCtx).textTheme.bodyMedium?.copyWith(
+                          height: 1.35,
+                        ),
+                  ),
+                ],
+                if (expiresAtEpochMs != null) ...[
+                  const SizedBox(height: 10),
+                  _CursePopupTimerBanner(
+                    key: const Key('curse_popup_timer'),
+                    expiresAtEpochMs: expiresAtEpochMs,
+                    clockTickListenable: controller?.clockTickListenable,
+                  ),
+                ],
+                if (castingCost.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  CurseCastingCostBox(castingCost: castingCost),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            FilledButton(
+              onPressed: closeOnce,
+              child: const Text('OK'),
+            ),
+          ],
+        );
+      }
+
+      if (controller != null && expiresAtEpochMs != null) {
+        return ListenableBuilder(
+          listenable:
+              Listenable.merge([controller, controller.clockTickListenable]),
+          builder: (dialogCtx, _) => buildDialog(dialogCtx),
+        );
+      }
+      return buildDialog(ctx);
+    },
+  );
+}
+
+class _CursePopupTimerBanner extends StatefulWidget {
+  const _CursePopupTimerBanner({
+    super.key,
+    required this.expiresAtEpochMs,
+    this.clockTickListenable,
+  });
+
+  final int expiresAtEpochMs;
+  final Listenable? clockTickListenable;
+
+  @override
+  State<_CursePopupTimerBanner> createState() => _CursePopupTimerBannerState();
+}
+
+class _CursePopupTimerBannerState extends State<_CursePopupTimerBanner> {
+  Timer? _fallbackTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.clockTickListenable == null) {
+      _fallbackTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _fallbackTimer?.cancel();
+    super.dispose();
+  }
+
+  Widget _buildBanner(BuildContext context) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final diffMs = widget.expiresAtEpochMs - nowMs;
+    final remSeconds = diffMs <= 0 ? 0 : (diffMs / 1000).ceil();
+    final dialogTheme = Theme.of(context);
+    final bannerColors = infoBannerColors(dialogTheme);
+    final formatted = CardCatalog.formatCountdownSeconds(remSeconds);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: bannerColors.background,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
         children: [
           Icon(
-            icon,
-            color: Theme.of(ctx).brightness == Brightness.dark
-                ? Colors.deepPurple.shade200
-                : Colors.deepPurple.shade400,
+            Icons.timer_outlined,
+            size: 18,
+            color: bannerColors.foreground,
           ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+              remSeconds > 0 ? 'Time left: $formatted' : 'Expired',
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: bannerColors.foreground,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
           ),
-          if (blocksQuestions) ...[
-            const SizedBox(width: 8),
-            const NoQuestionsBlockedIcon(),
-          ],
         ],
       ),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              curseName,
-              style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-            ),
-            if (detailText.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.deepPurple.withValues(
-                    alpha:
-                        Theme.of(ctx).brightness == Brightness.dark ? 0.28 : 0.10,
-                  ),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Theme.of(ctx).brightness == Brightness.dark
-                      ? Border.all(
-                          color: Colors.deepPurple.shade300.withValues(alpha: 0.45),
-                        )
-                      : null,
-                ),
-                child: Text(
-                  detailText,
-                  style: Theme.of(ctx).textTheme.bodyMedium,
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-      actions: [
-        FilledButton(
-          onPressed: () => Navigator.of(ctx).pop(),
-          child: const Text('OK'),
-        ),
-      ],
-    ),
-  );
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final listenable = widget.clockTickListenable;
+    if (listenable != null) {
+      return ListenableBuilder(
+        listenable: listenable,
+        builder: (ctx, _) => _buildBanner(ctx),
+      );
+    }
+    return _buildBanner(context);
+  }
 }

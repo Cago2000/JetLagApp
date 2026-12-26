@@ -203,6 +203,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   final String _lobbyClientId = _uuid.v4();
   int _lobbySessionEpoch = 0;
   String _defaultRelayBaseUrl = GameLobbyState.defaultRelayBaseUrl;
+  bool _draftRelayExplicitlySet = false;
   bool _isSyncingLobby = false;
   int _manualLobbySyncDepth = 0;
   StreamSubscription<FirebaseRoomStreamEvent>? _firebaseStreamSub;
@@ -281,8 +282,10 @@ abstract class _GameControllerBase extends ChangeNotifier {
   bool _debugDisableQuestionWait = false;
   bool _isRevealingPendingQuestions = false;
   bool _isFinishingHidingTimer = false;
+  bool _isExpiringTimedCurses = false;
   final Set<String> _hiderPreviewPendingQuestionIds = <String>{};
   final List<HiderCard> _pendingClearedCurseAlerts = <HiderCard>[];
+  final List<HiderCard> _pendingExpiredCurseAlerts = <HiderCard>[];
   final Set<String> _acknowledgedClearedCurseIds = <String>{};
   final List<HiderCard> _pendingSeekerCurseAlerts = <HiderCard>[];
   final Set<String> _notifiedSeekerCurseIds = <String>{};
@@ -463,14 +466,23 @@ abstract class _GameControllerBase extends ChangeNotifier {
   bool get showQuestionIcons => _showQuestionIcons;
   bool get showQuestionLines => _showQuestionLines;
   bool get debugDisableQuestionWait => _debugDisableQuestionWait;
+  bool get debugSkipAllTimers => _debugDisableQuestionWait;
   LocalNotificationService get notificationService => _notificationService;
   bool get isDebugModeEnabled => _activeGame.lobby.debugModeEnabled;
   bool get canUndoQuestion =>
       _activeGame.undoQuestionHistory.isNotEmpty ||
       _activeGame.questions.isNotEmpty;
   bool get canRedoQuestion => _activeGame.redoQuestionHistory.isNotEmpty;
+  bool get canUndoCurse =>
+      _activeGame.undoCardHistory.isNotEmpty ||
+      _activeGame.cards.any((c) => c.type == DeckCardType.curse);
+  bool get canRedoCurse => _activeGame.redoCardHistory.isNotEmpty;
+  int get activeTimedCurseCount =>
+      _activeGame.activeCurses.where((c) => c.hasTimer).length;
   List<HiderCard> get pendingClearedCurseAlerts =>
       List.unmodifiable(_pendingClearedCurseAlerts);
+  List<HiderCard> get pendingExpiredCurseAlerts =>
+      List.unmodifiable(_pendingExpiredCurseAlerts);
   List<HiderCard> get pendingSeekerCurseAlerts =>
       List.unmodifiable(_pendingSeekerCurseAlerts);
   List<TrackedQuestion> get pendingSeekerAnswerAlerts =>
@@ -623,6 +635,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
   }
 
   void dismissClearedCurseAlert(String curseId);
+  void dismissExpiredCurseAlert(String curseId);
+  Future<int> expireTimedCursesNow({DateTime? now, bool forceAllTimed = false});
+  Future<int> skipAllCurseTimers();
 
   bool get hasPendingQuestionAnswer =>
       _activeGame.questions.any((q) => q.isWaitingForAnswer);
@@ -1075,6 +1090,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
       !_activeGame.lobby.joinedMidRound;
   bool get isRoomCodeLocked =>
       _activeGame.lobby.enabled && hasFirstRoundStarted;
+  bool get isRelayUrlLocked =>
+      _activeGame.lobby.enabled &&
+      (!_activeGame.lobby.isHost || hasFirstRoundStarted);
   bool get canHostStartGame =>
       _activeGame.lobby.isHost &&
       _activeGame.phase == GamePhase.lobby &&
@@ -1122,11 +1140,19 @@ abstract class _GameControllerBase extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setDebugSkipAllTimers(bool skip) => setDebugDisableQuestionWait(skip);
+
   void setDebugDisableQuestionWait(bool disabled) {
     if (_debugDisableQuestionWait == disabled) return;
     _debugDisableQuestionWait = disabled;
     if (disabled) {
+      if (_activeGame.phase == GamePhase.hiding) {
+        unawaited(completeHidingTimerNow(broadcastToLobby: true));
+      }
       unawaited(revealPendingQuestionAnswersNow());
+      if (activeTimedCurseCount > 0) {
+        unawaited(skipAllCurseTimers());
+      }
     }
     notifyListeners();
   }
@@ -1419,6 +1445,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
           _notifiedSeekerCurseIds.add(c.id);
         } else if (c.clearedByRole == PlayerRole.seeker.name) {
           _acknowledgedClearedCurseIds.add(c.id);
+        } else if (c.clearedByRole == 'timer') {
+          _acknowledgedClearedCurseIds.add('expired:${c.id}');
         }
       }
     }
@@ -1434,6 +1462,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
     }
     _isInitialized = true;
     notifyListeners();
+    if (_activeGame.activeCurses.any((c) => c.isExpired())) {
+      unawaited(expireTimedCursesNow());
+    }
     final l = _activeGame.lobby;
     if (l.enabled &&
         l.liveSyncEnabled &&
@@ -1769,6 +1800,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
   void _syncTicker() {
     final hasActiveQuestionCountdown =
         _activeGame.questions.any((q) => q.answerAvailableAtEpochMs != null);
+    final hasTimedActiveCurse =
+        _activeGame.activeCurses.any((c) => c.hasTimer);
     final isActiveRoundRunning = _activeGame.runTimerRunning &&
         (_activeGame.phase == GamePhase.selectingZone ||
             _activeGame.phase == GamePhase.playing);
@@ -1776,6 +1809,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
         _activeGame.hidingTimer.effectiveRemainingSeconds() <= 0;
     final needsTick = _activeGame.questionTimer.isRunning ||
         hasActiveQuestionCountdown ||
+        hasTimedActiveCurse ||
         isActiveRoundRunning ||
         (_activeGame.phase == GamePhase.hiding &&
             (_activeGame.hidingTimer.isRunning || hidingExpired));
@@ -1786,7 +1820,13 @@ abstract class _GameControllerBase extends ChangeNotifier {
           unawaited(completeHidingTimerNow());
           return;
         }
-        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final now = DateTime.now();
+        final nowMs = now.millisecondsSinceEpoch;
+        final hasExpiredCurse =
+            _activeGame.activeCurses.any((c) => c.isExpired(now));
+        if (hasExpiredCurse) {
+          unawaited(expireTimedCursesNow(now: now));
+        }
         final readyToReveal = _activeGame.questions.any(
           (q) =>
               q.answerAvailableAtEpochMs != null &&
@@ -1794,7 +1834,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
         );
         if (readyToReveal) {
           unawaited(revealPendingQuestionAnswersNow(fromAutoTick: true));
-        } else {
+        } else if (!hasExpiredCurse) {
           _clockTickNotifier.value = _clockTickNotifier.value + 1;
         }
       });
@@ -2064,4 +2104,10 @@ class GameController extends _GameControllerBase
 
   static int curseReceivedNotificationId(String curseId) =>
       (curseId.hashCode ^ 0x5A5A) & 0x7fffffff;
+
+  static String normalizeRelayUrlInput(String rawUrl) =>
+      _GameControllerLobby.normalizeRelayUrlInput(rawUrl);
+
+  static bool isValidRelayUrlInput(String rawUrl) =>
+      _GameControllerLobby.isValidRelayUrlInput(rawUrl);
 }

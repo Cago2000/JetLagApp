@@ -27,8 +27,13 @@ import 'package:jetlag_app/services/region_search_service.dart';
 import 'package:jetlag_app/state/game_controller.dart';
 import 'package:jetlag_app/widgets/cached_data_screen.dart';
 import 'package:jetlag_app/widgets/custom_questions_screen.dart';
+import 'package:jetlag_app/widgets/debug_menu_sheet.dart';
+import 'package:jetlag_app/widgets/game_setup_screen.dart';
 import 'package:jetlag_app/widgets/gps_info_popup.dart';
+import 'package:jetlag_app/widgets/hider_question_dialog.dart';
+import 'package:jetlag_app/widgets/timers_and_cards_tab.dart';
 import 'package:jetlag_app/widgets/lobby_invite_sheet.dart';
+import 'package:jetlag_app/widgets/lobby_sheet.dart';
 import 'package:jetlag_app/widgets/map_hud_widgets.dart';
 import 'package:jetlag_app/widgets/question_sheets/question_sheet_common.dart';
 import 'package:jetlag_app/widgets/settings_tab.dart';
@@ -262,8 +267,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Clear'));
     await tester.pumpAndSettle();
-    expect(find.text('Curse of the Ransom Note'), findsNothing);
+    // Cleared curses remain visible on the list marked as Cleared (with Clear button removed)
+    expect(find.text('Curse of the Ransom Note'), findsOneWidget);
+    expect(find.text('Cleared'), findsOneWidget);
+    expect(find.text('Clear'), findsNothing);
     expect(controller.activeGame.activeCurses, isEmpty);
+    expect(controller.activeGame.clearedCurses.length, 1);
 
     controller.dispose();
   });
@@ -990,12 +999,13 @@ void main() {
     expect(find.byTooltip('Point North'), findsOneWidget);
     expect(find.byTooltip('Saved Games'), findsNothing);
 
-    // Disable 5-Min Question Wait and switch Seeker/Hider role via Debug Menu
+    // Skip All Timers and switch Seeker/Hider role via Debug Menu
     await tester.tap(find.byTooltip('Debug Menu'));
     await tester.pumpAndSettle();
     expect(find.text('Skip Hiding Timer'), findsNothing);
-    await tester.tap(find.text('Disable 5-Min Question Wait'));
+    await tester.tap(find.text('Skip All Timers'));
     await tester.pumpAndSettle();
+    expect(controller.debugSkipAllTimers, isTrue);
     expect(controller.debugDisableQuestionWait, isTrue);
     expect(controller.isQuestionWaitActive, isFalse);
 
@@ -1163,7 +1173,7 @@ void main() {
     await tester.tap(find.byTooltip('Debug Menu'));
     await tester.pumpAndSettle();
     expect(find.text('Reveal Hider GPS to Seekers'), findsOneWidget);
-    expect(find.text('Disable 5-Min Question Wait'), findsOneWidget);
+    expect(find.text('Skip All Timers'), findsOneWidget);
     expect(find.text('Enable Mock GPS'), findsOneWidget);
     expect(
       find.descendant(
@@ -4454,7 +4464,13 @@ void main() {
     await tester.tap(endGameFinder);
     await tester.pumpAndSettle();
     expect(find.text('End Game?'), findsOneWidget);
-    expect(find.textContaining('Firebase'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.textContaining('Firebase'),
+      ),
+      findsNothing,
+    );
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(controller.phase, GamePhase.lobby);
@@ -6671,6 +6687,983 @@ void main() {
 
       controller.dispose();
       reloaded.dispose();
+    },
+  );
+
+  testWidgets(
+    'Player GPS pin popup shows metric Distance from you and omits it for own dot',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = GameController(locationService: _FakeLocationService());
+      await controller.initialize();
+      const myPos = GeoPoint(47.3769, 8.5417);
+      final targetPos = GeoMath.destinationPoint(myPos, 1500, 0);
+      controller.setMockGpsEnabled(true, initialLocation: myPos);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => Column(
+                children: [
+                  ElevatedButton(
+                    onPressed: () => showGpsInfoPopup(
+                      ctx,
+                      controller,
+                      position: targetPos,
+                      title: 'Alex (Seeker)',
+                      pinRole: PlayerRole.seeker,
+                    ),
+                    child: const Text('Open Other Pin'),
+                  ),
+                  ElevatedButton(
+                    onPressed: () => showGpsInfoPopup(
+                      ctx,
+                      controller,
+                      position: myPos,
+                      title: 'Your Position (Seeker)',
+                      isOwnPosition: true,
+                      pinRole: PlayerRole.seeker,
+                    ),
+                    child: const Text('Open Own Pin'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open Other Pin'));
+      await tester.pumpAndSettle();
+      expect(find.text('Distance from you'), findsOneWidget);
+      expect(find.text('1.50 km'), findsOneWidget);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Open Own Pin'));
+      await tester.pumpAndSettle();
+      expect(find.text('Distance from you'), findsNothing);
+
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'Curse casting cost shows in custom curse dialog, popup, push notification, and cursed question panel',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final db = <String, dynamic>{};
+      var pushCounter = 0;
+      final client = MockClient((req) async {
+        var path = req.url.path;
+        if (path.endsWith('.json')) {
+          path = path.substring(0, path.length - 5);
+        }
+        final segs = path.split('/').where((s) => s.isNotEmpty).toList();
+        dynamic getAt() {
+          dynamic cur = db;
+          for (final s in segs) {
+            if (cur is Map<String, dynamic>) {
+              cur = cur[s];
+            } else {
+              return null;
+            }
+          }
+          return cur;
+        }
+
+        void setAtPath(List<String> targetSegs, dynamic val) {
+          if (targetSegs.isEmpty) return;
+          var cur = db;
+          for (var i = 0; i < targetSegs.length - 1; i++) {
+            cur = cur.putIfAbsent(targetSegs[i], () => <String, dynamic>{})
+                as Map<String, dynamic>;
+          }
+          cur[targetSegs.last] = val;
+        }
+
+        if (req.method == 'GET') {
+          return http.Response(jsonEncode(getAt()), 200);
+        }
+        if (req.method == 'PUT') {
+          setAtPath(segs, jsonDecode(req.body));
+          return http.Response(req.body, 200);
+        }
+        if (req.method == 'POST') {
+          pushCounter++;
+          setAtPath([...segs, 'p$pushCounter'], jsonDecode(req.body));
+          return http.Response(jsonEncode({'name': 'p$pushCounter'}), 200);
+        }
+        if (req.method == 'PATCH') {
+          final incoming = jsonDecode(req.body) as Map<String, dynamic>;
+          final existing = getAt();
+          final merged = <String, dynamic>{
+            if (existing is Map<String, dynamic>) ...existing,
+            ...incoming,
+          };
+          setAtPath(segs, merged);
+          return http.Response(jsonEncode(merged), 200);
+        }
+        return http.Response('null', 200);
+      });
+
+      const fbUrl = 'https://jetlag-test.europe-west1.firebasedatabase.app';
+      final hider = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+      );
+      await hider.initialize();
+      await hider.setDefaultRelayBaseUrl(fbUrl);
+      await hider.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        5000,
+      );
+      await hider.setStationSourceMode(StationSourceMode.custom);
+      await hider.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await hider.setRole(PlayerRole.hider);
+      await hider.finishHostSetupAndOpenLobby(roomCode: 'COST01');
+
+      SharedPreferences.setMockInitialValues({});
+      final seekerNotifs = _RecordingNotificationService();
+      final seeker = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: client),
+        notificationService: seekerNotifs,
+      );
+      await seeker.initialize();
+      await seeker.setDefaultRelayBaseUrl(fbUrl);
+      await seeker.joinLobbyAndPullSetup('COST01');
+      await seeker.setRole(PlayerRole.seeker);
+      await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+
+      await hider.startGameFromLobby();
+      await hider.completeHidingTimerNow();
+      await hider.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(seeker.phase, GamePhase.playing);
+
+      // 1. Hider adds a custom curse with an informational casting cost via UI
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: TimersAndCardsTab(controller: hider)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add Curse'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Custom'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Curse Name'),
+        'Curse of the Coffee Break',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Clear Requirement / Effect'),
+        'Drink an espresso before asking another question.',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Casting Cost (optional)'),
+        'Discard 1 card.',
+      );
+      await tester.tap(find.text('Cannot ask questions until cleared'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Curse of the Coffee Break'), findsOneWidget);
+      expect(find.text('Casting Cost'), findsOneWidget);
+      expect(find.text('Discard 1 card.'), findsOneWidget);
+
+      // 2. Seeker receives push notification, Curse Played popup, and sees casting cost on cursed question panel
+      await tester.pumpWidget(
+        JetLagApp(
+          controller: seeker,
+          mapBuilder: (
+            context, {
+            required mapController,
+            required initialCenter,
+            required polygons,
+            required polylines,
+            required circles,
+            required markers,
+            required onCameraCenterChanged,
+            required onTap,
+          }) =>
+              Container(key: const Key('mock_osm_map')),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await tester.pumpAndSettle();
+
+      // Push notification includes casting cost
+      expect(
+        seekerNotifs.sent.any(
+          (n) =>
+              n.title == 'Curse Played: Curse of the Coffee Break' &&
+              n.body.contains('Casting cost: Discard 1 card.'),
+        ),
+        isTrue,
+      );
+
+      // Curse Played popup shows casting cost box
+      expect(find.text('Curse Played'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Casting Cost'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Discard 1 card.'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+
+      // Cursed question panel on the Map tab stays clean without casting cost
+      expect(find.text('Cursed! You cannot ask questions!'), findsOneWidget);
+      expect(find.text('Casting Cost'), findsNothing);
+      expect(find.text('Discard 1 card.'), findsNothing);
+
+      hider.dispose();
+      seeker.dispose();
+    },
+  );
+
+  testWidgets(
+    'Game Setup autofills Firebase URL from Settings default, Host can edit it in Lobby until Round 1 starts, and joiner hides it',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      const defaultUrl =
+          'https://settings-default-rtdb.europe-west1.firebasedatabase.app';
+      const customSetupUrl =
+          'https://setup-lobby-rtdb.europe-west1.firebasedatabase.app';
+      const updatedLobbyUrl =
+          'https://updated-lobby-rtdb.europe-west1.firebasedatabase.app';
+
+      final mockClient = MockClient((req) async {
+        if (req.method == 'PUT') {
+          return http.Response(req.body, 200);
+        }
+        if (req.method == 'POST') {
+          return http.Response(jsonEncode({'name': 'k1'}), 200);
+        }
+        if (req.method == 'GET') {
+          return http.Response('null', 200);
+        }
+        return http.Response('null', 200);
+      });
+
+      final controller = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: mockClient),
+      );
+      await controller.initialize();
+      await controller.setDefaultRelayBaseUrl(defaultUrl);
+      await controller.beginHostSetupDraft();
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        5000,
+      );
+      await controller.setStationSourceMode(StationSourceMode.custom);
+      await controller.importCustomStationsFromText(
+        'Zurich HB, 47.3779, 8.5402',
+      );
+
+      // 1. GameSetupScreen Step 4 autofills from Settings default & allows overriding per-lobby
+      await tester.pumpWidget(
+        MaterialApp(
+          home: GameSetupScreen(
+            controller: controller,
+            mapBuilder: (
+              context, {
+              required mapController,
+              required initialCenter,
+              required polygons,
+              required polylines,
+              required circles,
+              required markers,
+              required onCameraCenterChanged,
+              required onTap,
+            }) =>
+                Container(key: const Key('mock_setup_map')),
+            onSetupFinished: () async {
+              await controller.finishHostSetupAndOpenLobby(
+                roomCode: 'UIURL01',
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final setupFieldFinder = find.byKey(const Key('setup_firebase_url_field'));
+      await tester.scrollUntilVisible(
+        setupFieldFinder,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(setupFieldFinder).controller!.text,
+        defaultUrl,
+      );
+
+      await tester.enterText(setupFieldFinder, customSetupUrl);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open Lobby'));
+      await tester.pumpAndSettle();
+
+      expect(controller.phase, GamePhase.lobby);
+      expect(controller.lobby.relayBaseUrl, customSetupUrl);
+      expect(controller.defaultRelayBaseUrl, defaultUrl);
+
+      // 2. Host LobbyPanel shows editable Firebase URL before Round 1 starts
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ListenableBuilder(
+              listenable: controller,
+              builder: (_, _) => SingleChildScrollView(
+                child: LobbyPanel(controller: controller),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final lobbyFieldFinder = find.byKey(const Key('lobby_firebase_url_field'));
+      final lobbySaveBtn = find.byKey(const Key('lobby_save_firebase_url_btn'));
+      expect(lobbyFieldFinder, findsOneWidget);
+      expect(lobbySaveBtn, findsOneWidget);
+      expect(tester.widget<TextField>(lobbyFieldFinder).enabled, isTrue);
+      expect(
+        tester.widget<TextField>(lobbyFieldFinder).controller!.text,
+        customSetupUrl,
+      );
+
+      await tester.enterText(lobbyFieldFinder, updatedLobbyUrl);
+      await tester.tap(lobbySaveBtn);
+      await tester.pumpAndSettle();
+
+      expect(controller.lobby.relayBaseUrl, updatedLobbyUrl);
+      expect(controller.defaultRelayBaseUrl, defaultUrl);
+      expect(
+        buildLobbyInviteForController(controller).relayBaseUrl,
+        updatedLobbyUrl,
+      );
+
+      // 3. Once Round 1 starts, Host's Lobby Firebase URL field locks
+      await controller.setRole(PlayerRole.hider);
+      await controller.startGameFromLobby();
+      await tester.pumpAndSettle();
+
+      expect(controller.isRelayUrlLocked, isTrue);
+      expect(tester.widget<TextField>(lobbyFieldFinder).enabled, isFalse);
+      expect(lobbySaveBtn, findsNothing);
+
+      // 4. Non-host joiner does not see the Host Firebase URL field and QR invite never leaks joiner default URL
+      SharedPreferences.setMockInitialValues({});
+      final joiner = GameController(
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: mockClient),
+      );
+      await joiner.initialize();
+      await joiner.setDefaultRelayBaseUrl('https://joiner-only.firebasedatabase.app');
+      await joiner.updateLobbyConfig(
+        enabled: true,
+        isHost: false,
+        roomCode: 'UIURL01',
+        relayBaseUrl: updatedLobbyUrl,
+        liveSyncEnabled: false,
+      );
+
+      expect(
+        buildLobbyInviteForController(joiner).relayBaseUrl,
+        updatedLobbyUrl,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: LobbyPanel(
+                key: const ValueKey('joiner_lobby_panel'),
+                controller: joiner,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('lobby_firebase_url_field')), findsNothing);
+
+      controller.dispose();
+      joiner.dispose();
+    },
+  );
+
+  testWidgets(
+    'Curse popup renders description without purple background and curses show only active size values (all 3 in Custom)',
+    (tester) async {
+      final rawBridge = CardCatalog.curses.firstWhere(
+        (c) => c.id == 'curse_bridge_troll',
+      );
+      final rawBird = CardCatalog.curses.firstWhere(
+        (c) => c.id == 'curse_bird',
+      );
+
+      // 1. Curse Played popup: description has no purple-tinted Container behind it, and resolves for Medium game
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () => showCurseReceivedPopup(
+                  ctx,
+                  rawBird,
+                  gameSize: GameSize.medium,
+                ),
+                child: const Text('Show Medium Curse'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Show Medium Curse'));
+      await tester.pumpAndSettle();
+
+      final descFinder = find.byKey(const Key('curse_popup_description'));
+      expect(descFinder, findsOneWidget);
+      final descText = tester.widget<Text>(descFinder).data!;
+      expect(descText, contains('up to 10 minutes straight'));
+      expect(descText, isNot(contains('(S:')));
+
+      // Verify no ancestor Container between AlertDialog and description has a deepPurple tint
+      final ancestorContainers = tester.widgetList<Container>(
+        find.ancestor(of: descFinder, matching: find.byType(Container)),
+      );
+      for (final c in ancestorContainers) {
+        final dec = c.decoration;
+        final bg = dec is BoxDecoration ? dec.color : c.color;
+        if (bg != null) {
+          expect(
+            bg.toARGB32() & 0x00FFFFFF,
+            isNot(Colors.deepPurple.toARGB32() & 0x00FFFFFF),
+            reason: 'Curse popup description must not sit on a purple box',
+          );
+        }
+      }
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+
+      // 2. Curse Played popup in Custom game keeps all 3 S/M/L tiers visible
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () => showCurseReceivedPopup(
+                  ctx,
+                  rawBridge,
+                  gameSize: GameSize.custom,
+                ),
+                child: const Text('Show Custom Curse'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Show Custom Curse'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('(S: 1.6 km / M: 8 km / L: 48 km)'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+
+      // 3. TimersAndCardsTab resolves active & catalog curses for Small/Large vs Custom
+      for (final entry in [
+        (size: GameSize.small, expected: '1.6 km', expectAllThree: false),
+        (size: GameSize.large, expected: '48 km', expectAllThree: false),
+        (
+          size: GameSize.custom,
+          expected: '(S: 1.6 km / M: 8 km / L: 48 km)',
+          expectAllThree: true,
+        ),
+      ]) {
+        SharedPreferences.setMockInitialValues({});
+        final ctrl = GameController(locationService: _FakeLocationService());
+        await ctrl.initialize();
+        await ctrl.setGameSize(entry.size);
+        await ctrl.setRole(PlayerRole.hider);
+        await ctrl.addCardFromCatalog(rawBridge);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: TimersAndCardsTab(controller: ctrl)),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining(entry.expected), findsOneWidget);
+        if (!entry.expectAllThree) {
+          expect(find.textContaining('(S:'), findsNothing);
+        }
+
+        ctrl.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'Default Sync Server setting is renamed, always shown in Main Menu, and omitted for non-hosts in game',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = GameController(locationService: _FakeLocationService());
+      await controller.initialize();
+      await controller.updateLobbyConfig(
+        enabled: true,
+        isHost: false,
+        roomCode: 'NONHST01',
+        liveSyncEnabled: false,
+      );
+
+      // 1. Main Menu Settings (designOnly: true, showDebugModeSetting: false) ALWAYS shows Default Sync Server even for non-host
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SettingsTab(
+              controller: controller,
+              designOnly: true,
+              showDebugModeSetting: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Default Sync Server'), findsOneWidget);
+      expect(find.text('Sync Server'), findsNothing);
+
+      // 2. In-game Settings omits Default Sync Server for non-host
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SettingsTab(controller: controller),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Default Sync Server'), findsNothing);
+
+      // 3. In-game Settings shows Default Sync Server for Host
+      await controller.updateLobbyConfig(isHost: true);
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Default Sync Server'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Default Sync Server'), findsOneWidget);
+
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'Timed curse shows countdown on Active Curses list, auto-clears, and notifies Seeker via Curse Expired popup',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final seeker = GameController(
+        locationService: _FakeLocationService(),
+        notificationService: _RecordingNotificationService(),
+      );
+      await seeker.initialize();
+      await seeker.setGameSize(GameSize.small);
+      await seeker.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 5000);
+      await seeker.setStationSourceMode(StationSourceMode.custom);
+      await seeker.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await seeker.completeSetup();
+      await seeker.setRole(PlayerRole.seeker);
+
+      final gamblerTpl = CardCatalog.curses.firstWhere(
+        (c) => c.id == 'curse_gambler',
+      );
+      await seeker.addCardFromCatalog(gamblerTpl);
+      final activeCurse = seeker.activeGame.activeCurses.single;
+      expect(activeCurse.hasTimer, isTrue);
+      expect(activeCurse.durationMinutes, 20);
+
+      // 1. TimersAndCardsTab displays the clean countdown timer badge without "left • auto-clears"
+      //    and hides the Clear button for timed curses unless Debug Mode is enabled.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: TimersAndCardsTab(controller: seeker)),
+        ),
+      );
+      await tester.pump();
+      expect(find.byKey(Key('curse_timer_${activeCurse.id}')), findsOneWidget);
+      expect(find.textContaining('auto-clears'), findsNothing);
+      expect(find.text('Clear'), findsNothing);
+
+      // Manual clearCurse is blocked for timed curses outside Debug Mode
+      await seeker.clearCurse(activeCurse.id);
+      expect(seeker.activeGame.activeCurses.length, 1);
+
+      // Enabling Debug Mode exposes the Clear button on timed curses
+      await seeker.updateLobbyConfig(debugModeEnabled: true);
+      await tester.pump();
+      expect(find.text('Clear'), findsOneWidget);
+      await seeker.updateLobbyConfig(debugModeEnabled: false);
+      await tester.pump();
+      expect(find.text('Clear'), findsNothing);
+
+      // 1b. In-app Curse Played popup shows the live countdown timer banner for timed curses
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () => showCurseReceivedPopup(
+                  ctx,
+                  activeCurse,
+                  controller: seeker,
+                  gameSize: GameSize.small,
+                ),
+                child: const Text('Open Timed Curse Popup'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open Timed Curse Popup'));
+      await tester.pump();
+      expect(find.byKey(const Key('curse_popup_timer')), findsOneWidget);
+      expect(find.textContaining('Time left:'), findsOneWidget);
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+
+      // 2. When timer expires, JetLagApp clears the curse and displays the Curse Expired popup to Seeker
+      await tester.pumpWidget(
+        JetLagApp(
+          controller: seeker,
+          mapBuilder: (
+            context, {
+            required mapController,
+            required initialCenter,
+            required polygons,
+            required polylines,
+            required circles,
+            required markers,
+            required onCameraCenterChanged,
+            required onTap,
+          }) =>
+              Container(key: const Key('mock_osm_map')),
+        ),
+      );
+      await tester.pump();
+
+      await seeker.expireTimedCursesNow(
+        now: DateTime.fromMillisecondsSinceEpoch(
+          activeCurse.expiresAtEpochMs! + 1000,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(seeker.activeGame.activeCurses, isEmpty);
+      expect(find.text('Curse Expired'), findsOneWidget);
+      expect(
+        find.textContaining('has expired'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('has ended'), findsNothing);
+      expect(
+        find.textContaining('no longer afflicted'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+
+      // 3. Add Custom Curse dialog supports optional timer duration in minutes and starts auto-clearing countdown
+      await seeker.setRole(PlayerRole.hider);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: TimersAndCardsTab(controller: seeker)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add Curse'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Custom'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Curse Name'),
+        'Curse of the Silent Sprint',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Clear Requirement / Effect'),
+        'No speaking for 15 minutes.',
+      );
+      await tester.enterText(
+        find.byKey(const Key('custom_curse_timer_field')),
+        '15',
+      );
+      await tester.tap(find.text('Add'));
+      await tester.pumpAndSettle();
+
+      expect(seeker.activeGame.activeCurses.length, 1);
+      final customTimed = seeker.activeGame.activeCurses.single;
+      expect(customTimed.name, 'Curse of the Silent Sprint');
+      expect(customTimed.durationMinutes, 15);
+      expect(customTimed.hasTimer, isTrue);
+      expect(find.byKey(Key('curse_timer_${customTimed.id}')), findsOneWidget);
+
+      // 4. Debug Menu "Skip All Timers" toggle skips all active timed curses while leaving untimed curses active
+      await seeker.addCardFromCatalog(
+        CardCatalog.curses.firstWhere((c) => c.id == 'curse_ransom'),
+      );
+      await seeker.setRole(PlayerRole.seeker);
+      expect(seeker.activeTimedCurseCount, 1);
+      expect(seeker.activeGame.activeCurses.length, 2);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () => showDebugMenuSheet(ctx, seeker),
+                child: const Text('Open Debug Menu'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open Debug Menu'));
+      await tester.pumpAndSettle();
+
+      final skipSwitch = find.byKey(const Key('debug_skip_all_timers_switch'));
+      expect(skipSwitch, findsOneWidget);
+      expect(find.text('Skip All Timers'), findsOneWidget);
+      await tester.tap(skipSwitch);
+      await tester.pumpAndSettle();
+
+      expect(seeker.debugSkipAllTimers, isTrue);
+      expect(seeker.activeTimedCurseCount, 0);
+      expect(seeker.activeGame.activeCurses.length, 1);
+      expect(
+        seeker.activeGame.activeCurses.single.name,
+        'Curse of the Ransom Note',
+      );
+      expect(
+        seeker.pendingExpiredCurseAlerts
+            .any((c) => c.name == 'Curse of the Silent Sprint'),
+        isTrue,
+      );
+
+      // Adding another timed curse while Skip All Timers is ON also expires it immediately
+      await seeker.addCardFromCatalog(gamblerTpl);
+      expect(seeker.activeTimedCurseCount, 0);
+      expect(seeker.activeGame.activeCurses.length, 1);
+      expect(seeker.activeGame.clearedCurses.length, 3);
+
+      // Close Debug Menu before checking cleared curses on TimersAndCardsTab
+      await tester.tap(find.byIcon(Icons.close).last);
+      await tester.pumpAndSettle();
+
+      // Expired / cleared curses remain visible on TimersAndCardsTab marked as Cleared
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: TimersAndCardsTab(controller: seeker)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Curse of the Ransom Note'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Curse of the Silent Sprint'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Curse of the Silent Sprint'), findsOneWidget);
+      expect(find.text('Cleared'), findsWidgets);
+      expect(
+        find.byKey(Key('curse_cleared_badge_${customTimed.id}')),
+        findsOneWidget,
+      );
+      expect(find.byKey(Key('curse_timer_${customTimed.id}')), findsNothing);
+
+      seeker.dispose();
+    },
+  );
+
+  testWidgets(
+    'Cleared curses section & individual cards collapse without checkmarks, and Hiders can delete & undo/redo curses',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = GameController(locationService: _FakeLocationService());
+      await controller.initialize();
+      await controller.setRole(PlayerRole.hider);
+
+      final ransomTpl = CardCatalog.curses.firstWhere(
+        (c) => c.id == 'curse_ransom',
+      );
+      final bridgeTpl = CardCatalog.curses.firstWhere(
+        (c) => c.id == 'curse_bridge_troll',
+      );
+      await controller.addCardFromCatalog(ransomTpl);
+      await controller.addCardFromCatalog(bridgeTpl);
+      final ransomId = controller.activeGame.activeCurses.first.id;
+      final bridgeId = controller.activeGame.activeCurses.last.id;
+
+      // Clear ransom as Seeker
+      await controller.setRole(PlayerRole.seeker);
+      await controller.clearCurse(ransomId);
+      expect(controller.activeGame.activeCurses.length, 1);
+      expect(controller.activeGame.clearedCurses.length, 1);
+
+      // 1. As Seeker: no undo/redo or delete controls; cleared curse sits under Cleared Curses (1), collapsed by default, with NO checkmarks
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: TimersAndCardsTab(controller: controller)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('undo_curse_btn')), findsNothing);
+      expect(find.byKey(const Key('redo_curse_btn')), findsNothing);
+      expect(find.byKey(Key('delete_curse_$bridgeId')), findsNothing);
+      expect(find.text('Cleared Curses (1)'), findsOneWidget);
+
+      final clearedCard = find.byKey(Key('cleared_curse_card_$ransomId'));
+      expect(clearedCard, findsOneWidget);
+      // Collapsed cleared card shows icon + name + "Cleared", hides description & has NO checkmarks
+      expect(
+        find.descendant(
+          of: clearedCard,
+          matching: find.text('Curse of the Ransom Note'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: clearedCard, matching: find.text('Cleared')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: clearedCard,
+          matching: find.byIcon(Icons.auto_fix_high),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: clearedCard, matching: find.byIcon(Icons.check)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: clearedCard,
+          matching: find.byIcon(Icons.check_circle_outline),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: clearedCard,
+          matching: find.textContaining('cut out of any printed material'),
+        ),
+        findsNothing,
+      );
+
+      // Tapping individual cleared curse expands description; tapping again collapses it
+      await tester.tap(clearedCard);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: clearedCard,
+          matching: find.textContaining('cut out of any printed material'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(clearedCard);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: clearedCard,
+          matching: find.textContaining('cut out of any printed material'),
+        ),
+        findsNothing,
+      );
+
+      // Tapping Cleared Curses section header collapses and re-expands the entire section
+      final sectionHeader =
+          find.byKey(const Key('cleared_curses_section_header'));
+      await tester.tap(sectionHeader);
+      await tester.pumpAndSettle();
+      expect(clearedCard, findsNothing);
+      await tester.tap(sectionHeader);
+      await tester.pumpAndSettle();
+      expect(clearedCard, findsOneWidget);
+
+      // Seekers cannot delete or undo curses programmatically either
+      await controller.removeCurse(bridgeId);
+      await controller.undoLastCurse();
+      expect(controller.activeGame.activeCurses.length, 1);
+
+      // 2. As Hider: can delete active & cleared curses and undo/redo cleanly
+      await controller.setRole(PlayerRole.hider);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('undo_curse_btn')), findsOneWidget);
+      expect(find.byKey(const Key('redo_curse_btn')), findsOneWidget);
+
+      // Delete active curse (Bridge Troll)
+      await tester.tap(find.byKey(Key('delete_curse_$bridgeId')));
+      await tester.pumpAndSettle();
+      expect(controller.activeGame.activeCurses, isEmpty);
+      expect(controller.canUndoCurse, isTrue);
+
+      // Undo restores Bridge Troll
+      await tester.tap(find.byKey(const Key('undo_curse_btn')));
+      await tester.pumpAndSettle();
+      expect(controller.activeGame.activeCurses.length, 1);
+      expect(
+        controller.activeGame.activeCurses.single.name,
+        'Curse of the Bridge Troll',
+      );
+      expect(controller.canRedoCurse, isTrue);
+
+      // Redo re-deletes Bridge Troll
+      await tester.tap(find.byKey(const Key('redo_curse_btn')));
+      await tester.pumpAndSettle();
+      expect(controller.activeGame.activeCurses, isEmpty);
+
+      // Expand cleared curse as Hider -> delete it -> Undo restores it
+      await tester.tap(clearedCard);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(Key('delete_curse_$ransomId')));
+      await tester.pumpAndSettle();
+      expect(controller.activeGame.clearedCurses, isEmpty);
+      expect(controller.canUndoCurse, isTrue);
+
+      await tester.tap(find.byKey(const Key('undo_curse_btn')));
+      await tester.pumpAndSettle();
+      expect(controller.activeGame.clearedCurses.length, 1);
+
+      controller.dispose();
     },
   );
 }

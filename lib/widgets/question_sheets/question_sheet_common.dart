@@ -228,7 +228,7 @@ class QuestionSendLockBanners extends StatelessWidget {
                 SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'Cursed! Cannot ask questions!',
+                    'Cursed! You cannot ask questions!',
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,

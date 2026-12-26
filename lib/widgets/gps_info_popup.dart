@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../models/game_models.dart';
 import '../models/geo_models.dart';
 import '../models/location_info_models.dart';
 import '../state/game_controller.dart';
@@ -30,10 +31,13 @@ Future<void> showGpsInfoPopup(
   BuildContext context,
   GameController controller, {
   required GeoPoint position,
+  GeoPoint? Function()? positionProvider,
   required String title,
   Color? accent,
   DateTime? updatedAt,
   DateTime? Function()? updatedAtProvider,
+  bool isOwnPosition = false,
+  PlayerRole? pinRole,
 }) =>
     showThemedBottomSheet<void>(
       context: context,
@@ -41,10 +45,13 @@ Future<void> showGpsInfoPopup(
       builder: (_) => _GpsInfoDialog(
         controller: controller,
         position: position,
+        positionProvider: positionProvider,
         title: title,
         accent: accent,
         updatedAt: updatedAt,
         updatedAtProvider: updatedAtProvider,
+        isOwnPosition: isOwnPosition,
+        pinRole: pinRole,
       ),
     );
 
@@ -52,18 +59,24 @@ class _GpsInfoDialog extends StatefulWidget {
   const _GpsInfoDialog({
     required this.controller,
     required this.position,
+    this.positionProvider,
     required this.title,
     this.accent,
     this.updatedAt,
     this.updatedAtProvider,
+    this.isOwnPosition = false,
+    this.pinRole,
   });
 
   final GameController controller;
   final GeoPoint position;
+  final GeoPoint? Function()? positionProvider;
   final String title;
   final Color? accent;
   final DateTime? updatedAt;
   final DateTime? Function()? updatedAtProvider;
+  final bool isOwnPosition;
+  final PlayerRole? pinRole;
 
   @override
   State<_GpsInfoDialog> createState() => _GpsInfoDialogState();
@@ -99,8 +112,22 @@ class _GpsInfoDialogState extends State<_GpsInfoDialog> {
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
+        final effectivePosition =
+            widget.positionProvider?.call() ?? widget.position;
         final effectiveUpdatedAt =
             widget.updatedAtProvider?.call() ?? widget.updatedAt;
+        final game = widget.controller.activeGame;
+        final myLocation = widget.isOwnPosition
+            ? null
+            : (widget.controller.currentLocation ??
+                (widget.pinRole != null && widget.pinRole != game.role
+                    ? (game.role == PlayerRole.hider
+                        ? game.lobby.hiderGroupGps?.location
+                        : game.lobby.seekerGroupGps?.location)
+                    : null));
+        final distanceMeters = myLocation == null
+            ? null
+            : GeoMath.haversineMeters(myLocation, effectivePosition);
         return Padding(
           padding: EdgeInsets.fromLTRB(
             16,
@@ -133,6 +160,13 @@ class _GpsInfoDialogState extends State<_GpsInfoDialog> {
                     : null,
               ),
               const SizedBox(height: 12),
+              if (distanceMeters != null)
+                _InfoRow(
+                  icon: Icons.straighten,
+                  label: 'Distance from you',
+                  value: GeoMath.formatMeters(distanceMeters),
+                  emphasize: true,
+                ),
               if (effectiveUpdatedAt != null)
                 _InfoRow(
                   icon: Icons.schedule,
@@ -141,8 +175,8 @@ class _GpsInfoDialogState extends State<_GpsInfoDialog> {
                 ),
               LocationInfoRows(
                 controller: widget.controller,
-                position: widget.position,
-                emptyText: effectiveUpdatedAt == null
+                position: effectivePosition,
+                emptyText: (effectiveUpdatedAt == null && distanceMeters == null)
                     ? 'No details available for this position.'
                     : null,
                 onResolved: () {

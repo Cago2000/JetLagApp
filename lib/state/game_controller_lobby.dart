@@ -367,9 +367,65 @@ mixin _GameControllerLobby on _GameControllerBase {
     return trimmed.replaceAll(RegExp(r'/+$'), '');
   }
 
-  /// Persists the preferred sync server URL (e.g. a Firebase Realtime Database
-  /// URL like `https://my-app-default-rtdb.europe-west1.firebasedatabase.app`)
-  /// and applies it immediately to the active game and any unconfigured local slots.
+  /// Validates a normalized or raw Firebase RTDB / sync relay URL.
+  /// Empty strings are considered valid (representing an unset/local URL).
+  static bool isValidRelayUrlInput(String rawUrl) {
+    final cleaned = normalizeRelayUrlInput(rawUrl);
+    if (cleaned.isEmpty) return true;
+    final parsed = Uri.tryParse(cleaned);
+    return parsed != null &&
+        (parsed.scheme == 'https' || parsed.scheme == 'http') &&
+        parsed.host.trim().isNotEmpty;
+  }
+
+  /// Host updates the active lobby's Firebase Database URL before Round 1 starts.
+  ///
+  /// Only affects the current lobby (never overwrites the user's default URL in
+  /// Settings) and republishes the lobby setup & presence to the new database.
+  Future<LobbyPublishResult> changeHostRelayBaseUrl(String rawUrl) async {
+    if (!_activeGame.lobby.isHost) {
+      return const LobbyPublishResult.failure(
+        'Only the Host can change the lobby Firebase URL.',
+      );
+    }
+    if (hasFirstRoundStarted) {
+      return const LobbyPublishResult.failure(
+        'Firebase URL cannot be changed after Round 1 has started.',
+      );
+    }
+    if (!isValidRelayUrlInput(rawUrl)) {
+      return const LobbyPublishResult.failure(
+        'Enter a valid https:// Firebase Database URL.',
+      );
+    }
+    final cleaned = normalizeRelayUrlInput(rawUrl);
+    if (cleaned == _activeGame.lobby.relayBaseUrl.trim()) {
+      return const LobbyPublishResult.success();
+    }
+
+    _lastPollUnixSeconds = null;
+    _lastPublishedPresenceSignature = null;
+    _hasPendingSetupPublish = cleaned.isNotEmpty;
+    _hasPendingPresencePublish = cleaned.isNotEmpty;
+    await updateLobbyConfig(
+      enabled: true,
+      isHost: true,
+      relayBaseUrl: cleaned,
+      liveSyncEnabled: cleaned.isNotEmpty,
+    );
+    if (cleaned.isEmpty) {
+      return const LobbyPublishResult.success();
+    }
+    final res = await publishGameSetupToLobby(manual: true);
+    if (res.isSuccess && !_isDisposed) {
+      await publishLobbyPresence(force: true);
+    }
+    return res;
+  }
+
+  /// Persists the user's default Firebase Database URL in Settings so newly
+  /// created lobbies autofill to it. Never overwrites already-opened, joined,
+  /// or in-progress lobbies.
   Future<void> setDefaultRelayBaseUrl(String rawUrl) async {
     final cleaned = normalizeRelayUrlInput(rawUrl);
     final effective =
@@ -379,29 +435,25 @@ mixin _GameControllerLobby on _GameControllerBase {
       effective == GameLobbyState.defaultRelayBaseUrl ? '' : effective,
     );
     _games = _games.map((g) {
-      if (g.id == _activeGame.id ||
-          g.lobby.relayBaseUrl.trim().isEmpty ||
-          g.lobby.relayBaseUrl == GameLobbyState.defaultRelayBaseUrl) {
+      if (g.phase == GamePhase.setup && !g.isSetupComplete) {
         return g.copyWith(
           lobby: g.lobby.copyWith(relayBaseUrl: effective),
         );
       }
       return g;
     }).toList();
-    await updateLobbyConfig(
-      relayBaseUrl: effective,
-      liveSyncEnabled: effective.isNotEmpty && _activeGame.lobby.enabled
-          ? true
-          : null,
-    );
-    if (effective.isNotEmpty &&
-        _activeGame.lobby.enabled &&
-        _activeGame.lobby.isHost &&
-        _activeGame.phase != GamePhase.setup &&
-        _activeGame.phase != GamePhase.gameOver) {
-      _hasPendingSetupPublish = true;
-      _hasPendingPresencePublish = true;
+    if (_activeGame.phase == GamePhase.setup && !_activeGame.isSetupComplete) {
+      await _updateActiveGame(
+        _activeGame.copyWith(
+          lobby: _activeGame.lobby.copyWith(relayBaseUrl: effective),
+        ),
+        recompute: false,
+      );
+      _syncLobbyTicker();
+    } else {
+      await _persist();
     }
+    notifyListeners();
   }
 
   Future<LobbyPublishResult> hostLobby({
@@ -568,7 +620,7 @@ mixin _GameControllerLobby on _GameControllerBase {
               : _activeGame.lobby.playerName,
           relayBaseUrl: effectiveRelay?.trim().isNotEmpty == true
               ? effectiveRelay!.trim().replaceAll(RegExp(r'/+$'), '')
-              : _activeGame.lobby.relayBaseUrl,
+              : _defaultRelayBaseUrl,
         ),
       );
       tempGameId = temp.id;
@@ -597,12 +649,6 @@ mixin _GameControllerLobby on _GameControllerBase {
     );
     if (_isDisposed) return res;
     if (res.isSuccess) {
-      if (_defaultRelayBaseUrl.trim().isEmpty &&
-          effectiveRelay != null &&
-          effectiveRelay.isNotEmpty) {
-        _defaultRelayBaseUrl = effectiveRelay;
-        await _storage.saveDefaultRelayUrl(effectiveRelay);
-      }
       if (tempGameId != null) {
         _stashedRunningGameId = null;
         _draftJoinGameId = null;
@@ -633,24 +679,14 @@ mixin _GameControllerLobby on _GameControllerBase {
   /// Joins the lobby from a scanned/opened invite link. If a game is already
   /// running, the join happens in a temporary game so the running game
   /// is restored untouched when the join fails.
-  Future<GameImportResult> joinLobbyFromInvite(LobbyInvite invite) async {
-    final res = await joinLobbyFromCode(
-      invite.roomCode,
-      relayBaseUrl: invite.relayBaseUrl,
-    );
-    if (res.isSuccess &&
-        !_isDisposed &&
-        _defaultRelayBaseUrl.trim().isEmpty &&
-        invite.relayBaseUrl != null &&
-        invite.relayBaseUrl!.trim().isNotEmpty) {
-      final cleaned = normalizeRelayUrlInput(invite.relayBaseUrl!);
-      if (cleaned.isNotEmpty) {
-        _defaultRelayBaseUrl = cleaned;
-        await _storage.saveDefaultRelayUrl(cleaned);
-      }
-    }
-    return res;
-  }
+  ///
+  /// Uses the invite's host lobby Firebase URL directly without modifying the
+  /// joiner's own default Firebase URL in Settings.
+  Future<GameImportResult> joinLobbyFromInvite(LobbyInvite invite) =>
+      joinLobbyFromCode(
+        invite.roomCode,
+        relayBaseUrl: invite.relayBaseUrl,
+      );
 
   bool _isActiveLobbyGame(JetLagGame g) =>
       g.lobby.enabled &&
@@ -805,7 +841,17 @@ mixin _GameControllerLobby on _GameControllerBase {
     _hasPendingSetupPublish = false;
     _hasPendingPresencePublish = false;
     _hiderPreviewPendingQuestionIds.clear();
+    for (final c in _activeGame.activeCurses) {
+      if (c.hasTimer) {
+        unawaited(
+          _notificationService.cancel(
+            GameController.curseReceivedNotificationId(c.id),
+          ),
+        );
+      }
+    }
     _pendingClearedCurseAlerts.clear();
+    _pendingExpiredCurseAlerts.clear();
     _pendingSeekerCurseAlerts.clear();
     _pendingSeekerAnswerAlerts.clear();
     _pendingHiderAnswerAlerts.clear();
@@ -887,11 +933,13 @@ mixin _GameControllerLobby on _GameControllerBase {
         : LobbySyncService.normalizeRoomCode(roomCode);
     final roomChanged = normalizedRoom != null &&
         normalizedRoom != _activeGame.lobby.roomCode;
+    final relayChanged = relayBaseUrl != null &&
+        relayBaseUrl.trim() != _activeGame.lobby.relayBaseUrl.trim();
     final rawNext = _activeGame.lobby.copyWith(
       enabled: enabled,
       isHost: isHost,
       roomCode: normalizedRoom,
-      clearLastSetupSyncedAtMs: roomChanged,
+      clearLastSetupSyncedAtMs: roomChanged || relayChanged,
       playerName: isPlayerNameLocked ? null : playerName,
       relayBaseUrl: relayBaseUrl,
       liveSyncEnabled: liveSyncEnabled,
@@ -904,17 +952,6 @@ mixin _GameControllerLobby on _GameControllerBase {
     }
     final nextLobby = _withLocalPlayerUpserted(rawNext);
     _markPresencePendingIfChanged(nextLobby);
-    if (relayBaseUrl != null && relayBaseUrl.trim().isNotEmpty) {
-      final cleanRelay = relayBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
-      if (cleanRelay != _defaultRelayBaseUrl) {
-        _defaultRelayBaseUrl = cleanRelay;
-        unawaited(
-          _storage.saveDefaultRelayUrl(
-            cleanRelay == GameLobbyState.defaultRelayBaseUrl ? '' : cleanRelay,
-          ),
-        );
-      }
-    }
     await _updateActiveGame(_activeGame.copyWith(lobby: nextLobby));
     _syncLobbyTicker();
     notifyListeners();
@@ -1991,6 +2028,8 @@ mixin _GameControllerLobby on _GameControllerBase {
           questions: _activeGame.questions,
           undoQuestionHistory: _activeGame.undoQuestionHistory,
           redoQuestionHistory: _activeGame.redoQuestionHistory,
+          undoCardHistory: _activeGame.undoCardHistory,
+          redoCardHistory: _activeGame.redoCardHistory,
           cards: _activeGame.cards,
           lobby: nextLobby.copyWith(
             autoAnswerEnabled: shared.lobby.autoAnswerEnabled,
@@ -2057,6 +2096,7 @@ mixin _GameControllerLobby on _GameControllerBase {
     final isNewCardsUpdate = hasCardsBatchId
         ? !_appliedCardsBatchIds.contains(incomingCardsBatchId)
         : incomingCardsTs > _lastSyncedCardsUpdatedAtMs;
+    var cardsChanged = false;
     if (incomingCards != null &&
         !cardsFromSelf &&
         !_hasPendingCardsPublish &&
@@ -2069,6 +2109,7 @@ mixin _GameControllerLobby on _GameControllerBase {
       }
       _notifyIncomingCurseCards(incomingCards, role: nextRole);
       nextCards = incomingCards;
+      cardsChanged = true;
     }
 
     if (questionsChanged && !resetRoundLocalCollections ||
@@ -2117,6 +2158,8 @@ mixin _GameControllerLobby on _GameControllerBase {
         questions: nextQuestions,
         undoQuestionHistory: resetRoundLocalCollections ? const [] : null,
         redoQuestionHistory: resetRoundLocalCollections ? const [] : null,
+        undoCardHistory: resetRoundLocalCollections ? const [] : null,
+        redoCardHistory: resetRoundLocalCollections ? const [] : null,
         cards: nextCards,
         hidingTimer: syncedHidingTimer,
         questionTimer: syncedQuestionTimer,
@@ -2165,11 +2208,20 @@ mixin _GameControllerLobby on _GameControllerBase {
       );
     }
     if (questionsChanged ||
+        cardsChanged ||
         syncedHidingTimer != null ||
         nextRunTimerRunning == true ||
         phaseChanged ||
         forceRecompute) {
       _syncTicker();
+    }
+    if (cardsChanged &&
+        nextCards.any(
+          (c) => c.hasTimer && (_debugDisableQuestionWait || c.isExpired()),
+        )) {
+      unawaited(
+        expireTimedCursesNow(forceAllTimed: _debugDisableQuestionWait),
+      );
     }
     if (nextPhase == GamePhase.gameOver) {
       _syncLobbyTicker();
@@ -2268,7 +2320,17 @@ mixin _GameControllerLobby on _GameControllerBase {
     _hasPendingCardsPublish = false;
     _cardsRetryTimer?.cancel();
     _hiderPreviewPendingQuestionIds.clear();
+    for (final c in _activeGame.activeCurses) {
+      if (c.hasTimer) {
+        unawaited(
+          _notificationService.cancel(
+            GameController.curseReceivedNotificationId(c.id),
+          ),
+        );
+      }
+    }
     _pendingClearedCurseAlerts.clear();
+    _pendingExpiredCurseAlerts.clear();
     _pendingSeekerCurseAlerts.clear();
     _pendingSeekerAnswerAlerts.clear();
     _pendingHiderAnswerAlerts.clear();
@@ -2363,6 +2425,22 @@ mixin _GameControllerLobby on _GameControllerBase {
     required PlayerRole role,
   }) {
     var seenChanged = false;
+    final prevActiveCurseIds = _activeGame.cards
+        .where((c) => c.type == DeckCardType.curse && !c.isPlayed)
+        .map((c) => c.id)
+        .toSet();
+    final incomingIds = {
+      for (final c in incomingCards) c.id,
+    };
+    for (final prevId in prevActiveCurseIds) {
+      if (!incomingIds.contains(prevId)) {
+        unawaited(
+          _notificationService.cancel(
+            GameController.curseReceivedNotificationId(prevId),
+          ),
+        );
+      }
+    }
     if (role == PlayerRole.hider) {
       final prevClearedCurseIds = _activeGame.cards
           .where(
@@ -2374,9 +2452,39 @@ mixin _GameControllerLobby on _GameControllerBase {
           .map((c) => c.id)
           .toSet();
       for (final card in incomingCards) {
-        if (card.type == DeckCardType.curse &&
-            card.isPlayed &&
-            card.clearedByRole == PlayerRole.seeker.name &&
+        if (card.type != DeckCardType.curse || !card.isPlayed) continue;
+        if (card.clearedByRole == 'timer') {
+          unawaited(
+            _notificationService.cancel(
+              GameController.curseReceivedNotificationId(card.id),
+            ),
+          );
+          final dedupeKey = 'expired:${card.id}';
+          if (prevActiveCurseIds.contains(card.id) &&
+              !_acknowledgedClearedCurseIds.contains(dedupeKey)) {
+            _acknowledgedClearedCurseIds.add(dedupeKey);
+            seenChanged = true;
+            final resolved =
+                CardCatalog.resolveForGameSize(card, _activeGame.size);
+            if (!_pendingExpiredCurseAlerts.any((a) => a.id == resolved.id)) {
+              _pendingExpiredCurseAlerts.add(resolved);
+            }
+            unawaited(
+              _notificationService.showPush(
+                id: GameController.curseReceivedNotificationId(dedupeKey),
+                title: 'Curse Expired',
+                body:
+                    '${resolved.name} has expired. Seekers are no longer afflicted by this curse.',
+                ongoing: false,
+                autoCancel: true,
+                includeDismissAction: true,
+                payload: dedupeKey,
+              ),
+            );
+          }
+          continue;
+        }
+        if (card.clearedByRole == PlayerRole.seeker.name &&
             !prevClearedCurseIds.contains(card.id) &&
             !_acknowledgedClearedCurseIds.contains(card.id) &&
             !_pendingClearedCurseAlerts.any((a) => a.id == card.id)) {
@@ -2405,36 +2513,104 @@ mixin _GameControllerLobby on _GameControllerBase {
     }
     if (role != PlayerRole.seeker) return;
 
-    final prevActiveCurseIds = _activeGame.cards
-        .where((c) => c.type == DeckCardType.curse && !c.isPlayed)
-        .map((c) => c.id)
-        .toSet();
     for (final card in incomingCards) {
-      if (card.type != DeckCardType.curse ||
-          card.isPlayed ||
-          prevActiveCurseIds.contains(card.id) ||
+      if (card.type != DeckCardType.curse) continue;
+      if (card.isPlayed && card.clearedByRole == 'timer') {
+        unawaited(
+          _notificationService.cancel(
+            GameController.curseReceivedNotificationId(card.id),
+          ),
+        );
+        final dedupeKey = 'expired:${card.id}';
+        final wasKnownActive = prevActiveCurseIds.contains(card.id) ||
+            _notifiedSeekerCurseIds.contains(card.id);
+        if (wasKnownActive &&
+            !_acknowledgedClearedCurseIds.contains(dedupeKey)) {
+          _acknowledgedClearedCurseIds.add(dedupeKey);
+          seenChanged = true;
+          final resolved =
+              CardCatalog.resolveForGameSize(card, _activeGame.size);
+          if (!_pendingExpiredCurseAlerts.any((a) => a.id == resolved.id)) {
+            _pendingExpiredCurseAlerts.add(resolved);
+          }
+          unawaited(
+            _notificationService.showPush(
+              id: GameController.curseReceivedNotificationId(dedupeKey),
+              title: 'Curse Expired',
+              body:
+                  '${resolved.name} has expired. You are no longer afflicted by this curse.',
+              ongoing: false,
+              autoCancel: true,
+              includeDismissAction: true,
+              payload: dedupeKey,
+            ),
+          );
+        }
+        continue;
+      }
+      if (card.isPlayed) {
+        if (prevActiveCurseIds.contains(card.id)) {
+          unawaited(
+            _notificationService.cancel(
+              GameController.curseReceivedNotificationId(card.id),
+            ),
+          );
+          if (card.clearedByRole == PlayerRole.seeker.name &&
+              !_acknowledgedClearedCurseIds.contains(card.id) &&
+              !_pendingClearedCurseAlerts.any((a) => a.id == card.id)) {
+            _acknowledgedClearedCurseIds.add(card.id);
+            seenChanged = true;
+            _pendingClearedCurseAlerts.add(card);
+            unawaited(
+              _notificationService.showPush(
+                id: GameController.curseReceivedNotificationId(
+                  'cleared:${card.id}',
+                ),
+                title: 'Curse Cleared',
+                body: 'Seekers cleared "${card.name}".',
+                ongoing: false,
+                autoCancel: false,
+                includeDismissAction: true,
+                payload: 'cleared:${card.id}',
+              ),
+            );
+          }
+        }
+        continue;
+      }
+      if (prevActiveCurseIds.contains(card.id) ||
           _notifiedSeekerCurseIds.contains(card.id)) {
         continue;
       }
       _notifiedSeekerCurseIds.add(card.id);
       seenChanged = true;
-      if (card.effectiveBlocksQuestions) {
+      final resolved = CardCatalog.resolveForGameSize(card, _activeGame.size);
+      if (resolved.effectiveBlocksQuestions) {
         _resetDraftToolsForSync();
       }
-      if (!_pendingSeekerCurseAlerts.any((a) => a.id == card.id)) {
-        _pendingSeekerCurseAlerts.add(card);
+      if (!_pendingSeekerCurseAlerts.any((a) => a.id == resolved.id)) {
+        _pendingSeekerCurseAlerts.add(resolved);
       }
-      final body = card.description.trim().isNotEmpty
-          ? card.description.trim()
+      final desc = resolved.description.trim();
+      final cost = (resolved.castingCost ?? '').trim();
+      final parts = <String>[
+        if (desc.isNotEmpty) desc,
+        if (cost.isNotEmpty) 'Casting cost: $cost',
+      ];
+      final body = parts.isNotEmpty
+          ? parts.join('\n')
           : 'The Hider played a curse! Check the Curses tab.';
+      final hasActiveTimer = resolved.hasTimer && !resolved.isExpired();
       unawaited(
         _notificationService.showPush(
-          id: GameController.curseReceivedNotificationId(card.id),
-          title: 'Curse Played: ${card.name}',
+          id: GameController.curseReceivedNotificationId(resolved.id),
+          title: 'Curse Played: ${resolved.name}',
           body: body,
-          ongoing: false,
+          ongoing: hasActiveTimer,
           autoCancel: false,
-          payload: 'curse:${card.id}',
+          countdownToEpochMs:
+              hasActiveTimer ? resolved.expiresAtEpochMs : null,
+          payload: 'curse:${resolved.id}',
         ),
       );
     }
@@ -2561,6 +2737,8 @@ mixin _GameControllerLobby on _GameControllerBase {
         questions: _activeGame.questions,
         undoQuestionHistory: _activeGame.undoQuestionHistory,
         redoQuestionHistory: _activeGame.redoQuestionHistory,
+        undoCardHistory: _activeGame.undoCardHistory,
+        redoCardHistory: _activeGame.redoCardHistory,
         cards: _activeGame.cards,
         lobby: mergedLobby,
         isSetupComplete: true,

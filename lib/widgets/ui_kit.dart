@@ -35,7 +35,7 @@ abstract final class JetLagPalette {
 /// Consistent team role color across the entire app (Seeker = Blue, Hider = Green).
 Color teamRoleColor(PlayerRole role, {required bool isDark}) => switch (role) {
       PlayerRole.seeker => isDark ? JetLagPalette.seekerBlue : Colors.blue.shade800,
-      PlayerRole.hider => isDark ? JetLagPalette.liveEmerald : Colors.green.shade700,
+      PlayerRole.hider => isDark ? JetLagPalette.liveEmerald : Colors.green.shade800,
     };
 
 /// Consistent question-type accent color shared by the Map question deck and Questions tab.
@@ -46,7 +46,7 @@ Color questionTypeAccentColor(QuestionType type, {required bool isDark}) =>
       QuestionType.thermometer =>
         isDark ? const Color(0xFFFB7185) : Colors.red.shade600,
       QuestionType.measuring =>
-        isDark ? JetLagPalette.liveEmerald : Colors.teal.shade700,
+        isDark ? JetLagPalette.liveEmerald : Colors.teal.shade800,
       QuestionType.matching =>
         isDark ? JetLagPalette.railCyan : Colors.blue.shade700,
       QuestionType.tentacles =>

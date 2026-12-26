@@ -748,6 +748,60 @@ class QuestionPreviewBanner extends StatelessWidget {
   }
 }
 
+/// Tinted container displaying a Curse card's informational Casting Cost,
+/// matching the Photo question Requirement box style.
+class CurseCastingCostBox extends StatelessWidget {
+  const CurseCastingCostBox({
+    super.key,
+    required this.castingCost,
+  });
+
+  final String castingCost;
+
+  @override
+  Widget build(BuildContext context) {
+    final clean = castingCost.trim();
+    if (clean.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final isDark =
+        theme.brightness == Brightness.dark || isJetLagHudTheme(theme);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.deepPurple.withValues(alpha: isDark ? 0.22 : 0.10),
+        borderRadius: BorderRadius.circular(8),
+        border: isDark
+            ? Border.all(
+                color: Colors.deepPurple.shade300.withValues(alpha: 0.35),
+              )
+            : null,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Casting Cost',
+            style: theme.textTheme.labelMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+              color: isDark
+                  ? Colors.deepPurple.shade200
+                  : Colors.deepPurple.shade800,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            clean,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: isDark ? Colors.white : null,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Crossed-"A" indicator badge shown on Curses and popups that forbid asking questions.
 class NoQuestionsBlockedIcon extends StatelessWidget {
   const NoQuestionsBlockedIcon({super.key});
@@ -1009,40 +1063,37 @@ class MapActionButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isJetLag = isJetLagHudTheme(theme);
-    final tileAccent = accentColor ??
-        (isJetLag ? JetLagPalette.activeOrange : theme.colorScheme.primary);
-    final useDarkSurfaceTint = isJetLag || isBlocked;
+    final isDark = isJetLag || theme.brightness == Brightness.dark;
+    final tileAccent = isBlocked
+        ? (isDark ? Colors.grey.shade400 : Colors.grey.shade500)
+        : (accentColor ??
+            (isJetLag ? JetLagPalette.activeOrange : theme.colorScheme.primary));
+    final effectiveLabelColor = isBlocked
+        ? (isDark ? Colors.grey.shade400 : Colors.grey.shade600)
+        : foregroundColor;
     final Widget iconWidget = Container(
       width: 34,
       height: 28,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: tileAccent.withValues(alpha: useDarkSurfaceTint ? 0.22 : 0.12),
+        color: isBlocked
+            ? Colors.grey.withValues(alpha: isDark ? 0.16 : 0.12)
+            : tileAccent.withValues(alpha: isJetLag ? 0.22 : 0.12),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
-          color: tileAccent.withValues(alpha: useDarkSurfaceTint ? 0.52 : 0.28),
+          color: isBlocked
+              ? Colors.grey.withValues(alpha: isDark ? 0.34 : 0.30)
+              : tileAccent.withValues(alpha: isJetLag ? 0.52 : 0.28),
         ),
       ),
-      child: isBlocked
-          ? Stack(
-              alignment: Alignment.center,
-              children: [
-                Icon(icon, size: 17, color: tileAccent),
-                const Icon(
-                  Icons.block,
-                  size: 22,
-                  color: Color(0xFFFF4D4F),
-                ),
-              ],
-            )
-          : Icon(
-              icon,
-              size: 18,
-              color: tileAccent,
-            ),
+      child: Icon(
+        icon,
+        size: 18,
+        color: tileAccent,
+      ),
     );
 
-    return InkWell(
+    final content = InkWell(
       onTap: onPressed,
       borderRadius: BorderRadius.circular(12),
       child: Padding(
@@ -1059,7 +1110,7 @@ class MapActionButton extends StatelessWidget {
                 style: theme.textTheme.labelSmall?.copyWith(
                   fontWeight: FontWeight.w700,
                   fontSize: 10.5,
-                  color: foregroundColor,
+                  color: effectiveLabelColor,
                 ),
                 maxLines: 1,
                 softWrap: false,
@@ -1069,6 +1120,8 @@ class MapActionButton extends StatelessWidget {
         ),
       ),
     );
+
+    return isBlocked ? Opacity(opacity: 0.58, child: content) : content;
   }
 }
 

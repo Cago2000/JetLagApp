@@ -546,10 +546,13 @@ MapOverlayBundle buildMapOverlays({
   required GameController controller,
   required void Function(
     GeoPoint pos, {
+    GeoPoint? Function()? positionProvider,
     required String title,
     required Color accent,
     DateTime? updatedAt,
     DateTime? Function()? updatedAtProvider,
+    bool isOwnPosition,
+    PlayerRole? pinRole,
   }) onGpsPinTap,
   required void Function(String message) onShowMessage,
   bool includeRegionPolygonsAndBorders = true,
@@ -1787,10 +1790,13 @@ void _addGpsAndTeamOverlays({
   required List<Marker> markers,
   required void Function(
     GeoPoint pos, {
+    GeoPoint? Function()? positionProvider,
     required String title,
     required Color accent,
     DateTime? updatedAt,
     DateTime? Function()? updatedAtProvider,
+    bool isOwnPosition,
+    PlayerRole? pinRole,
   }) onGpsPinTap,
 }) {
   String pinTitle(GroupGpsReading reading, PlayerRole role) {
@@ -1811,11 +1817,15 @@ void _addGpsAndTeamOverlays({
           color: seekerColor,
           onTap: () => onGpsPinTap(
             seekerGps.location,
+            positionProvider: () =>
+                controller.activeGame.lobby.seekerGroupGps?.location,
             title: pinTitle(seekerGps, PlayerRole.seeker),
             accent: seekerColor,
             updatedAt: seekerGps.updatedAt,
             updatedAtProvider: () =>
                 controller.activeGame.lobby.seekerGroupGps?.updatedAt,
+            isOwnPosition: false,
+            pinRole: PlayerRole.seeker,
           ),
         ),
       );
@@ -1829,11 +1839,15 @@ void _addGpsAndTeamOverlays({
           color: hiderColor,
           onTap: () => onGpsPinTap(
             hiderGps.location,
+            positionProvider: () =>
+                controller.activeGame.lobby.hiderGroupGps?.location,
             title: pinTitle(hiderGps, PlayerRole.hider),
             accent: hiderColor,
             updatedAt: hiderGps.updatedAt,
             updatedAtProvider: () =>
                 controller.activeGame.lobby.hiderGroupGps?.updatedAt,
+            isOwnPosition: false,
+            pinRole: PlayerRole.hider,
           ),
         ),
       );
@@ -1854,10 +1868,13 @@ void _addGpsAndTeamOverlays({
           behavior: HitTestBehavior.opaque,
           onTap: () => onGpsPinTap(
             controller.currentLocation!,
+            positionProvider: () => controller.currentLocation,
             title: 'Your Position (${controller.activeGame.role.label})',
             accent: dotAccent,
             updatedAt: controller.lastLocationFetchedAt,
             updatedAtProvider: () => controller.lastLocationFetchedAt,
+            isOwnPosition: true,
+            pinRole: controller.activeGame.role,
           ),
           child: Center(
             child: Container(

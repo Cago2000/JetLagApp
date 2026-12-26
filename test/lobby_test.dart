@@ -5263,6 +5263,329 @@ void main() {
 
       headlessOff.dispose();
     });
+
+    test(
+        'per-lobby Firebase URL autofills from Settings default, edits before Round 1 only, and ignores joiner default URL',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      const defaultHostUrl =
+          'https://host-default-rtdb.europe-west1.firebasedatabase.app';
+      const lobbyUrlA =
+          'https://lobby-a-rtdb.europe-west1.firebasedatabase.app';
+      const lobbyUrlB =
+          'https://lobby-b-rtdb.europe-west1.firebasedatabase.app';
+      const joinerDefaultUrl =
+          'https://joiner-personal-rtdb.europe-west1.firebasedatabase.app';
+      const newHostDefaultUrl =
+          'https://host-future-default-rtdb.europe-west1.firebasedatabase.app';
+
+      final dbsByHost = <String, _FakeFirebaseDb>{
+        Uri.parse(defaultHostUrl).host: _FakeFirebaseDb(),
+        Uri.parse(lobbyUrlA).host: _FakeFirebaseDb(),
+        Uri.parse(lobbyUrlB).host: _FakeFirebaseDb(),
+        Uri.parse(joinerDefaultUrl).host: _FakeFirebaseDb(),
+        Uri.parse(newHostDefaultUrl).host: _FakeFirebaseDb(),
+      };
+      MockClient makeMultiHostClient() => MockClient((req) async {
+            final db = dbsByHost[req.url.host];
+            if (db == null) {
+              return http.Response('Unknown host ${req.url.host}', 404);
+            }
+            final segs =
+                req.url.pathSegments.where((s) => s.isNotEmpty).toList();
+            if (segs.isNotEmpty && segs.last.endsWith('.json')) {
+              segs[segs.length - 1] =
+                  segs.last.substring(0, segs.last.length - 5);
+            }
+            if (req.method == 'PUT') {
+              db.write(segs, jsonDecode(req.body));
+              return http.Response(req.body, 200);
+            }
+            if (req.method == 'POST') {
+              final key = 'k${db._seq++}';
+              db.write([...segs, key], jsonDecode(req.body));
+              return http.Response(jsonEncode({'name': key}), 200);
+            }
+            if (req.method == 'DELETE') {
+              db.delete(segs);
+              return http.Response('null', 200);
+            }
+            if (req.method == 'GET') {
+              return http.Response(jsonEncode(db.read(segs)), 200);
+            }
+            return http.Response('Method Not Allowed', 405);
+          });
+
+      // 1. Host sets default Firebase URL in Settings -> new setup drafts autofill to it
+      final host = GameController(
+        storage: _MemoryStorageService()..saveDefaultRelayUrl(''),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: makeMultiHostClient()),
+        notificationService: _FakeNotificationService(),
+      );
+      await host.initialize();
+      await host.setDefaultRelayBaseUrl(defaultHostUrl);
+      expect(host.defaultRelayBaseUrl, defaultHostUrl);
+
+      await host.beginHostSetupDraft();
+      expect(host.lobby.relayBaseUrl, defaultHostUrl);
+
+      // 2. Host overrides lobby URL during setup without mutating Settings default
+      await host.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        5000,
+      );
+      await host.setStationSourceMode(StationSourceMode.custom);
+      await host.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await host.setDraftLobbyRelayBaseUrl('$lobbyUrlA/');
+      expect(host.lobby.relayBaseUrl, lobbyUrlA);
+      expect(host.defaultRelayBaseUrl, defaultHostUrl);
+
+      final openRes = await host.finishHostSetupAndOpenLobby(
+        roomCode: 'URLTST01',
+      );
+      await pumpEventQueue(times: 20);
+      expect(openRes.isSuccess, isTrue);
+      expect(host.lobby.relayBaseUrl, lobbyUrlA);
+      expect(host.defaultRelayBaseUrl, defaultHostUrl);
+      expect(host.isRelayUrlLocked, isFalse);
+      expect(
+        dbsByHost[Uri.parse(lobbyUrlA).host]!.data['rooms'],
+        isNotNull,
+      );
+
+      // 3. Changing Settings default URL after lobby is open does NOT alter the open lobby
+      await host.setDefaultRelayBaseUrl(newHostDefaultUrl);
+      expect(host.defaultRelayBaseUrl, newHostDefaultUrl);
+      expect(host.lobby.relayBaseUrl, lobbyUrlA);
+
+      // 4. Before Round 1 starts, Host edits the lobby URL to lobbyUrlB -> republishes to B, Settings default untouched
+      final changeRes = await host.changeHostRelayBaseUrl('$lobbyUrlB/.json');
+      expect(changeRes.isSuccess, isTrue);
+      expect(host.lobby.relayBaseUrl, lobbyUrlB);
+      expect(host.defaultRelayBaseUrl, newHostDefaultUrl);
+      expect(
+        dbsByHost[Uri.parse(lobbyUrlB).host]!.data['rooms'],
+        isNotNull,
+      );
+
+      // 5. Joiner with a DIFFERENT Settings default URL joins via host invite -> connects to lobbyUrlB only
+      final joinerWithDifferentDefault = GameController(
+        storage: _MemoryStorageService()..saveDefaultRelayUrl(''),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: makeMultiHostClient()),
+        notificationService: _FakeNotificationService(),
+      );
+      await joinerWithDifferentDefault.initialize();
+      await joinerWithDifferentDefault
+          .setDefaultRelayBaseUrl(joinerDefaultUrl);
+      expect(joinerWithDifferentDefault.defaultRelayBaseUrl, joinerDefaultUrl);
+
+      final invite = LobbyInvite(
+        roomCode: host.lobby.roomCode,
+        relayBaseUrl: host.lobby.relayBaseUrl,
+        lobbyName: host.activeGame.name,
+      );
+      final joinRes1 =
+          await joinerWithDifferentDefault.joinLobbyFromInvite(invite);
+      expect(joinRes1.isSuccess, isTrue);
+      expect(joinerWithDifferentDefault.lobby.relayBaseUrl, lobbyUrlB);
+      expect(joinerWithDifferentDefault.defaultRelayBaseUrl, joinerDefaultUrl);
+      expect(joinerWithDifferentDefault.isRelayUrlLocked, isTrue);
+      expect(
+        dbsByHost[Uri.parse(joinerDefaultUrl).host]!.data,
+        isEmpty,
+      );
+
+      // Non-host cannot change lobby Firebase URL
+      final nonHostChange = await joinerWithDifferentDefault
+          .changeHostRelayBaseUrl(joinerDefaultUrl);
+      expect(nonHostChange.isSuccess, isFalse);
+      expect(joinerWithDifferentDefault.lobby.relayBaseUrl, lobbyUrlB);
+
+      // Changing joiner's Settings default later never modifies their joined lobby
+      await joinerWithDifferentDefault.setDefaultRelayBaseUrl(defaultHostUrl);
+      expect(joinerWithDifferentDefault.defaultRelayBaseUrl, defaultHostUrl);
+      expect(joinerWithDifferentDefault.lobby.relayBaseUrl, lobbyUrlB);
+
+      // 6. Joiner with EMPTY Settings default URL also joins cleanly via host invite without mutating Settings default
+      final joinerWithEmptyDefault = GameController(
+        storage: _MemoryStorageService()..saveDefaultRelayUrl(''),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: makeMultiHostClient()),
+        notificationService: _FakeNotificationService(),
+      );
+      await joinerWithEmptyDefault.initialize();
+      expect(joinerWithEmptyDefault.defaultRelayBaseUrl, '');
+      final joinRes2 =
+          await joinerWithEmptyDefault.joinLobbyFromInvite(invite);
+      expect(joinRes2.isSuccess, isTrue);
+      expect(joinerWithEmptyDefault.lobby.relayBaseUrl, lobbyUrlB);
+      expect(joinerWithEmptyDefault.defaultRelayBaseUrl, '');
+
+      // 7. Once Round 1 starts, Host's lobby Firebase URL locks permanently for this game
+      await host.setRole(PlayerRole.hider);
+      final startRes = await host.startGameFromLobby();
+      expect(startRes.isSuccess, isTrue);
+      expect(host.hasFirstRoundStarted, isTrue);
+      expect(host.isRelayUrlLocked, isTrue);
+
+      final lockedChangeRes = await host.changeHostRelayBaseUrl(lobbyUrlA);
+      expect(lockedChangeRes.isSuccess, isFalse);
+      expect(host.lobby.relayBaseUrl, lobbyUrlB);
+
+      host.dispose();
+      joinerWithDifferentDefault.dispose();
+      joinerWithEmptyDefault.dispose();
+    });
+
+    test(
+        'timed curses sync expiresAtEpochMs, auto-clear on expiry, and notify Seekers without false Hider clear popups',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      const fbUrl =
+          'https://timed-curse-rtdb.europe-west1.firebasedatabase.app';
+      final db = _FakeFirebaseDb(expectedHost: Uri.parse(fbUrl).host);
+
+      final hiderNotifs = _FakeNotificationService();
+      final seekerNotifs = _FakeNotificationService();
+      final hider = GameController(
+        storage: _MemoryStorageService()..saveDefaultRelayUrl(fbUrl),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: db.createClient()),
+        notificationService: hiderNotifs,
+      );
+      final seeker = GameController(
+        storage: _MemoryStorageService()..saveDefaultRelayUrl(fbUrl),
+        locationService: _FakeLocationService(),
+        lobbySyncService: LobbySyncService(client: db.createClient()),
+        notificationService: seekerNotifs,
+      );
+      await hider.initialize();
+      await seeker.initialize();
+
+      await hider.setGameSize(GameSize.medium);
+      await hider.setPresetCircleGameArea(const GeoPoint(47.3769, 8.5417), 5000);
+      await hider.setStationSourceMode(StationSourceMode.custom);
+      await hider.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await hider.setRole(PlayerRole.hider);
+      await hider.finishHostSetupAndOpenLobby(roomCode: 'TMRCUR01');
+      await pumpEventQueue(times: 20);
+
+      await seeker.joinLobbyAndPullSetup('TMRCUR01', relayBaseUrl: fbUrl);
+      await seeker.setRole(PlayerRole.seeker);
+      await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      await hider.startGameFromLobby();
+      await hider.completeHidingTimerNow();
+      await hider.confirmHidingZoneAndStartPlaying(
+        station: const GeoPoint(47.3779, 8.5402),
+      );
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+
+      // 1. Hider plays Curse of the Gambler's Feet (Medium = 40 min) -> synced with timer to Seeker
+      final gamblerTpl = CardCatalog.curses.firstWhere(
+        (c) => c.id == 'curse_gambler',
+      );
+      await hider.addCardFromCatalog(gamblerTpl);
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+
+      expect(hider.activeGame.activeCurses.length, 1);
+      final hiderCurse = hider.activeGame.activeCurses.single;
+      expect(hiderCurse.hasTimer, isTrue);
+      expect(hiderCurse.durationMinutes, 40);
+      expect(hiderCurse.expiresAtEpochMs, isNotNull);
+
+      expect(seeker.activeGame.activeCurses.length, 1);
+      final seekerCurse = seeker.activeGame.activeCurses.single;
+      expect(seekerCurse.hasTimer, isTrue);
+      expect(seekerCurse.expiresAtEpochMs, hiderCurse.expiresAtEpochMs);
+      final cursePush = seekerNotifs.sent.lastWhere(
+        (n) => n.title == "Curse Played: Curse of the Gambler's Feet",
+      );
+      expect(cursePush.ongoing, isTrue);
+      expect(cursePush.autoCancel, isFalse);
+      expect(cursePush.countdownToEpochMs, seekerCurse.expiresAtEpochMs);
+
+      // 2. When timer reaches expiry on Seeker, it cancels the countdown push, auto-clears, and alerts Seeker once
+      final afterExpiry = DateTime.fromMillisecondsSinceEpoch(
+        seekerCurse.expiresAtEpochMs! + 1000,
+      );
+      await seeker.expireTimedCursesNow(now: afterExpiry);
+      expect(
+        seekerNotifs.cancelled,
+        contains(GameController.curseReceivedNotificationId(seekerCurse.id)),
+      );
+      expect(seeker.activeGame.activeCurses, isEmpty);
+      expect(seeker.activeGame.cards.single.wasAutoExpired, isTrue);
+      expect(seeker.pendingExpiredCurseAlerts.length, 1);
+      expect(
+        seeker.pendingExpiredCurseAlerts.single.name,
+        "Curse of the Gambler's Feet",
+      );
+      expect(
+        seekerNotifs.sent.any(
+          (n) =>
+              n.title == 'Curse Expired' &&
+              n.body.contains('no longer afflicted'),
+        ),
+        isTrue,
+      );
+
+      // Calling expire again does not duplicate alerts
+      await seeker.expireTimedCursesNow(now: afterExpiry);
+      expect(seeker.pendingExpiredCurseAlerts.length, 1);
+
+      // Hider polls auto-cleared curse -> disappears cleanly and ALSO receives Curse Expired alert (not manual Curse Cleared)
+      await hider.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(hider.activeGame.activeCurses, isEmpty);
+      expect(hider.pendingClearedCurseAlerts, isEmpty);
+      expect(hider.pendingExpiredCurseAlerts.length, 1);
+      expect(
+        hider.pendingExpiredCurseAlerts.single.name,
+        "Curse of the Gambler's Feet",
+      );
+      expect(
+        hiderNotifs.sent.any(
+          (n) =>
+              n.title == 'Curse Expired' &&
+              n.body.contains('has expired') &&
+              n.body.contains('Seekers are no longer afflicted'),
+        ),
+        isTrue,
+      );
+
+      // 3. Reverse race: Hider expires a 2nd timed curse first -> BOTH Hider and Seeker receive Curse Expired alert
+      final rightTurnTpl = CardCatalog.curses.firstWhere(
+        (c) => c.id == 'curse_right_turn',
+      );
+      await hider.addCardFromCatalog(rightTurnTpl);
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(seeker.activeGame.activeCurses.length, 1);
+      final rightTurn = hider.activeGame.activeCurses.single;
+
+      await hider.expireTimedCursesNow(
+        now: DateTime.fromMillisecondsSinceEpoch(
+          rightTurn.expiresAtEpochMs! + 1000,
+        ),
+      );
+      expect(hider.activeGame.activeCurses, isEmpty);
+      expect(
+        hider.pendingExpiredCurseAlerts
+            .any((c) => c.name == 'Curse of the Right Turn'),
+        isTrue,
+      );
+
+      await seeker.syncLobbyNow(fetchLocationFirst: false, forcePoll: true);
+      expect(seeker.activeGame.activeCurses, isEmpty);
+      expect(
+        seeker.pendingExpiredCurseAlerts
+            .any((c) => c.name == 'Curse of the Right Turn'),
+        isTrue,
+      );
+
+      hider.dispose();
+      seeker.dispose();
+    });
   });
 }
 

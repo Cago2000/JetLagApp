@@ -553,6 +553,42 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
       }
       return;
     }
+    if (payload.startsWith('expired:')) {
+      final curseId = payload.substring('expired:'.length);
+      final curse = _controller.activeGame.cards
+          .where((c) => c.id == curseId && c.type == DeckCardType.curse)
+          .firstOrNull;
+      if (curse != null && !_showingAlertPopup) {
+        if (_showingHome) {
+          setState(() => _showingHome = false);
+        }
+        _controller.dismissExpiredCurseAlert(curse.id);
+        _showingAlertPopup = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          final navCtx = _navigatorKey.currentContext;
+          if (navCtx == null || !mounted) {
+            _showingAlertPopup = false;
+            return;
+          }
+          try {
+            await showCurseExpiredPopup(
+              navCtx,
+              curse,
+              isHider: _controller.activeGame.role == PlayerRole.hider,
+            );
+          } finally {
+            _showingAlertPopup = false;
+            _maybeShowAlertPopup();
+          }
+        });
+        return;
+      }
+      _selectTab(2);
+      if (_showingHome) {
+        setState(() => _showingHome = false);
+      }
+      return;
+    }
     if (payload.startsWith('vetoed:')) {
       final qId = payload.substring('vetoed:'.length);
       final vetoed = _controller.activeGame.questions
@@ -612,7 +648,12 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
             if (isClearedCurse) {
               await showCurseClearedPopup(navCtx, curse);
             } else {
-              await showCurseReceivedPopup(navCtx, curse);
+              await showCurseReceivedPopup(
+                navCtx,
+                curse,
+                controller: _controller,
+                gameSize: _controller.activeGame.size,
+              );
             }
           } finally {
             _showingAlertPopup = false;
@@ -690,7 +731,28 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
       if (receivedCurse != null) {
         _controller.dismissSeekerCurseAlert(receivedCurse.id);
         _scheduleAlertPopup(
-          (ctx) => showCurseReceivedPopup(ctx, receivedCurse),
+          (ctx) => showCurseReceivedPopup(
+            ctx,
+            receivedCurse,
+            controller: _controller,
+            gameSize: _controller.activeGame.size,
+          ),
+        );
+        return;
+      }
+      final clearedCurse = _controller.pendingClearedCurseAlerts.firstOrNull;
+      if (clearedCurse != null) {
+        _controller.dismissClearedCurseAlert(clearedCurse.id);
+        _scheduleAlertPopup(
+          (ctx) => showCurseClearedPopup(ctx, clearedCurse),
+        );
+        return;
+      }
+      final expiredCurse = _controller.pendingExpiredCurseAlerts.firstOrNull;
+      if (expiredCurse != null) {
+        _controller.dismissExpiredCurseAlert(expiredCurse.id);
+        _scheduleAlertPopup(
+          (ctx) => showCurseExpiredPopup(ctx, expiredCurse, isHider: false),
         );
       }
       return;
@@ -736,6 +798,15 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
       _controller.dismissClearedCurseAlert(clearedCurse.id);
       _scheduleAlertPopup(
         (ctx) => showCurseClearedPopup(ctx, clearedCurse),
+      );
+      return;
+    }
+
+    final expiredCurse = _controller.pendingExpiredCurseAlerts.firstOrNull;
+    if (expiredCurse != null) {
+      _controller.dismissExpiredCurseAlert(expiredCurse.id);
+      _scheduleAlertPopup(
+        (ctx) => showCurseExpiredPopup(ctx, expiredCurse, isHider: true),
       );
     }
   }
@@ -849,8 +920,16 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
     switch (mode) {
       case AppThemeMode.light:
         final lightCs = ColorScheme.fromSeed(
-          seedColor: const Color(0xFF0F766E),
+          seedColor: const Color(0xFF0D5C54),
           brightness: Brightness.light,
+        ).copyWith(
+          primary: const Color(0xFF0B5D56),
+          onPrimary: Colors.white,
+          primaryContainer: const Color(0xFFCDE6E2),
+          onPrimaryContainer: const Color(0xFF073632),
+          secondary: const Color(0xFF3A5F5A),
+          secondaryContainer: const Color(0xFFD7E8E5),
+          onSecondaryContainer: const Color(0xFF10312D),
         );
         return ThemeData(
           colorScheme: lightCs,

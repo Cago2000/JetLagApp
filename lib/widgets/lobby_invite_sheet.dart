@@ -19,7 +19,7 @@ LobbyInvite buildLobbyInviteForController(GameController controller) {
   final rawRelay = lobby.relayBaseUrl.trim();
   final relay = (rawRelay.isNotEmpty
           ? rawRelay
-          : controller.defaultRelayBaseUrl.trim())
+          : (lobby.isHost ? controller.defaultRelayBaseUrl.trim() : ''))
       .replaceAll(RegExp(r'/+$'), '');
   return LobbyInvite(
     roomCode: lobby.roomCode,
