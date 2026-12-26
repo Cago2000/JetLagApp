@@ -8,6 +8,7 @@ import 'package:jetlag_app/models/geo_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
 import 'package:jetlag_app/models/station_models.dart';
 import 'package:jetlag_app/services/location_service.dart';
+import 'package:jetlag_app/services/region_search_service.dart';
 import 'package:jetlag_app/services/train_station_service.dart';
 import 'package:jetlag_app/state/game_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -672,6 +673,308 @@ void main() {
             .length,
         2,
       );
+
+      controller.dispose();
+    });
+  });
+
+  group('Public transit rail tracks', () {
+    test('buildRailTracksOverpassQuery enforces passenger route split and tram rule', () {
+      final railOnlyQuery = TrainStationService.buildRailTracksOverpassQuery(
+        [squareArea],
+        filter: StationCategoryFilter.railOnly,
+      )!;
+      expect(railOnlyQuery, contains('rel["type"="route"]["route"="train"]'));
+      expect(railOnlyQuery, contains('["railway"="rail"]'));
+      expect(railOnlyQuery, contains('freight|industrial|military|tourism'));
+      expect(railOnlyQuery, contains('yard|siding|spur|crossover'));
+      expect(railOnlyQuery, contains('["passenger"!="no"]'));
+      expect(railOnlyQuery, isNot(contains('tram')));
+      expect(railOnlyQuery, isNot(contains('light_rail')));
+
+      final lightOnlyQuery = TrainStationService.buildRailTracksOverpassQuery(
+        [squareArea],
+        filter: StationCategoryFilter.subwayAndLightRailOnly,
+      )!;
+      expect(
+        lightOnlyQuery,
+        contains('rel["type"="route"]["route"~"^(light_rail|subway|monorail|tram)\$"]'),
+      );
+      expect(lightOnlyQuery, isNot(contains('["route"="train"]')));
+
+      final allQuery = TrainStationService.buildRailTracksOverpassQuery(
+        [squareArea],
+        filter: StationCategoryFilter.all,
+      )!;
+      expect(allQuery, contains('->.train_ways;'));
+      expect(allQuery, contains('->.lr_ways;'));
+      expect(allQuery, contains('(.train_ways;.lr_ways;);'));
+    });
+
+    test(
+        'parseOverpassRailResponse drops freight/industrial/yards, clips to region, stitches ways, and filters trams',
+        () {
+      final decoded = {
+        'elements': [
+          // Two connected passenger heavy-rail ways inside squareArea -> should stitch into 1 track
+          {
+            'type': 'way',
+            'id': 1,
+            'tags': {'railway': 'rail', 'usage': 'main'},
+            'geometry': [
+              {'lat': 47.360, 'lon': 8.510},
+              {'lat': 47.375, 'lon': 8.530},
+            ],
+          },
+          {
+            'type': 'way',
+            'id': 2,
+            'tags': {'railway': 'rail', 'usage': 'main'},
+            'geometry': [
+              {'lat': 47.375, 'lon': 8.530},
+              {'lat': 47.390, 'lon': 8.555},
+            ],
+          },
+          // Freight / industrial / shunting yard / passenger=no -> all excluded
+          {
+            'type': 'way',
+            'id': 3,
+            'tags': {'railway': 'rail', 'usage': 'freight'},
+            'geometry': [
+              {'lat': 47.365, 'lon': 8.520},
+              {'lat': 47.385, 'lon': 8.540},
+            ],
+          },
+          {
+            'type': 'way',
+            'id': 4,
+            'tags': {'railway': 'rail', 'usage': 'industrial'},
+            'geometry': [
+              {'lat': 47.366, 'lon': 8.521},
+              {'lat': 47.386, 'lon': 8.541},
+            ],
+          },
+          {
+            'type': 'way',
+            'id': 5,
+            'tags': {'railway': 'rail', 'service': 'yard'},
+            'geometry': [
+              {'lat': 47.367, 'lon': 8.522},
+              {'lat': 47.387, 'lon': 8.542},
+            ],
+          },
+          {
+            'type': 'way',
+            'id': 6,
+            'tags': {'railway': 'rail', 'passenger': 'no'},
+            'geometry': [
+              {'lat': 47.368, 'lon': 8.523},
+              {'lat': 47.388, 'lon': 8.543},
+            ],
+          },
+          // Tram line inside squareArea -> included ONLY when light rail is included
+          {
+            'type': 'way',
+            'id': 7,
+            'tags': {'railway': 'tram'},
+            'geometry': [
+              {'lat': 47.370, 'lon': 8.540},
+              {'lat': 47.380, 'lon': 8.545},
+            ],
+          },
+          // Track completely outside squareArea -> clipped out
+          {
+            'type': 'way',
+            'id': 8,
+            'tags': {'railway': 'rail', 'usage': 'main'},
+            'geometry': [
+              {'lat': 47.550, 'lon': 8.700},
+              {'lat': 47.560, 'lon': 8.720},
+            ],
+          },
+        ],
+      };
+
+      final railOnly = TrainStationService.parseOverpassRailResponse(
+        decoded,
+        regionPolygons: [squareArea],
+        filter: StationCategoryFilter.railOnly,
+      );
+      expect(railOnly.length, 1);
+      expect(railOnly.single.category, RailTrackCategory.heavyRail);
+      expect(railOnly.single.points.first.latitude, closeTo(47.360, 1e-4));
+      expect(railOnly.single.points.last.latitude, closeTo(47.390, 1e-4));
+
+      final withLightAndTram = TrainStationService.parseOverpassRailResponse(
+        decoded,
+        regionPolygons: [squareArea],
+        filter: StationCategoryFilter.all,
+      );
+      expect(withLightAndTram.length, 2);
+      expect(
+        withLightAndTram
+            .where((t) => t.category == RailTrackCategory.heavyRail)
+            .length,
+        1,
+      );
+      expect(
+        withLightAndTram
+            .where((t) => t.category == RailTrackCategory.lightRail)
+            .length,
+        1,
+      );
+    });
+
+    test(
+        'loadSelectedRegionData includes trams only with light rail, caches selectively, and lazy-loads on toggle',
+        () async {
+      var railApiCalls = 0;
+      final mockClient = MockClient((request) async {
+        final query = request.method == 'POST'
+            ? (request.bodyFields['data'] ?? '')
+            : (request.url.queryParameters['data'] ?? '');
+        if (query.contains('node["railway"="station"]')) {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'elements': [
+                  {
+                    'type': 'node',
+                    'id': 101,
+                    'lat': 47.3779,
+                    'lon': 8.5402,
+                    'tags': {'name': 'Zurich HB', 'railway': 'station'},
+                  },
+                  {
+                    'type': 'node',
+                    'id': 201,
+                    'lat': 47.3780,
+                    'lon': 8.5420,
+                    'tags': {
+                      'name': 'Central Tram/Light Rail',
+                      'railway': 'station',
+                      'station': 'light_rail',
+                    },
+                  },
+                ],
+              }),
+            ),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        railApiCalls++;
+        final elements = <Map<String, dynamic>>[];
+        if (query.contains('["route"="train"]')) {
+          elements.add({
+            'type': 'way',
+            'id': 501,
+            'tags': {'railway': 'rail'},
+            'geometry': [
+              {'lat': 47.365, 'lon': 8.525},
+              {'lat': 47.385, 'lon': 8.555},
+            ],
+          });
+        }
+        if (query.contains('tram')) {
+          elements.add({
+            'type': 'way',
+            'id': 502,
+            'tags': {'railway': 'tram'},
+            'geometry': [
+              {'lat': 47.370, 'lon': 8.538},
+              {'lat': 47.382, 'lon': 8.546},
+            ],
+          });
+        }
+        return http.Response.bytes(
+          utf8.encode(jsonEncode({'elements': elements})),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final controller = GameController(
+        locationService: _FakeLocationService(),
+        stationService: TrainStationService(client: mockClient),
+      );
+      await controller.initialize();
+      await controller.applyRegionPlace(
+        RegionPlace(
+          id: 'rel_zurich',
+          name: 'Zurich',
+          displayName: 'Zurich',
+          placeType: 'city',
+          center: center,
+          boundaryPolygon: squareArea,
+          hasExactPolygon: true,
+        ),
+      );
+
+      // 1. Load Train Stations + Rail Lines WITHOUT Subway & Light Rail -> heavy rail only, NO trams
+      final resHeavy = await controller.loadSelectedRegionData(
+        includeStations: true,
+        includeSubwayAndLightRail: false,
+        includeRailLines: true,
+      );
+      expect(resHeavy.errors, isEmpty);
+      expect(resHeavy.railTracksFetched, 1);
+      expect(controller.activeGame.showRailsOnMap, isTrue);
+      expect(controller.activeGame.hasHeavyRailTracks, isTrue);
+      expect(controller.activeGame.hasLightRailTracks, isFalse);
+      expect(controller.activeGame.visibleRailTracks.length, 1);
+      expect(railApiCalls, 1);
+
+      // 2. Now also load Subway & Light Rail + Rail Lines -> fetches light rail/trams too
+      final resWithLight = await controller.loadSelectedRegionData(
+        includeStations: true,
+        includeSubwayAndLightRail: true,
+        includeRailLines: true,
+      );
+      expect(resWithLight.errors, isEmpty);
+      expect(controller.activeGame.hasHeavyRailTracks, isTrue);
+      expect(controller.activeGame.hasLightRailTracks, isTrue);
+      expect(controller.activeGame.visibleRailTracks.length, 2);
+      expect(railApiCalls, 2);
+
+      // 3. Re-select cached Zurich in a fresh game: load Train Stations ONLY, then toggle rails ON
+      // -> restores ONLY heavy rail from cache (0 Overpass calls, NO trams!)
+      await controller.createGame(
+        name: 'Heavy Only Game',
+        size: GameSize.medium,
+      );
+      await controller.applyRegionPlace(
+        RegionPlace(
+          id: 'rel_zurich',
+          name: 'Zurich',
+          displayName: 'Zurich',
+          placeType: 'city',
+          center: center,
+          boundaryPolygon: squareArea,
+          hasExactPolygon: true,
+        ),
+      );
+      await controller.loadSelectedRegionData(
+        includeStations: true,
+        includeSubwayAndLightRail: false,
+        includeRailLines: false,
+      );
+      expect(controller.activeGame.railTracks, isEmpty);
+      expect(controller.activeGame.showRailsOnMap, isFalse);
+
+      final callsBeforeToggle = railApiCalls;
+      await controller.setShowRailsOnMap(true);
+      expect(railApiCalls, callsBeforeToggle); // restored from local region cache!
+      expect(controller.activeGame.showRailsOnMap, isTrue);
+      expect(controller.activeGame.hasHeavyRailTracks, isTrue);
+      expect(controller.activeGame.hasLightRailTracks, isFalse);
+      expect(controller.activeGame.visibleRailTracks.length, 1);
+
+      // Compact JSON round-trip check
+      final serialized = controller.activeGame.railTracks.first.toJson();
+      final roundTripped = RailTrack.fromJson(serialized);
+      expect(roundTripped.category, RailTrackCategory.heavyRail);
+      expect(roundTripped.points.length, 2);
 
       controller.dispose();
     });

@@ -224,6 +224,22 @@ class MapVisualSettingsSection extends StatelessWidget {
           value: game.showStationHidingZones,
           onChanged: controller.setShowStationHidingZones,
         ),
+        SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Rail Lines'),
+          subtitle: controller.isFetchingRailTracks
+              ? const Text('Loading public transit rails...')
+              : (controller.railTrackFetchError != null
+                  ? Text(
+                      controller.railTrackFetchError!,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    )
+                  : null),
+          value: game.showRailsOnMap,
+          onChanged: controller.setShowRailsOnMap,
+        ),
       ],
     );
   }

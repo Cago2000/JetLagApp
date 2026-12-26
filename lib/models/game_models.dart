@@ -210,6 +210,7 @@ class JetLagGame {
     this.customStations = const [],
     this.showStationsOnMap = true,
     this.showStationHidingZones = false,
+    this.showRailsOnMap = false,
     this.stationsFetchedAt,
     this.isSetupComplete = false,
     this.phase = GamePhase.setup,
@@ -218,6 +219,7 @@ class JetLagGame {
     this.cities = const [],
     this.districts = const [],
     this.waterFeatures = const [],
+    this.railTracks = const [],
     this.elevationGrid,
     this.cachedLandmarks = const {},
       this.lobby = const GameLobbyState(),
@@ -264,6 +266,7 @@ class JetLagGame {
   final List<TrainStation> customStations;
   final bool showStationsOnMap;
   final bool showStationHidingZones;
+  final bool showRailsOnMap;
   final DateTime? stationsFetchedAt;
   final bool isSetupComplete;
   final GamePhase phase;
@@ -272,6 +275,7 @@ class JetLagGame {
   final List<DistrictBoundary> cities;
   final List<DistrictBoundary> districts;
   final List<WaterFeature> waterFeatures;
+  final List<RailTrack> railTracks;
   final ElevationGrid? elevationGrid;
   final Map<String, List<LandmarkPin>> cachedLandmarks;
   final GameLobbyState lobby;
@@ -658,6 +662,34 @@ class JetLagGame {
         StationSourceMode.both => [...apiStations, ...customStations],
       };
 
+  bool get hasRailTracks => railTracks.isNotEmpty;
+
+  bool get hasHeavyRailTracks =>
+      railTracks.any((t) => t.category == RailTrackCategory.heavyRail);
+
+  bool get hasLightRailTracks =>
+      railTracks.any((t) => t.category == RailTrackCategory.lightRail);
+
+  /// Public-transit rail polylines to draw on the map.
+  ///
+  /// Trams and light-rail tracks are only displayed when subway/light-rail
+  /// stations are included in the game (never when only heavy rail stations are
+  /// loaded).
+  List<RailTrack> get visibleRailTracks {
+    if (!showRailsOnMap || railTracks.isEmpty) return const [];
+    final hasLightRailStations =
+        apiStations.any((s) => s.isSubwayOrLightRail);
+    final hasHeavyRailStations =
+        apiStations.any((s) => !s.isSubwayOrLightRail);
+    if (hasHeavyRailStations && !hasLightRailStations) {
+      return [
+        for (final t in railTracks)
+          if (t.category == RailTrackCategory.heavyRail) t,
+      ];
+    }
+    return railTracks;
+  }
+
   /// All outer polygon rings that form the active play region.
   /// When an aggregate region (e.g. Ruhrgebiet) has constituent city polygons
   /// loaded in [cities], uses those constituent city polygons instead of a
@@ -723,6 +755,7 @@ class JetLagGame {
     List<TrainStation>? customStations,
     bool? showStationsOnMap,
     bool? showStationHidingZones,
+    bool? showRailsOnMap,
     DateTime? stationsFetchedAt,
     bool clearStationsFetchedAt = false,
     bool? isSetupComplete,
@@ -732,6 +765,7 @@ class JetLagGame {
     List<DistrictBoundary>? cities,
     List<DistrictBoundary>? districts,
     List<WaterFeature>? waterFeatures,
+    List<RailTrack>? railTracks,
     ElevationGrid? elevationGrid,
     bool clearElevationGrid = false,
     Map<String, List<LandmarkPin>>? cachedLandmarks,
@@ -778,6 +812,7 @@ class JetLagGame {
         showStationsOnMap: showStationsOnMap ?? this.showStationsOnMap,
         showStationHidingZones:
             showStationHidingZones ?? this.showStationHidingZones,
+        showRailsOnMap: showRailsOnMap ?? this.showRailsOnMap,
         stationsFetchedAt: clearStationsFetchedAt
             ? null
             : (stationsFetchedAt ?? this.stationsFetchedAt),
@@ -788,6 +823,7 @@ class JetLagGame {
         cities: cities ?? this.cities,
         districts: districts ?? this.districts,
         waterFeatures: waterFeatures ?? this.waterFeatures,
+        railTracks: railTracks ?? this.railTracks,
         elevationGrid: clearElevationGrid
             ? null
             : (elevationGrid ?? this.elevationGrid),
@@ -839,6 +875,7 @@ class JetLagGame {
         'customStations': customStations.map((s) => s.toJson()).toList(),
         'showStationsOnMap': showStationsOnMap,
         'showStationHidingZones': showStationHidingZones,
+        if (showRailsOnMap) 'showRailsOnMap': true,
         'stationsFetchedAt': stationsFetchedAt?.toIso8601String(),
         'isSetupComplete': isSetupComplete,
         'phase': phase.name,
@@ -849,6 +886,8 @@ class JetLagGame {
         'districts': districts.map((d) => d.toJson()).toList(),
         if (waterFeatures.isNotEmpty)
           'waterFeatures': waterFeatures.map((w) => w.toJson()).toList(),
+        if (railTracks.isNotEmpty)
+          'railTracks': railTracks.map((t) => t.toJson()).toList(),
         if (elevationGrid != null && elevationGrid!.isValid)
           'elevationGrid': elevationGrid!.toJson(),
         'cachedLandmarks': cachedLandmarks.map(
@@ -968,6 +1007,7 @@ class JetLagGame {
           .toList(),
       showStationsOnMap: json['showStationsOnMap'] as bool? ?? true,
       showStationHidingZones: json['showStationHidingZones'] as bool? ?? false,
+      showRailsOnMap: json['showRailsOnMap'] as bool? ?? false,
       stationsFetchedAt: json['stationsFetchedAt'] != null
           ? DateTime.tryParse(json['stationsFetchedAt'] as String)
           : null,
@@ -985,6 +1025,11 @@ class JetLagGame {
           .whereType<Map<String, dynamic>>()
           .map(WaterFeature.fromJson)
           .where((w) => w.polylines.isNotEmpty)
+          .toList(),
+      railTracks: (json['railTracks'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(RailTrack.fromJson)
+          .where((t) => t.points.length >= 2)
           .toList(),
       elevationGrid: ElevationGrid.fromJson(
         json['elevationGrid'] as Map<String, dynamic>?,

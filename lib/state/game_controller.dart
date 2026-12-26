@@ -72,6 +72,7 @@ class RegionDataLoadResult {
   const RegionDataLoadResult({
     this.stationsFetched,
     this.subwayLightRailFetched,
+    this.railTracksFetched,
     this.districtsFetched,
     this.landmarkResults = const {},
     this.errors = const [],
@@ -79,6 +80,7 @@ class RegionDataLoadResult {
 
   final int? stationsFetched;
   final int? subwayLightRailFetched;
+  final int? railTracksFetched;
   final int? districtsFetched;
   final Map<MeasuringCategory, LandmarkFetchResult> landmarkResults;
   final List<String> errors;
@@ -162,10 +164,12 @@ abstract class _GameControllerBase extends ChangeNotifier {
   DateTime? _lastGpsPersistAt;
   bool _fgsLocationPermSynced = false;
 
-  // Train station fetching state
+  // Train station & rail track fetching state
   bool _isFetchingStations = false;
   String? _stationFetchError;
   bool _includeSubwayAndLightRail = false;
+  bool _isFetchingRailTracks = false;
+  String? _railTrackFetchError;
 
   // City / region search state
   static const List<String> defaultRecentCities = [
@@ -974,6 +978,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   bool get isLoadingRegionData =>
       _isLoadingRegionData ||
       _isFetchingStations ||
+      _isFetchingRailTracks ||
       _isFetchingDistricts ||
       _isFetchingLandmarks;
   String? get regionDataCurrentAspect => _regionDataCurrentAspect;
@@ -981,9 +986,11 @@ abstract class _GameControllerBase extends ChangeNotifier {
       _regionDataLoadStatus ??
       (_isFetchingStations
           ? 'Loading Train Stations...'
-          : _isFetchingDistricts
-              ? 'Loading Districts...'
-              : _landmarkFetchStatus);
+          : _isFetchingRailTracks
+              ? 'Loading Rail Lines...'
+              : _isFetchingDistricts
+                  ? 'Loading Districts...'
+                  : _landmarkFetchStatus);
   List<String> get regionDataLoadErrors =>
       List.unmodifiable(_regionDataLoadErrors);
   List<CachedRegionData> get cachedRegions =>
@@ -998,11 +1005,31 @@ abstract class _GameControllerBase extends ChangeNotifier {
       _activeGame.apiStations.any((s) => s.isSubwayOrLightRail) ||
       _loadedEmptyRegionAspects.contains('Subway & Light Rail');
 
+  bool get isHeavyRailTracksLoadedForRegion =>
+      _activeGame.hasHeavyRailTracks ||
+      _loadedEmptyRegionAspects.contains('Rail Lines (Heavy)');
+
+  bool get isLightRailTracksLoadedForRegion =>
+      _activeGame.hasLightRailTracks ||
+      _loadedEmptyRegionAspects.contains('Rail Lines (Light)');
+
+  bool isRailLinesLoadedForRegion({
+    bool includeHeavy = true,
+    bool includeLight = false,
+  }) {
+    final needHeavy = includeHeavy || !includeLight;
+    if (needHeavy && !isHeavyRailTracksLoadedForRegion) return false;
+    if (includeLight && !isLightRailTracksLoadedForRegion) return false;
+    return true;
+  }
+
   int get railStationCount =>
       _activeGame.apiStations.where((s) => !s.isSubwayOrLightRail).length;
 
   int get subwayLightRailStationCount =>
       _activeGame.apiStations.where((s) => s.isSubwayOrLightRail).length;
+
+  int get railTrackCount => _activeGame.railTracks.length;
 
   bool get isDistrictsLoadedForRegion =>
       _activeGame.districts.isNotEmpty ||
@@ -1179,6 +1206,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
   bool get isFetchingStations => _isFetchingStations;
   String? get stationFetchError => _stationFetchError;
   bool get includeSubwayAndLightRail => _includeSubwayAndLightRail;
+  bool get isFetchingRailTracks => _isFetchingRailTracks;
+  String? get railTrackFetchError => _railTrackFetchError;
 
   bool get isSearchingRegions => _isSearchingRegions;
   bool get isFetchingDistricts => _isFetchingDistricts;
@@ -1660,6 +1689,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   Future<RegionDataLoadResult> loadSelectedRegionData({
     bool includeStations = false,
     bool includeSubwayAndLightRail = false,
+    bool includeRailLines = false,
     bool includeDistricts = false,
     List<MeasuringCategory> landmarkCategories = const [],
     bool onlyMissing = true,

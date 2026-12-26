@@ -393,6 +393,7 @@ class _CachedRegionCard extends StatelessWidget {
       if (region.landmarkCount > 0) '${region.landmarkCount} landmarks',
       if (region.waterFeatures.isNotEmpty)
         '${region.waterFeatures.length} water',
+      if (region.railTracks.isNotEmpty) '${region.railTracks.length} rail lines',
       if (region.elevationGrid != null) 'Elevation',
     ];
     return parts.isEmpty ? 'Region boundary only' : parts.join(' • ');
@@ -667,6 +668,33 @@ class _CachedRegionCard extends StatelessWidget {
                       controller.deleteCachedWaterFeature(region.id, i),
                 );
               },
+            ),
+          if (region.railTracks.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Row(
+                children: [
+                  const Icon(Icons.directions_railway, size: 17),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Rail Lines (${region.railTracks.length} segments)',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.red.shade400,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: () =>
+                        controller.clearCachedRegionRailTracks(region.id),
+                    child: const Text('Delete'),
+                  ),
+                ],
+              ),
             ),
           if (region.elevationGrid != null)
             Padding(

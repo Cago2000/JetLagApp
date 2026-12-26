@@ -269,5 +269,67 @@ void main() {
 
       mapController.dispose();
     });
+
+    testWidgets(
+        'FastRailTracksScene and FastRailTracksLayer batch heavy and light rail tracks cleanly under rotation',
+        (tester) async {
+      final tracks = [
+        const RailTrack(
+          category: RailTrackCategory.heavyRail,
+          points: [
+            GeoPoint(51.44, 6.96),
+            GeoPoint(51.45, 7.01),
+            GeoPoint(51.46, 7.06),
+          ],
+        ),
+        const RailTrack(
+          category: RailTrackCategory.lightRail,
+          points: [
+            GeoPoint(51.445, 7.00),
+            GeoPoint(51.455, 7.015),
+          ],
+        ),
+      ];
+
+      final scene = FastRailTracksScene.build(
+        crs: const Epsg3857(),
+        tracks: tracks,
+      );
+      expect(scene.isEmpty, isFalse);
+      expect(scene.heavyRailSegmentCount, 1);
+      expect(scene.lightRailSegmentCount, 1);
+
+      final mapController = MapController();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 600,
+              child: FlutterMap(
+                mapController: mapController,
+                options: const MapOptions(
+                  initialCenter: LatLng(51.45, 7.01),
+                  initialZoom: 12.0,
+                  initialRotation: 30.0,
+                ),
+                children: [
+                  FastRailTracksLayer(tracks: tracks),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(FastRailTracksLayer), findsOneWidget);
+
+      mapController.move(const LatLng(51.46, 7.03), 13.5);
+      await tester.pump();
+      mapController.rotate(60.0);
+      await tester.pump();
+
+      mapController.dispose();
+    });
   });
 }

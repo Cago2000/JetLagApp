@@ -106,3 +106,16 @@ install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
+
+# Package Release bundles automatically into the tracked releases/ folder.
+get_filename_component(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+set(RELEASES_DIR "${REPO_ROOT}/releases")
+install(CODE "
+  if(CMAKE_INSTALL_CONFIG_NAME MATCHES \"^[Rr][Ee][Ll][Ee][Aa][Ss][Ee]$\")
+    file(MAKE_DIRECTORY \"${RELEASES_DIR}\")
+    execute_process(
+      COMMAND \"${CMAKE_COMMAND}\" -E tar cf \"${RELEASES_DIR}/jetlag-app-windows-release.zip\" --format=zip .
+      WORKING_DIRECTORY \"\${CMAKE_INSTALL_PREFIX}\"
+    )
+  endif()
+" COMPONENT Runtime)

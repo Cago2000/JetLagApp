@@ -2008,6 +2008,10 @@ mixin _GameControllerLobby on _GameControllerBase {
           runLastStartedAtEpochMs: _activeGame.runLastStartedAtEpochMs,
           vetoTokens: _activeGame.vetoTokens,
           randomizeTokens: _activeGame.randomizeTokens,
+          railTracks: shared.railTracks.isNotEmpty
+              ? shared.railTracks
+              : _activeGame.railTracks,
+          showRailsOnMap: _activeGame.showRailsOnMap,
         );
         nextLobby = _activeGame.lobby;
         forceRecompute = true;
