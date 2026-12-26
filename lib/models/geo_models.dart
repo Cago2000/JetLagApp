@@ -190,6 +190,63 @@ class WaterFeature {
       );
 }
 
+/// Category of a public-transit rail track rendered on the map.
+enum RailTrackCategory {
+  /// Heavy passenger rail (`route=train`: ICE, IC, RE, RB, S-Bahn, commuter).
+  heavyRail('Rail'),
+
+  /// Urban light rail, subway/metro, monorail, and tram
+  /// (`route=light_rail|subway|monorail|tram`).
+  lightRail('Light Rail & Tram');
+
+  const RailTrackCategory(this.label);
+  final String label;
+}
+
+/// A simplified public-transit rail polyline cached locally for a region.
+class RailTrack {
+  const RailTrack({
+    required this.category,
+    required this.points,
+  });
+
+  final RailTrackCategory category;
+  final List<GeoPoint> points;
+
+  Map<String, dynamic> toJson() => {
+        'c': category == RailTrackCategory.lightRail ? 'l' : 'h',
+        'p': [
+          for (final p in points)
+            [
+              double.parse(p.latitude.toStringAsFixed(5)),
+              double.parse(p.longitude.toStringAsFixed(5)),
+            ],
+        ],
+      };
+
+  factory RailTrack.fromJson(Map<String, dynamic> json) {
+    final rawCat = (json['c'] ?? json['category'])?.toString() ?? 'h';
+    final category =
+        (rawCat == 'l' || rawCat == RailTrackCategory.lightRail.name)
+            ? RailTrackCategory.lightRail
+            : RailTrackCategory.heavyRail;
+    final rawPts = (json['p'] ?? json['points']) as List<dynamic>? ?? const [];
+    final parsed = <GeoPoint>[];
+    for (final item in rawPts) {
+      if (item is List<dynamic> && item.length >= 2) {
+        final lat = (item[0] as num?)?.toDouble();
+        final lng = (item[1] as num?)?.toDouble();
+        if (lat != null && lng != null) {
+          parsed.add(GeoPoint(lat, lng));
+        }
+      } else if (item is Map<String, dynamic>) {
+        parsed.add(GeoPoint.fromJson(item));
+      }
+    }
+    return RailTrack(category: category, points: parsed);
+  }
+}
+
 /// Compact elevation grid (rounded integer meters above sea level) covering the
 /// game area bounding box, used for Measuring: Sea Level map contour clipping.
 ///

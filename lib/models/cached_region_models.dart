@@ -14,6 +14,7 @@ class CachedRegionData {
     this.cities = const [],
     this.landmarks = const {},
     this.waterFeatures = const [],
+    this.railTracks = const [],
     this.elevationGrid,
   });
 
@@ -27,6 +28,7 @@ class CachedRegionData {
   final List<DistrictBoundary> cities;
   final Map<String, List<LandmarkPin>> landmarks;
   final List<WaterFeature> waterFeatures;
+  final List<RailTrack> railTracks;
   final ElevationGrid? elevationGrid;
 
   bool get isCityPlace {
@@ -43,6 +45,7 @@ class CachedRegionData {
       cities.length +
       landmarkCount +
       waterFeatures.length +
+      railTracks.length +
       (elevationGrid != null ? 1 : 0);
 
   bool get hasLoadedData => totalItemCount > 0;
@@ -58,6 +61,7 @@ class CachedRegionData {
     List<DistrictBoundary>? cities,
     Map<String, List<LandmarkPin>>? landmarks,
     List<WaterFeature>? waterFeatures,
+    List<RailTrack>? railTracks,
     ElevationGrid? elevationGrid,
     bool clearElevationGrid = false,
   }) =>
@@ -72,6 +76,7 @@ class CachedRegionData {
         cities: cities ?? this.cities,
         landmarks: landmarks ?? this.landmarks,
         waterFeatures: waterFeatures ?? this.waterFeatures,
+        railTracks: railTracks ?? this.railTracks,
         elevationGrid:
             clearElevationGrid ? null : (elevationGrid ?? this.elevationGrid),
       );
@@ -89,6 +94,8 @@ class CachedRegionData {
           (key, pins) => MapEntry(key, pins.map((p) => p.toJson()).toList()),
         ),
         'waterFeatures': waterFeatures.map((w) => w.toJson()).toList(),
+        if (railTracks.isNotEmpty)
+          'railTracks': railTracks.map((t) => t.toJson()).toList(),
         if (elevationGrid != null) 'elevationGrid': elevationGrid!.toJson(),
       };
 
@@ -130,6 +137,11 @@ class CachedRegionData {
       waterFeatures: (json['waterFeatures'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(WaterFeature.fromJson)
+          .toList(),
+      railTracks: (json['railTracks'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(RailTrack.fromJson)
+          .where((t) => t.points.length >= 2)
           .toList(),
       elevationGrid: rawElev is Map<String, dynamic>
           ? ElevationGrid.fromJson(rawElev)

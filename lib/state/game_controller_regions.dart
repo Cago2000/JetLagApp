@@ -145,6 +145,7 @@ mixin _GameControllerRegions on _GameControllerBase {
 
   void _resetRegionLoadTracking() {
     _stationsNeedsReload = false;
+    _railTrackFetchError = null;
     _loadedEmptyRegionAspects.clear();
     _regionDataLoadErrors = const [];
   }
@@ -158,6 +159,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         selectedRegions: const [],
         cachedLandmarks: const {},
         waterFeatures: const [],
+        railTracks: const [],
         clearElevationGrid: true,
       ),
       recompute: true,
@@ -177,6 +179,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         selectedRegions: const [],
         cachedLandmarks: const {},
         waterFeatures: const [],
+        railTracks: const [],
         clearElevationGrid: true,
       ),
       recompute: true,
@@ -195,6 +198,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         selectedRegions: const [],
         cachedLandmarks: const {},
         waterFeatures: const [],
+        railTracks: const [],
         clearElevationGrid: true,
       ),
       recompute: true,
@@ -274,6 +278,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         apiStations: const [],
         cachedLandmarks: const {},
         waterFeatures: const [],
+        railTracks: const [],
         clearElevationGrid: true,
         clearStationsFetchedAt: true,
       ),
@@ -332,6 +337,7 @@ mixin _GameControllerRegions on _GameControllerBase {
     List<DistrictBoundary>? cities,
     Map<String, List<LandmarkPin>>? cachedLandmarks,
     List<WaterFeature>? waterFeatures,
+    List<RailTrack>? railTracks,
   }) async {
     await _updateActiveGame(
       _activeGame.copyWith(
@@ -340,6 +346,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         cities: cities,
         cachedLandmarks: cachedLandmarks,
         waterFeatures: waterFeatures,
+        railTracks: railTracks,
       ),
       recompute: cities != null,
     );
@@ -390,6 +397,20 @@ mixin _GameControllerRegions on _GameControllerBase {
             )
             .toList();
 
+    final filteredRailTracks = remainingPolys.isEmpty
+        ? const <RailTrack>[]
+        : _activeGame.railTracks
+            .where(
+              (t) =>
+                  t.points.isNotEmpty &&
+                  t.points.any(
+                    (pt) => remainingPolys.any(
+                      (poly) => MapGeometryEngine.isPointInRing(pt, poly),
+                    ),
+                  ),
+            )
+            .toList();
+
     _resetRegionLoadTracking();
     await _updateActiveGame(
       _activeGame.copyWith(
@@ -405,6 +426,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         waterFeatures: updatedRegions.isEmpty
             ? const []
             : _activeGame.waterFeatures,
+        railTracks: filteredRailTracks,
         clearElevationGrid: updatedRegions.isEmpty,
         clearStationsFetchedAt: updatedRegions.isEmpty,
       ),
@@ -467,6 +489,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         apiStations: const [],
         cachedLandmarks: const {},
         waterFeatures: const [],
+        railTracks: const [],
         clearElevationGrid: true,
         clearStationsFetchedAt: true,
       ),
@@ -593,6 +616,183 @@ mixin _GameControllerRegions on _GameControllerBase {
       _activeGame.copyWith(showStationHidingZones: show),
     );
     notifyListeners();
+  }
+
+  static List<RailTrack> _mergeRailTracks(
+    List<RailTrack> existing,
+    List<RailTrack> incoming, {
+    required bool replaceHeavy,
+    required bool replaceLight,
+  }) {
+    final keptHeavy = replaceHeavy
+        ? incoming.where((t) => t.category == RailTrackCategory.heavyRail)
+        : existing.where((t) => t.category == RailTrackCategory.heavyRail);
+    final keptLight = replaceLight
+        ? incoming.where((t) => t.category == RailTrackCategory.lightRail)
+        : existing.where((t) => t.category == RailTrackCategory.lightRail);
+    return [...keptHeavy, ...keptLight];
+  }
+
+  Future<RailTrackFetchResult> fetchRailTracksInRegion({
+    StationCategoryFilter? filter,
+    bool allowWhenSetupLocked = false,
+  }) async {
+    if (isSetupLocked && !allowWhenSetupLocked) {
+      return const RailTrackFetchResult.failure(
+        'Game Setup is locked for this game.',
+      );
+    }
+    if (!_activeGame.hasGameArea) {
+      return const RailTrackFetchResult.failure(
+        'Define a play region before loading rail lines.',
+      );
+    }
+    final hasLightStations =
+        _activeGame.apiStations.any((s) => s.isSubwayOrLightRail);
+    final hasHeavyStations =
+        _activeGame.apiStations.any((s) => !s.isSubwayOrLightRail);
+    final effectiveFilter = filter ??
+        (hasLightStations
+            ? (hasHeavyStations || _activeGame.apiStations.isEmpty
+                ? StationCategoryFilter.all
+                : StationCategoryFilter.subwayAndLightRailOnly)
+            : StationCategoryFilter.railOnly);
+
+    _isFetchingRailTracks = true;
+    _railTrackFetchError = null;
+    notifyListeners();
+
+    final result = await _stationService.fetchRailTracksInRegions(
+      _activeGame.effectiveRegionPolygons,
+      filter: effectiveFilter,
+    );
+
+    _isFetchingRailTracks = false;
+    if (_isDisposed) return result;
+    if (result.isSuccess) {
+      final replaceHeavy =
+          effectiveFilter != StationCategoryFilter.subwayAndLightRailOnly;
+      final replaceLight = effectiveFilter != StationCategoryFilter.railOnly;
+      if (replaceHeavy) {
+        final hasHeavy = result.tracks
+            .any((t) => t.category == RailTrackCategory.heavyRail);
+        if (hasHeavy) {
+          _loadedEmptyRegionAspects.remove('Rail Lines (Heavy)');
+        } else {
+          _loadedEmptyRegionAspects.add('Rail Lines (Heavy)');
+        }
+      }
+      if (replaceLight) {
+        final hasLight = result.tracks
+            .any((t) => t.category == RailTrackCategory.lightRail);
+        if (hasLight) {
+          _loadedEmptyRegionAspects.remove('Rail Lines (Light)');
+        } else {
+          _loadedEmptyRegionAspects.add('Rail Lines (Light)');
+        }
+      }
+      final merged = _mergeRailTracks(
+        _activeGame.railTracks,
+        result.tracks,
+        replaceHeavy: replaceHeavy,
+        replaceLight: replaceLight,
+      );
+      await _updateActiveGame(
+        _activeGame.copyWith(railTracks: merged),
+        recompute: false,
+      );
+      await _syncActiveRegionsToCache();
+    } else {
+      _railTrackFetchError = result.errorMessage;
+    }
+    notifyListeners();
+    return result;
+  }
+
+  /// Toggles rendering of public-transit rail lines on the map.
+  ///
+  /// When enabled on a game that hasn't loaded rail tracks yet (e.g. an older
+  /// game or a joined lobby), automatically restores from local region cache or
+  /// fetches missing tracks from Overpass, including trams/light rail ONLY when
+  /// subway/light-rail stations are included in the game.
+  Future<void> setShowRailsOnMap(bool show) async {
+    _railTrackFetchError = null;
+    await _updateActiveGame(
+      _activeGame.copyWith(showRailsOnMap: show),
+      recompute: false,
+    );
+    notifyListeners();
+    if (!show || !_activeGame.hasGameArea || _isFetchingRailTracks) return;
+
+    final hasLightStations =
+        _activeGame.apiStations.any((s) => s.isSubwayOrLightRail);
+    final hasHeavyStations =
+        _activeGame.apiStations.any((s) => !s.isSubwayOrLightRail);
+    final wantLight = hasLightStations;
+    final wantHeavy = hasHeavyStations || !hasLightStations;
+
+    var needHeavy = wantHeavy && !isHeavyRailTracksLoadedForRegion;
+    var needLight = wantLight && !isLightRailTracksLoadedForRegion;
+    if (!needHeavy && !needLight) return;
+
+    final allCached = _cachedEntriesForSelectedRegions();
+    if (allCached != null) {
+      final restored = <RailTrack>[];
+      var restoredHeavy = false;
+      var restoredLight = false;
+      if (needHeavy &&
+          allCached.every(
+            (c) => c.railTracks
+                .any((t) => t.category == RailTrackCategory.heavyRail),
+          )) {
+        for (final c in allCached) {
+          restored.addAll(
+            c.railTracks
+                .where((t) => t.category == RailTrackCategory.heavyRail),
+          );
+        }
+        restoredHeavy = true;
+        needHeavy = false;
+      }
+      if (needLight &&
+          allCached.every(
+            (c) => c.railTracks
+                .any((t) => t.category == RailTrackCategory.lightRail),
+          )) {
+        for (final c in allCached) {
+          restored.addAll(
+            c.railTracks
+                .where((t) => t.category == RailTrackCategory.lightRail),
+          );
+        }
+        restoredLight = true;
+        needLight = false;
+      }
+      if (restored.isNotEmpty) {
+        final merged = _mergeRailTracks(
+          _activeGame.railTracks,
+          restored,
+          replaceHeavy: restoredHeavy,
+          replaceLight: restoredLight,
+        );
+        await _updateActiveGame(
+          _activeGame.copyWith(railTracks: merged),
+          recompute: false,
+        );
+        notifyListeners();
+      }
+    }
+
+    if (!needHeavy && !needLight) return;
+    final filter = (needHeavy && needLight)
+        ? StationCategoryFilter.all
+        : (needLight
+            ? StationCategoryFilter.subwayAndLightRailOnly
+            : StationCategoryFilter.railOnly);
+    await fetchRailTracksInRegion(
+      filter: filter,
+      allowWhenSetupLocked: true,
+    );
   }
 
   Future<void> addCustomStation({
@@ -1172,6 +1372,7 @@ mixin _GameControllerRegions on _GameControllerBase {
   Future<RegionDataLoadResult> loadSelectedRegionData({
     bool includeStations = false,
     bool includeSubwayAndLightRail = false,
+    bool includeRailLines = false,
     bool includeDistricts = false,
     List<MeasuringCategory> landmarkCategories = const [],
     bool onlyMissing = true,
@@ -1180,6 +1381,18 @@ mixin _GameControllerRegions on _GameControllerBase {
         includeStations && (!onlyMissing || !isTrainStationsLoadedForRegion);
     final needSubwayLightRail = includeSubwayAndLightRail &&
         (!onlyMissing || !isSubwayLightRailLoadedForRegion);
+    final wantLightRailTracks = includeSubwayAndLightRail ||
+        isSubwayLightRailLoadedForRegion;
+    final wantHeavyRailTracks = includeStations ||
+        isTrainStationsLoadedForRegion ||
+        !wantLightRailTracks;
+    var needHeavyRailTracks = includeRailLines &&
+        wantHeavyRailTracks &&
+        (!onlyMissing || !isHeavyRailTracksLoadedForRegion);
+    var needLightRailTracks = includeRailLines &&
+        wantLightRailTracks &&
+        (!onlyMissing || !isLightRailTracksLoadedForRegion);
+    final needRailLines = needHeavyRailTracks || needLightRailTracks;
     final needDistricts =
         includeDistricts && (!onlyMissing || !isDistrictsLoadedForRegion);
     final neededLandmarks = onlyMissing
@@ -1190,6 +1403,7 @@ mixin _GameControllerRegions on _GameControllerBase {
 
     final total = (needStations ? 1 : 0) +
         (needSubwayLightRail ? 1 : 0) +
+        (needRailLines ? 1 : 0) +
         (needDistricts ? 1 : 0) +
         neededLandmarks.length;
     if (isSetupLocked || !_activeGame.hasGameArea || total == 0) {
@@ -1199,10 +1413,12 @@ mixin _GameControllerRegions on _GameControllerBase {
     _isLoadingRegionData = true;
     _regionDataLoadErrors = const [];
     _stationFetchError = null;
+    _railTrackFetchError = null;
     notifyListeners();
 
     int? stationsFetched;
     int? subwayLightRailFetched;
+    int? railTracksFetched;
     int? districtsFetched;
     final landmarkResults = <MeasuringCategory, LandmarkFetchResult>{};
     final errors = <String>[];
@@ -1296,6 +1512,99 @@ mixin _GameControllerRegions on _GameControllerBase {
             errors.add('Subway & Light Rail: ${res.errorMessage}');
           }
           lastWasOsmCall = true;
+        }
+        notifyListeners();
+      }
+
+      if (needRailLines) {
+        stepIndex++;
+        _regionDataCurrentAspect = 'Rail Lines';
+        _regionDataLoadStatus = 'Loading Rail Lines ($stepIndex/$total)...';
+        notifyListeners();
+
+        var loadedTrackCount = 0;
+        if (allCached != null) {
+          final restored = <RailTrack>[];
+          var restoredHeavy = false;
+          var restoredLight = false;
+          if (needHeavyRailTracks &&
+              allCached.every(
+                (c) => c.railTracks
+                    .any((t) => t.category == RailTrackCategory.heavyRail),
+              )) {
+            for (final c in allCached) {
+              restored.addAll(
+                c.railTracks
+                    .where((t) => t.category == RailTrackCategory.heavyRail),
+              );
+            }
+            restoredHeavy = true;
+            needHeavyRailTracks = false;
+          }
+          if (needLightRailTracks &&
+              allCached.every(
+                (c) => c.railTracks
+                    .any((t) => t.category == RailTrackCategory.lightRail),
+              )) {
+            for (final c in allCached) {
+              restored.addAll(
+                c.railTracks
+                    .where((t) => t.category == RailTrackCategory.lightRail),
+              );
+            }
+            restoredLight = true;
+            needLightRailTracks = false;
+          }
+          if (restored.isNotEmpty) {
+            final merged = _mergeRailTracks(
+              _activeGame.railTracks,
+              restored,
+              replaceHeavy: restoredHeavy,
+              replaceLight: restoredLight,
+            );
+            await _updateActiveGame(
+              _activeGame.copyWith(
+                railTracks: merged,
+                showRailsOnMap: true,
+              ),
+              recompute: false,
+            );
+            if (restoredHeavy) {
+              _loadedEmptyRegionAspects.remove('Rail Lines (Heavy)');
+            }
+            if (restoredLight) {
+              _loadedEmptyRegionAspects.remove('Rail Lines (Light)');
+            }
+            loadedTrackCount += restored.length;
+          }
+        }
+
+        if (needHeavyRailTracks || needLightRailTracks) {
+          if (lastWasOsmCall) {
+            await Future<void>.delayed(const Duration(milliseconds: 600));
+          }
+          final filter = (needHeavyRailTracks && needLightRailTracks)
+              ? StationCategoryFilter.all
+              : (needLightRailTracks
+                  ? StationCategoryFilter.subwayAndLightRailOnly
+                  : StationCategoryFilter.railOnly);
+          final res = await fetchRailTracksInRegion(filter: filter);
+          if (res.isSuccess) {
+            loadedTrackCount += res.tracks.length;
+            if (!_activeGame.showRailsOnMap) {
+              await _updateActiveGame(
+                _activeGame.copyWith(showRailsOnMap: true),
+                recompute: false,
+              );
+            }
+          } else if (res.errorMessage != null) {
+            errors.add('Rail Lines: ${res.errorMessage}');
+          }
+          lastWasOsmCall = true;
+        }
+
+        if (loadedTrackCount > 0 || errors.isEmpty) {
+          railTracksFetched = loadedTrackCount;
         }
         notifyListeners();
       }
@@ -1528,6 +1837,7 @@ mixin _GameControllerRegions on _GameControllerBase {
     return RegionDataLoadResult(
       stationsFetched: stationsFetched,
       subwayLightRailFetched: subwayLightRailFetched,
+      railTracksFetched: railTracksFetched,
       districtsFetched: districtsFetched,
       landmarkResults: landmarkResults,
       errors: errors,
@@ -1535,10 +1845,12 @@ mixin _GameControllerRegions on _GameControllerBase {
   }
 
   /// Clears all API-loaded region data (API stations, districts, landmarks,
-  /// bodies of water, and elevation grid) while keeping any custom station list.
+  /// bodies of water, rail lines, and elevation grid) while keeping any custom
+  /// station list.
   Future<void> clearAllLoadedRegionData() async {
     if (isSetupLocked) return;
     _stationsNeedsReload = false;
+    _railTrackFetchError = null;
     _loadedEmptyRegionAspects.clear();
     final hadCities = _activeGame.cities.isNotEmpty;
     await _updateActiveGame(
@@ -1548,6 +1860,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         cities: const [],
         cachedLandmarks: const {},
         waterFeatures: const [],
+        railTracks: const [],
         clearElevationGrid: true,
         clearStationsFetchedAt: true,
       ),
@@ -1658,6 +1971,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         game.cities.isNotEmpty ||
         game.cachedLandmarks.isNotEmpty ||
         game.waterFeatures.isNotEmpty ||
+        game.railTracks.isNotEmpty ||
         game.elevationGrid != null;
     if (!hasAnyData) return false;
 
@@ -1704,6 +2018,13 @@ mixin _GameControllerRegions on _GameControllerBase {
                   pointInRegion(wf.polylines.first.first)))
             wf,
       ];
+      final rails = [
+        for (final rt in game.railTracks)
+          if (singleRegion ||
+              (rt.points.isNotEmpty &&
+                  rt.points.any(pointInRegion)))
+            rt,
+      ];
 
       final idx = _cachedRegions.indexWhere((c) => c.id == r.id);
       final existing = idx >= 0 ? _cachedRegions[idx] : null;
@@ -1722,6 +2043,26 @@ mixin _GameControllerRegions on _GameControllerBase {
                     .where((s) => s.isSubwayOrLightRail)
                     .toList() ??
                 const <TrainStation>[])),
+      ];
+      final newHeavyTracks = rails
+          .where((t) => t.category == RailTrackCategory.heavyRail)
+          .toList();
+      final newLightTracks = rails
+          .where((t) => t.category == RailTrackCategory.lightRail)
+          .toList();
+      final mergedRailTracks = [
+        ...(newHeavyTracks.isNotEmpty
+            ? newHeavyTracks
+            : (existing?.railTracks
+                    .where((t) => t.category == RailTrackCategory.heavyRail)
+                    .toList() ??
+                const <RailTrack>[])),
+        ...(newLightTracks.isNotEmpty
+            ? newLightTracks
+            : (existing?.railTracks
+                    .where((t) => t.category == RailTrackCategory.lightRail)
+                    .toList() ??
+                const <RailTrack>[])),
       ];
       final mergedLandmarks = <String, List<LandmarkPin>>{
         if (existing != null) ...existing.landmarks,
@@ -1742,6 +2083,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         waterFeatures: water.isNotEmpty
             ? water
             : (existing?.waterFeatures ?? const []),
+        railTracks: mergedRailTracks,
         elevationGrid: game.elevationGrid ?? existing?.elevationGrid,
       );
       if (!entry.hasLoadedData) continue;
@@ -1787,6 +2129,7 @@ mixin _GameControllerRegions on _GameControllerBase {
     List<DistrictBoundary> cities,
     Map<String, List<LandmarkPin>> landmarks,
     List<WaterFeature> waterFeatures,
+    List<RailTrack> railTracks,
     ElevationGrid? elevationGrid,
   }) _restoreDataFromCachedRegions(List<SelectedRegion> regions) {
     final stationById = <String, TrainStation>{};
@@ -1795,6 +2138,7 @@ mixin _GameControllerRegions on _GameControllerBase {
     final landmarks = <String, List<LandmarkPin>>{};
     final landmarkSeen = <String, Set<LandmarkPin>>{};
     final waterById = <String, WaterFeature>{};
+    final railTracks = <RailTrack>[];
     ElevationGrid? elev;
 
     for (final r in regions) {
@@ -1819,6 +2163,7 @@ mixin _GameControllerRegions on _GameControllerBase {
       for (final wf in cached.waterFeatures) {
         waterById[wf.id] = wf;
       }
+      railTracks.addAll(cached.railTracks);
       elev ??= cached.elevationGrid;
     }
 
@@ -1828,6 +2173,7 @@ mixin _GameControllerRegions on _GameControllerBase {
       cities: cityById.values.toList(),
       landmarks: landmarks,
       waterFeatures: waterById.values.toList(),
+      railTracks: railTracks,
       elevationGrid: elev,
     );
   }
@@ -1891,6 +2237,16 @@ mixin _GameControllerRegions on _GameControllerBase {
     final nextWater = _activeGame.waterFeatures.isNotEmpty
         ? restored.waterFeatures
         : const <WaterFeature>[];
+    final hadHeavyRails = _activeGame.hasHeavyRailTracks;
+    final hadLightRails = _activeGame.hasLightRailTracks;
+    final nextRailTracks = [
+      if (hadHeavyRails)
+        ...restored.railTracks
+            .where((t) => t.category == RailTrackCategory.heavyRail),
+      if (hadLightRails)
+        ...restored.railTracks
+            .where((t) => t.category == RailTrackCategory.lightRail),
+    ];
     final nextElev =
         _activeGame.elevationGrid != null ? restored.elevationGrid : null;
 
@@ -1906,6 +2262,7 @@ mixin _GameControllerRegions on _GameControllerBase {
         cities: nextCities,
         cachedLandmarks: nextLandmarks,
         waterFeatures: nextWater,
+        railTracks: nextRailTracks,
         elevationGrid: nextElev,
         clearElevationGrid: nextElev == null,
       ),
@@ -1964,6 +2321,7 @@ mixin _GameControllerRegions on _GameControllerBase {
           cities: const [],
           cachedLandmarks: const {},
           waterFeatures: const [],
+          railTracks: const [],
           clearElevationGrid: true,
           clearStationsFetchedAt: true,
         ),
@@ -2167,5 +2525,11 @@ mixin _GameControllerRegions on _GameControllerBase {
       _updateCachedRegion(
         regionId,
         (c) => c.copyWith(clearElevationGrid: true),
+      );
+
+  Future<void> clearCachedRegionRailTracks(String regionId) =>
+      _updateCachedRegion(
+        regionId,
+        (c) => c.copyWith(railTracks: const []),
       );
 }

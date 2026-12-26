@@ -935,3 +935,245 @@ class _FastStationsPainter extends CustomPainter {
   bool shouldRepaint(covariant _FastStationsPainter oldDelegate) =>
       !identical(oldDelegate.pins, pins) || oldDelegate.camera != camera;
 }
+
+// =============================================================================
+// 3. Cached Public-Transit Rail Tracks Layer (Single-Transform Batched Paths)
+// =============================================================================
+
+/// Pre-projected world-space [Path]s for heavy passenger rail and urban light
+/// rail / U-Bahn / tram tracks, anchored at ([refWx], [refWy]).
+class FastRailTracksScene {
+  FastRailTracksScene._({
+    required this.crs,
+    required this.refWx,
+    required this.refWy,
+    required this.heavyRailPath,
+    required this.lightRailPath,
+    required this.heavyRailSegmentCount,
+    required this.lightRailSegmentCount,
+  });
+
+  static const double refScale = FastRegionScene.refScale;
+
+  final Crs crs;
+  final double refWx;
+  final double refWy;
+  final Path heavyRailPath;
+  final Path lightRailPath;
+  final int heavyRailSegmentCount;
+  final int lightRailSegmentCount;
+
+  bool get isEmpty => heavyRailSegmentCount == 0 && lightRailSegmentCount == 0;
+
+  static FastRailTracksScene build({
+    required Crs crs,
+    required List<RailTrack> tracks,
+  }) {
+    var minX = double.infinity;
+    var maxX = double.negativeInfinity;
+    var minY = double.infinity;
+    var maxY = double.negativeInfinity;
+
+    for (final track in tracks) {
+      if (track.points.length < 2) continue;
+      for (final p in track.points) {
+        final (wx, wy) = crs.latLngToXY(LatLng(p.latitude, p.longitude), 1.0);
+        if (wx < minX) minX = wx;
+        if (wx > maxX) maxX = wx;
+        if (wy < minY) minY = wy;
+        if (wy > maxY) maxY = wy;
+      }
+    }
+
+    final refWx = minX.isFinite ? (minX + maxX) * 0.5 : 0.5;
+    final refWy = minY.isFinite ? (minY + maxY) * 0.5 : 0.5;
+    final heavyPath = Path();
+    final lightPath = Path();
+    var heavyCount = 0;
+    var lightCount = 0;
+
+    for (final track in tracks) {
+      final pts = track.points;
+      if (pts.length < 2) continue;
+      final target = track.category == RailTrackCategory.lightRail
+          ? lightPath
+          : heavyPath;
+      if (track.category == RailTrackCategory.lightRail) {
+        lightCount++;
+      } else {
+        heavyCount++;
+      }
+      final p0 = pts.first;
+      final (wx0, wy0) = crs.latLngToXY(LatLng(p0.latitude, p0.longitude), 1.0);
+      target.moveTo((wx0 - refWx) * refScale, (wy0 - refWy) * refScale);
+      for (var i = 1; i < pts.length; i++) {
+        final p = pts[i];
+        final (wx, wy) = crs.latLngToXY(LatLng(p.latitude, p.longitude), 1.0);
+        target.lineTo((wx - refWx) * refScale, (wy - refWy) * refScale);
+      }
+    }
+
+    return FastRailTracksScene._(
+      crs: crs,
+      refWx: refWx,
+      refWy: refWy,
+      heavyRailPath: heavyPath,
+      lightRailPath: lightPath,
+      heavyRailSegmentCount: heavyCount,
+      lightRailSegmentCount: lightCount,
+    );
+  }
+}
+
+/// High-performance `FlutterMap` layer that paints cached public-transit rail
+/// lines (distinct styling for Heavy Rail vs Light Rail / U-Bahn / Tram) with
+/// a single canvas transform and at most 4 draw calls per frame.
+class FastRailTracksLayer extends StatefulWidget {
+  const FastRailTracksLayer({
+    super.key,
+    required this.tracks,
+  });
+
+  final List<RailTrack> tracks;
+
+  @override
+  State<FastRailTracksLayer> createState() => _FastRailTracksLayerState();
+}
+
+class _FastRailTracksLayerState extends State<FastRailTracksLayer> {
+  FastRailTracksScene? _scene;
+
+  static bool _sameTracks(List<RailTrack> a, List<RailTrack> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final ta = a[i];
+      final tb = b[i];
+      if (ta.category != tb.category ||
+          ta.points.length != tb.points.length) {
+        return false;
+      }
+      if (ta.points.isNotEmpty &&
+          (ta.points.first != tb.points.first ||
+              ta.points.last != tb.points.last)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  @override
+  void didUpdateWidget(covariant FastRailTracksLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_sameTracks(oldWidget.tracks, widget.tracks)) {
+      _scene = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.tracks.isEmpty) return const SizedBox.shrink();
+    final camera = MapCamera.of(context);
+    var scene = _scene;
+    if (scene == null || scene.crs != camera.crs) {
+      scene = FastRailTracksScene.build(
+        crs: camera.crs,
+        tracks: widget.tracks,
+      );
+      _scene = scene;
+    }
+    if (scene.isEmpty) return const SizedBox.shrink();
+
+    return _MapLayerTransform(
+      camera: camera,
+      child: CustomPaint(
+        size: camera.size,
+        isComplex: true,
+        painter: _FastRailTracksPainter(scene: scene, camera: camera),
+      ),
+    );
+  }
+}
+
+class _FastRailTracksPainter extends CustomPainter {
+  _FastRailTracksPainter({required this.scene, required this.camera});
+
+  final FastRailTracksScene scene;
+  final MapCamera camera;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final zoomScale = camera.crs.scale(camera.zoom);
+    final k = zoomScale / FastRailTracksScene.refScale;
+    if (k <= 0 || !k.isFinite) return;
+
+    var refScreenX = scene.refWx * zoomScale - camera.pixelOrigin.dx;
+    final refScreenY = scene.refWy * zoomScale - camera.pixelOrigin.dy;
+
+    if (camera.crs.replicatesWorldLongitude) {
+      final worldWidth = camera.getWorldWidthAtZoom();
+      if (worldWidth > 0) {
+        final halfW = size.width * 0.5;
+        while (refScreenX - halfW > worldWidth * 0.5) {
+          refScreenX -= worldWidth;
+        }
+        while (refScreenX - halfW < -worldWidth * 0.5) {
+          refScreenX += worldWidth;
+        }
+      }
+    }
+
+    final zoomFactor = ((camera.zoom - 9.0) / 5.0).clamp(0.0, 1.0);
+
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    canvas.translate(refScreenX, refScreenY);
+    canvas.scale(k, k);
+
+    // Draw urban light rail / U-Bahn / tram underneath heavy rail.
+    if (scene.lightRailSegmentCount > 0) {
+      final lightCasing = Paint()
+        ..style = PaintingStyle.stroke
+        ..color = Colors.white.withValues(alpha: 0.72)
+        ..strokeWidth = (2.6 + 1.4 * zoomFactor) / k
+        ..strokeJoin = StrokeJoin.round
+        ..strokeCap = StrokeCap.round
+        ..isAntiAlias = true;
+      final lightCore = Paint()
+        ..style = PaintingStyle.stroke
+        ..color = const Color(0xFF0891B2).withValues(alpha: 0.90)
+        ..strokeWidth = (1.5 + 0.9 * zoomFactor) / k
+        ..strokeJoin = StrokeJoin.round
+        ..strokeCap = StrokeCap.round
+        ..isAntiAlias = true;
+      canvas.drawPath(scene.lightRailPath, lightCasing);
+      canvas.drawPath(scene.lightRailPath, lightCore);
+    }
+
+    // Draw heavy passenger rail (ICE / IC / RE / RB / S-Bahn) cleanly on top.
+    if (scene.heavyRailSegmentCount > 0) {
+      final heavyCasing = Paint()
+        ..style = PaintingStyle.stroke
+        ..color = Colors.white.withValues(alpha: 0.80)
+        ..strokeWidth = (3.4 + 1.8 * zoomFactor) / k
+        ..strokeJoin = StrokeJoin.round
+        ..strokeCap = StrokeCap.round
+        ..isAntiAlias = true;
+      final heavyCore = Paint()
+        ..style = PaintingStyle.stroke
+        ..color = const Color(0xFF1E293B).withValues(alpha: 0.92)
+        ..strokeWidth = (2.1 + 1.1 * zoomFactor) / k
+        ..strokeJoin = StrokeJoin.round
+        ..strokeCap = StrokeCap.round
+        ..isAntiAlias = true;
+      canvas.drawPath(scene.heavyRailPath, heavyCasing);
+      canvas.drawPath(scene.heavyRailPath, heavyCore);
+    }
+
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _FastRailTracksPainter oldDelegate) =>
+      !identical(oldDelegate.scene, scene) || oldDelegate.camera != camera;
+}

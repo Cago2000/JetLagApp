@@ -28,6 +28,18 @@ class StationFetchResult {
   bool get isSuccess => errorMessage == null;
 }
 
+/// Result returned when fetching public-transit rail tracks from Overpass API.
+class RailTrackFetchResult {
+  const RailTrackFetchResult.success(this.tracks) : errorMessage = null;
+
+  const RailTrackFetchResult.failure(this.errorMessage) : tracks = const [];
+
+  final List<RailTrack> tracks;
+  final String? errorMessage;
+
+  bool get isSuccess => errorMessage == null;
+}
+
 /// Fetches railway stations inside a geographic region using the OpenStreetMap Overpass API.
 class TrainStationService {
   TrainStationService({http.Client? client})
@@ -538,6 +550,525 @@ class TrainStationService {
     if (c.isNode) score += 2;
     if (c.station.operatorName != null) score += 1;
     return score;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Public Transit Rail Tracks (Overpass `type=route` Passenger Railways)
+  // ---------------------------------------------------------------------------
+
+  static const String _railExclusionFilters =
+      '["service"!~"^(yard|siding|spur|crossover)\$"]'
+      '["usage"!~"^(freight|industrial|military|tourism)\$"]'
+      '["passenger"!="no"]';
+
+  static const Set<String> _excludedRailServices = {
+    'yard',
+    'siding',
+    'spur',
+    'crossover',
+  };
+
+  static const Set<String> _excludedRailUsages = {
+    'freight',
+    'industrial',
+    'military',
+    'tourism',
+  };
+
+  /// Fetches public-transit passenger rail tracks inside [regionPolygons].
+  ///
+  /// Uses OSM `type=route` passenger relations (`route=train` for heavy rail;
+  /// `route=light_rail|subway|monorail|tram` for urban light rail & trams) so
+  /// commercial freight lines, industrial spurs, and shunting yards are
+  /// cleanly excluded. Trams and light-rail tracks are only queried when
+  /// [filter] includes subway & light rail.
+  Future<RailTrackFetchResult> fetchRailTracksInRegions(
+    List<List<GeoPoint>> regionPolygons, {
+    StationCategoryFilter filter = StationCategoryFilter.railOnly,
+  }) async {
+    final validPolygons =
+        regionPolygons.where((poly) => poly.length >= 3).toList();
+    if (validPolygons.isEmpty) {
+      return const RailTrackFetchResult.failure(
+        'Define a play region before loading rail lines.',
+      );
+    }
+
+    final query = buildRailTracksOverpassQuery(validPolygons, filter: filter);
+    if (query == null) {
+      return const RailTrackFetchResult.failure('Play region has no bounds.');
+    }
+
+    final primary = await _executeRailOverpassQuery(
+      query,
+      regionPolygons: validPolygons,
+      filter: filter,
+    );
+    if (!primary.isSuccess) return primary;
+
+    // Fallback for sparsely-mapped regions outside Europe/Japan where passenger
+    // rail lines lack `type=route` relations: only runs when heavy rail was
+    // requested and the passenger-route query returned zero heavy-rail tracks.
+    final needsHeavyFallback =
+        filter != StationCategoryFilter.subwayAndLightRailOnly &&
+            !primary.tracks
+                .any((t) => t.category == RailTrackCategory.heavyRail);
+    if (needsHeavyFallback) {
+      final fallbackQuery = buildFallbackHeavyRailOverpassQuery(validPolygons);
+      if (fallbackQuery != null) {
+        final fallback = await _executeRailOverpassQuery(
+          fallbackQuery,
+          regionPolygons: validPolygons,
+          filter: StationCategoryFilter.railOnly,
+        );
+        if (fallback.isSuccess && fallback.tracks.isNotEmpty) {
+          return RailTrackFetchResult.success([
+            ...primary.tracks,
+            ...fallback.tracks,
+          ]);
+        }
+      }
+    }
+
+    return primary;
+  }
+
+  Future<RailTrackFetchResult> _executeRailOverpassQuery(
+    String query, {
+    required List<List<GeoPoint>> regionPolygons,
+    required StationCategoryFilter filter,
+  }) async {
+    final endpoints = <Uri>[
+      Uri.parse('https://overpass-api.de/api/interpreter'),
+      ..._overpassEndpoints.where((u) => u.host != 'overpass-api.de'),
+    ];
+    final errors = <String>[];
+
+    for (final endpoint in endpoints) {
+      try {
+        final response = await _client
+            .post(
+              endpoint,
+              headers: const {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'Accept': 'application/json',
+                'User-Agent': 'JetLagHideAndSeekTracker/1.0',
+              },
+              body: 'data=${Uri.encodeQueryComponent(query)}',
+            )
+            .timeout(const Duration(seconds: 30));
+
+        final bodyText = utf8.decode(response.bodyBytes, allowMalformed: true);
+        final trimmed = bodyText.trimLeft();
+
+        if (response.statusCode != 200) {
+          final detail = _extractXmlOrHtmlMessage(trimmed);
+          errors.add(
+            detail != null
+                ? '${endpoint.host} (${response.statusCode}): $detail'
+                : '${endpoint.host}: HTTP ${response.statusCode}',
+          );
+          continue;
+        }
+        if (trimmed.startsWith('<')) {
+          final detail = _extractXmlOrHtmlMessage(trimmed);
+          errors.add(
+            detail != null
+                ? '${endpoint.host}: $detail'
+                : '${endpoint.host}: Unexpected XML/HTML response',
+          );
+          continue;
+        }
+
+        final decoded = jsonDecode(bodyText);
+        if (decoded is! Map<String, dynamic>) {
+          errors.add('${endpoint.host}: Unexpected response format');
+          continue;
+        }
+
+        final apiError =
+            (decoded['error'] as String?) ?? (decoded['remark'] as String?);
+        final elements = decoded['elements'] as List<dynamic>? ?? const [];
+        if (apiError != null && apiError.isNotEmpty && elements.isEmpty) {
+          errors.add('${endpoint.host}: $apiError');
+          continue;
+        }
+
+        final tracks = parseOverpassRailResponse(
+          decoded,
+          regionPolygons: regionPolygons,
+          filter: filter,
+        );
+        return RailTrackFetchResult.success(tracks);
+      } catch (e) {
+        errors.add('${endpoint.host}: $e');
+      }
+    }
+
+    return RailTrackFetchResult.failure(
+      errors.isEmpty
+          ? 'Unable to reach OpenStreetMap Overpass API.'
+          : 'Failed to load rail lines (${errors.join(' | ')})',
+    );
+  }
+
+  /// Builds an Overpass QL query for passenger rail ways inside [polygons].
+  static String? buildRailTracksOverpassQuery(
+    List<List<GeoPoint>> polygons, {
+    StationCategoryFilter filter = StationCategoryFilter.railOnly,
+  }) {
+    final boxes = _mergedBoxStrings(polygons);
+    if (boxes.isEmpty) return null;
+
+    final includeHeavy = filter != StationCategoryFilter.subwayAndLightRailOnly;
+    final includeLight = filter != StationCategoryFilter.railOnly;
+    final buf = StringBuffer('[out:json][timeout:30];\n');
+
+    if (includeHeavy) {
+      buf.writeln('(');
+      for (final b in boxes) {
+        buf.writeln('  rel["type"="route"]["route"="train"]($b);');
+      }
+      buf.writeln(')->.train_rels;');
+      buf.writeln('(');
+      for (final b in boxes) {
+        buf.writeln(
+          '  way(r.train_rels)($b)["railway"="rail"]$_railExclusionFilters;',
+        );
+      }
+      buf.writeln(includeLight ? ')->.train_ways;' : ');');
+    }
+
+    if (includeLight) {
+      buf.writeln('(');
+      for (final b in boxes) {
+        buf.writeln(
+          '  rel["type"="route"]["route"~"^(light_rail|subway|monorail|tram)\$"]($b);',
+        );
+      }
+      buf.writeln(')->.lr_rels;');
+      buf.writeln('(');
+      for (final b in boxes) {
+        buf.writeln(
+          '  way(r.lr_rels)($b)["railway"~"^(light_rail|subway|monorail|tram)\$"]$_railExclusionFilters;',
+        );
+      }
+      buf.writeln(includeHeavy ? ')->.lr_ways;' : ');');
+    }
+
+    if (includeHeavy && includeLight) {
+      buf.writeln('(.train_ways;.lr_ways;);');
+    }
+    buf.writeln('out geom;');
+    return buf.toString();
+  }
+
+  /// Fallback heavy-rail query for regions lacking passenger `type=route`
+  /// relations (strictly excludes freight/industrial/service tracks).
+  static String? buildFallbackHeavyRailOverpassQuery(
+    List<List<GeoPoint>> polygons,
+  ) {
+    final boxes = _mergedBoxStrings(polygons);
+    if (boxes.isEmpty) return null;
+    final buf = StringBuffer('[out:json][timeout:30];\n(\n');
+    for (final b in boxes) {
+      buf.writeln(
+        '  way["railway"="rail"]["usage"~"^(main|branch)\$"]["service"!~"."]["passenger"!="no"]($b);',
+      );
+    }
+    buf.writeln(');\nout geom;');
+    return buf.toString();
+  }
+
+  static List<String> _mergedBoxStrings(List<List<GeoPoint>> polygons) {
+    final rawBoxes =
+        <({double minLat, double minLng, double maxLat, double maxLng})>[];
+    for (final poly in polygons) {
+      final bbox = MapGeometryEngine.boundingBox(poly);
+      if (bbox != null) rawBoxes.add(bbox);
+    }
+    if (rawBoxes.isEmpty) return const [];
+    final merged = _mergeNearbyBoxes(rawBoxes, maxGapDegrees: 0.05);
+    return [
+      for (final b in merged)
+        '${b.minLat.toStringAsFixed(5)},${b.minLng.toStringAsFixed(5)},${b.maxLat.toStringAsFixed(5)},${b.maxLng.toStringAsFixed(5)}',
+    ];
+  }
+
+  /// Parses an Overpass `out geom;` JSON response into clipped, stitched, and
+  /// simplified public-transit [RailTrack] polylines.
+  static List<RailTrack> parseOverpassRailResponse(
+    Map<String, dynamic> decoded, {
+    List<List<GeoPoint>> regionPolygons = const [],
+    StationCategoryFilter filter = StationCategoryFilter.all,
+  }) {
+    final elements = decoded['elements'];
+    if (elements is! List<dynamic>) return const [];
+
+    final validPolygons =
+        regionPolygons.where((poly) => poly.length >= 3).toList();
+    final heavySegments = <List<GeoPoint>>[];
+    final lightSegments = <List<GeoPoint>>[];
+    final seenWayIds = <int>{};
+
+    for (final raw in elements) {
+      if (raw is! Map<String, dynamic>) continue;
+      if (raw['type'] != 'way') continue;
+      final wayId = raw['id'];
+      if (wayId is int && !seenWayIds.add(wayId)) continue;
+
+      final rawTags = raw['tags'] as Map<String, dynamic>? ?? const {};
+      final railway = (rawTags['railway'] ?? '').toString().trim().toLowerCase();
+      final service = (rawTags['service'] ?? '').toString().trim().toLowerCase();
+      final usage = (rawTags['usage'] ?? '').toString().trim().toLowerCase();
+      final passenger =
+          (rawTags['passenger'] ?? '').toString().trim().toLowerCase();
+      final preserved =
+          (rawTags['railway:preserved'] ?? '').toString().trim().toLowerCase();
+      final disused = (rawTags['disused'] ?? '').toString().trim().toLowerCase();
+      final abandoned =
+          (rawTags['abandoned'] ?? '').toString().trim().toLowerCase();
+
+      if (_excludedRailServices.contains(service) ||
+          _excludedRailUsages.contains(usage) ||
+          passenger == 'no' ||
+          preserved == 'yes' ||
+          disused == 'yes' ||
+          abandoned == 'yes') {
+        continue;
+      }
+
+      final RailTrackCategory? category;
+      if (railway == 'rail') {
+        category = RailTrackCategory.heavyRail;
+      } else if (railway == 'light_rail' ||
+          railway == 'subway' ||
+          railway == 'monorail' ||
+          railway == 'tram') {
+        category = RailTrackCategory.lightRail;
+      } else {
+        category = null;
+      }
+      if (category == null) continue;
+
+      if (filter == StationCategoryFilter.railOnly &&
+          category != RailTrackCategory.heavyRail) {
+        continue;
+      }
+      if (filter == StationCategoryFilter.subwayAndLightRailOnly &&
+          category != RailTrackCategory.lightRail) {
+        continue;
+      }
+
+      final geom = raw['geometry'];
+      if (geom is! List<dynamic> || geom.length < 2) continue;
+      final pts = <GeoPoint>[];
+      for (final node in geom) {
+        if (node is! Map<String, dynamic>) continue;
+        final lat = (node['lat'] as num?)?.toDouble();
+        final lon = (node['lon'] as num?)?.toDouble();
+        if (lat != null && lon != null) {
+          pts.add(GeoPoint(lat, lon));
+        }
+      }
+      if (pts.length < 2) continue;
+
+      final clipped = validPolygons.isEmpty
+          ? <List<GeoPoint>>[pts]
+          : _clipPolylineToPolygons(pts, validPolygons);
+      for (final seg in clipped) {
+        if (seg.length < 2) continue;
+        if (category == RailTrackCategory.heavyRail) {
+          heavySegments.add(seg);
+        } else {
+          lightSegments.add(seg);
+        }
+      }
+    }
+
+    final result = <RailTrack>[];
+    for (final chain in _stitchPolylines(heavySegments)) {
+      final simplified = GeoMath.simplifyPolyline(
+        chain,
+        toleranceMeters: 15.0,
+        maxPoints: 120,
+      );
+      if (simplified.length >= 2) {
+        result.add(
+          RailTrack(
+            category: RailTrackCategory.heavyRail,
+            points: simplified,
+          ),
+        );
+      }
+    }
+    for (final chain in _stitchPolylines(lightSegments)) {
+      final simplified = GeoMath.simplifyPolyline(
+        chain,
+        toleranceMeters: 15.0,
+        maxPoints: 120,
+      );
+      if (simplified.length >= 2) {
+        result.add(
+          RailTrack(
+            category: RailTrackCategory.lightRail,
+            points: simplified,
+          ),
+        );
+      }
+    }
+    return result;
+  }
+
+  /// Keeps contiguous sub-polylines of [points] whose edges touch or cross
+  /// any polygon in [polygons].
+  static List<List<GeoPoint>> _clipPolylineToPolygons(
+    List<GeoPoint> points,
+    List<List<GeoPoint>> polygons,
+  ) {
+    bool isInside(GeoPoint pt) =>
+        polygons.any((poly) => MapGeometryEngine.isPointInRing(pt, poly));
+
+    final insideFlags = [for (final p in points) isInside(p)];
+    final result = <List<GeoPoint>>[];
+    List<GeoPoint>? current;
+
+    for (var i = 1; i < points.length; i++) {
+      final a = points[i - 1];
+      final b = points[i];
+      var edgeIncluded = insideFlags[i - 1] || insideFlags[i];
+      if (!edgeIncluded) {
+        final mid = GeoPoint(
+          (a.latitude + b.latitude) * 0.5,
+          (a.longitude + b.longitude) * 0.5,
+        );
+        edgeIncluded = isInside(mid);
+      }
+      if (edgeIncluded) {
+        if (current == null) {
+          current = [a, b];
+        } else {
+          current.add(b);
+        }
+      } else if (current != null) {
+        if (current.length >= 2) result.add(current);
+        current = null;
+      }
+    }
+    if (current != null && current.length >= 2) {
+      result.add(current);
+    }
+    return result;
+  }
+
+  /// Greedily stitches OSM way segments that share quantized endpoints
+  /// (~1 m precision) into longer continuous polylines before simplification.
+  static List<List<GeoPoint>> _stitchPolylines(List<List<GeoPoint>> segments) {
+    if (segments.length <= 1) return segments;
+
+    String ptKey(GeoPoint p) =>
+        '${(p.latitude * 100000).round()}_${(p.longitude * 100000).round()}';
+
+    final endpointMap = <String, List<int>>{};
+    for (var i = 0; i < segments.length; i++) {
+      final seg = segments[i];
+      if (seg.length < 2) continue;
+      final kStart = ptKey(seg.first);
+      final kEnd = ptKey(seg.last);
+      endpointMap.putIfAbsent(kStart, () => <int>[]).add(i);
+      if (kEnd != kStart) {
+        endpointMap.putIfAbsent(kEnd, () => <int>[]).add(i);
+      }
+    }
+
+    final used = List<bool>.filled(segments.length, false);
+    final stitched = <List<GeoPoint>>[];
+
+    for (var i = 0; i < segments.length; i++) {
+      if (used[i] || segments[i].length < 2) continue;
+      used[i] = true;
+      final chain = List<GeoPoint>.from(segments[i]);
+
+      // Extend forward from chain.last
+      while (true) {
+        final tailKey = ptKey(chain.last);
+        final candidates = endpointMap[tailKey];
+        if (candidates == null) break;
+        int? nextIdx;
+        var reverse = false;
+        for (final idx in candidates) {
+          if (used[idx]) continue;
+          final cand = segments[idx];
+          if (ptKey(cand.first) == tailKey) {
+            nextIdx = idx;
+            reverse = false;
+            break;
+          }
+          if (ptKey(cand.last) == tailKey) {
+            nextIdx = idx;
+            reverse = true;
+            break;
+          }
+        }
+        if (nextIdx == null) break;
+        used[nextIdx] = true;
+        final seg = segments[nextIdx];
+        if (reverse) {
+          for (var j = seg.length - 2; j >= 0; j--) {
+            chain.add(seg[j]);
+          }
+        } else {
+          for (var j = 1; j < seg.length; j++) {
+            chain.add(seg[j]);
+          }
+        }
+      }
+
+      // Extend backward from chain.first
+      final prefix = <GeoPoint>[];
+      while (true) {
+        final headPt = prefix.isEmpty ? chain.first : prefix.last;
+        final headKey = ptKey(headPt);
+        final candidates = endpointMap[headKey];
+        if (candidates == null) break;
+        int? prevIdx;
+        var reverse = false;
+        for (final idx in candidates) {
+          if (used[idx]) continue;
+          final cand = segments[idx];
+          if (ptKey(cand.last) == headKey) {
+            prevIdx = idx;
+            reverse = false;
+            break;
+          }
+          if (ptKey(cand.first) == headKey) {
+            prevIdx = idx;
+            reverse = true;
+            break;
+          }
+        }
+        if (prevIdx == null) break;
+        used[prevIdx] = true;
+        final seg = segments[prevIdx];
+        if (reverse) {
+          for (var j = 1; j < seg.length; j++) {
+            prefix.add(seg[j]);
+          }
+        } else {
+          for (var j = seg.length - 2; j >= 0; j--) {
+            prefix.add(seg[j]);
+          }
+        }
+      }
+
+      if (prefix.isNotEmpty) {
+        stitched.add([...prefix.reversed, ...chain]);
+      } else {
+        stitched.add(chain);
+      }
+    }
+
+    return stitched;
   }
 }
 

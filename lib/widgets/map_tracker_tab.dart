@@ -495,6 +495,10 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                             analysis: analysis,
                             isJetLagTheme: isJetLagTheme,
                           ),
+                          if (game.visibleRailTracks.isNotEmpty)
+                            FastRailTracksLayer(
+                              tracks: game.visibleRailTracks,
+                            ),
                           if (dynamicOverlays!.polygons.isNotEmpty)
                             PolygonLayer(
                               polygons: dynamicOverlays.polygons,

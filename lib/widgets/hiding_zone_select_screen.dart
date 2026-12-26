@@ -516,6 +516,10 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
                       singleCityFillAlpha: 0.12,
                       singleCityBorderWidth: 2.5,
                     ),
+                    if (game.visibleRailTracks.isNotEmpty)
+                      FastRailTracksLayer(
+                        tracks: game.visibleRailTracks,
+                      ),
                     if (circles.isNotEmpty)
                       CircleLayer(
                         circles: circles,
