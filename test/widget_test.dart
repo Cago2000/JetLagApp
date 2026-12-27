@@ -8083,7 +8083,44 @@ void main() {
         reason: 'Delete button must be at the bottom-right below the title row',
       );
 
-      // Tapping GPS locate switches back to Map tab and centers on radarPos
+      // Toggling question visibility OFF dims card info, but keeps GPS locate & Delete buttons at full opacity and usable
+      await controller.toggleQuestionActive(radarQ.id);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widgetList<Opacity>(
+              find.ancestor(
+                of: find.text(radarQ.popupTitle),
+                matching: find.byType(Opacity),
+              ),
+            )
+            .any((o) => o.opacity < 1.0),
+        isTrue,
+      );
+      expect(
+        tester
+            .widgetList<Opacity>(
+              find.ancestor(
+                of: locateRadar,
+                matching: find.byType(Opacity),
+              ),
+            )
+            .any((o) => o.opacity < 1.0),
+        isFalse,
+      );
+      expect(
+        tester
+            .widgetList<Opacity>(
+              find.ancestor(
+                of: deleteRadar,
+                matching: find.byType(Opacity),
+              ),
+            )
+            .any((o) => o.opacity < 1.0),
+        isFalse,
+      );
+
+      // Tapping GPS locate even while toggled OFF switches back to Map tab and centers on radarPos
       await tester.tap(locateRadar);
       await tester.pumpAndSettle();
       expect(latestMapCenter, isNotNull);

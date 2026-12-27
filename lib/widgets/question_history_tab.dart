@@ -463,6 +463,7 @@ class _QuestionCard extends StatelessWidget {
         : baseTitle;
 
     final isCardLive = question.isWaitingForAnswer || question.isActive;
+    final contentOpacity = isCardLive ? 1.0 : 0.52;
     return Card(
       margin: EdgeInsets.only(bottom: bottomMargin),
       clipBehavior: Clip.antiAlias,
@@ -474,24 +475,24 @@ class _QuestionCard extends StatelessWidget {
               : Theme.of(context).colorScheme.outlineVariant,
         ),
       ),
-      child: Opacity(
-        opacity: isCardLive ? 1.0 : 0.52,
-        child: IntrinsicHeight(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Container(
-                width: 4,
-                color: color,
-              ),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 10, 8, 0),
-                  child: IntrinsicHeight(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        SizedBox(
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              width: 4,
+              color: color.withValues(alpha: contentOpacity),
+            ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 10, 8, 0),
+                child: IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Opacity(
+                        opacity: contentOpacity,
+                        child: SizedBox(
                           width: 38,
                           child: Column(
                             children: [
@@ -526,250 +527,286 @@ class _QuestionCard extends StatelessWidget {
                             ],
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                displayTitle,
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .titleSmall
-                                    ?.copyWith(
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                              ),
-                            ),
-                            if (!isPhoto)
-                              Switch(
-                                materialTapTargetSize:
-                                    MaterialTapTargetSize.shrinkWrap,
-                                value: switchValue,
-                                onChanged: canToggleSwitch
-                                    ? (_) => onToggle()
-                                    : null,
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 2),
-                        if (clockTickListenable != null)
-                          ListenableBuilder(
-                            listenable: clockTickListenable!,
-                            builder: (_, _) => buildStatusLine(),
-                          )
-                        else
-                          buildStatusLine(),
-                        const SizedBox(height: 2),
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            Expanded(
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.start,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
                                 children: [
-                                  Text(
-                                    costLabel,
-                                    style: mutedStyle,
+                                  Expanded(
+                                    child: Opacity(
+                                      opacity: contentOpacity,
+                                      child: Text(
+                                        displayTitle,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .titleSmall
+                                            ?.copyWith(
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                      ),
+                                    ),
                                   ),
-                                  if (question case final PhotoQuestion photo)
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 2),
-                                      child: Text(
-                                        photo.category.specification,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodySmall,
-                                      ),
+                                  if (!isPhoto)
+                                    Switch(
+                                      materialTapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                      value: switchValue,
+                                      onChanged: canToggleSwitch
+                                          ? (_) => onToggle()
+                                          : null,
                                     ),
-                                  if (question.notes.trim().isNotEmpty)
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 2),
-                                      child: Text(
-                                        question.notes.trim(),
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodySmall,
-                                      ),
-                                    ),
-                                  if (canHiderAnswerEarly) ...[
-                                    const SizedBox(height: 8),
-                                    if (isPhoto)
-                                      Wrap(
-                                        spacing: 8,
-                                        runSpacing: 6,
-                                        children: [
-                                          FilledButton.icon(
-                                            style: FilledButton.styleFrom(
-                                              backgroundColor: answerBtnBg,
-                                              foregroundColor: Colors.white,
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                horizontal: 12,
-                                                vertical: 6,
-                                              ),
-                                              minimumSize: const Size(0, 34),
-                                              tapTargetSize:
-                                                  MaterialTapTargetSize
-                                                      .shrinkWrap,
-                                            ),
-                                            onPressed: onSendAutoAnswerEarly,
-                                            icon: const Icon(
-                                              Icons.check_circle_outline,
-                                              size: 15,
-                                            ),
-                                            label: const Text(
-                                              'Photo sent',
-                                              maxLines: 1,
-                                              softWrap: false,
-                                            ),
-                                          ),
-                                          FilledButton.icon(
-                                            style: FilledButton.styleFrom(
-                                              backgroundColor:
-                                                  Colors.deepOrange.shade700,
-                                              foregroundColor: Colors.white,
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                horizontal: 12,
-                                                vertical: 6,
-                                              ),
-                                              minimumSize: const Size(0, 34),
-                                              tapTargetSize:
-                                                  MaterialTapTargetSize
-                                                      .shrinkWrap,
-                                            ),
-                                            onPressed: onCannotSendPhoto,
-                                            icon: const Icon(
-                                              Icons.no_photography_outlined,
-                                              size: 15,
-                                            ),
-                                            label: const Text(
-                                              'Cannot send photo',
-                                              maxLines: 1,
-                                              softWrap: false,
-                                            ),
-                                          ),
-                                        ],
-                                      )
-                                    else
-                                      FilledButton.icon(
-                                        style: FilledButton.styleFrom(
-                                          backgroundColor: answerBtnBg,
-                                          foregroundColor: Colors.white,
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 12,
-                                            vertical: 6,
-                                          ),
-                                          minimumSize: const Size(0, 34),
-                                          tapTargetSize:
-                                              MaterialTapTargetSize.shrinkWrap,
-                                        ),
-                                        onPressed: onSendAutoAnswerEarly,
-                                        icon: Icon(
-                                          isMissingGps
-                                              ? Icons.my_location
-                                              : Icons.send,
-                                          size: 15,
-                                        ),
-                                        label: const FittedBox(
-                                          fit: BoxFit.scaleDown,
-                                          child: Text(
-                                            'Answer',
-                                            maxLines: 1,
-                                            softWrap: false,
-                                          ),
-                                        ),
-                                      ),
-                                    if (canVeto || canRandomize) ...[
-                                      const SizedBox(height: 6),
-                                      Wrap(
-                                        spacing: 8,
-                                        runSpacing: 6,
-                                        children: [
-                                          if (canVeto)
-                                            buildPowerupFilledButton(
-                                              buttonKey: Key(
-                                                'card_veto_${question.id}',
-                                              ),
-                                              label: 'Veto',
-                                              icon: Icons.block,
-                                              backgroundColor:
-                                                  jetLagPowerupVetoRed,
-                                              compact: true,
-                                              onPressed: onVeto,
-                                            ),
-                                          if (canRandomize)
-                                            buildPowerupFilledButton(
-                                              buttonKey: Key(
-                                                'card_randomize_${question.id}',
-                                              ),
-                                              label: 'Randomize',
-                                              icon: Icons.shuffle,
-                                              backgroundColor:
-                                                  jetLagPowerupRandomizeOrange,
-                                              compact: true,
-                                              onPressed: onRandomize,
-                                            ),
-                                        ],
-                                      ),
-                                    ],
-                                  ],
                                 ],
                               ),
-                            ),
-                            if (onLocateOnMap != null)
-                              IconButton(
-                                key: Key('locate_question_${question.id}'),
-                                tooltip: 'Show on map',
-                                visualDensity: VisualDensity.compact,
-                                constraints: const BoxConstraints.tightFor(
-                                  width: 34,
-                                  height: 34,
-                                ),
-                                padding: EdgeInsets.zero,
-                                onPressed: onLocateOnMap,
-                                icon: const Icon(
-                                  Icons.my_location,
-                                  size: 19,
-                                ),
+                              const SizedBox(height: 2),
+                              Opacity(
+                                opacity: contentOpacity,
+                                child: clockTickListenable != null
+                                    ? ListenableBuilder(
+                                        listenable: clockTickListenable!,
+                                        builder: (_, _) => buildStatusLine(),
+                                      )
+                                    : buildStatusLine(),
                               ),
-                            if (onDelete != null)
-                              IconButton(
-                                key: Key('delete_question_${question.id}'),
-                                tooltip: 'Delete question',
-                                visualDensity: VisualDensity.compact,
-                                constraints: const BoxConstraints.tightFor(
-                                  width: 34,
-                                  height: 34,
-                                ),
-                                padding: EdgeInsets.zero,
-                                onPressed: onDelete,
-                                icon: const Icon(
-                                  Icons.delete_outline,
-                                  size: 20,
-                                ),
+                              const SizedBox(height: 2),
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Opacity(
+                                          opacity: contentOpacity,
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                costLabel,
+                                                style: mutedStyle,
+                                              ),
+                                              if (question
+                                                  case final PhotoQuestion
+                                                      photo)
+                                                Padding(
+                                                  padding:
+                                                      const EdgeInsets.only(
+                                                    top: 2,
+                                                  ),
+                                                  child: Text(
+                                                    photo
+                                                        .category.specification,
+                                                    style: Theme.of(context)
+                                                        .textTheme
+                                                        .bodySmall,
+                                                  ),
+                                                ),
+                                              if (question.notes
+                                                  .trim()
+                                                  .isNotEmpty)
+                                                Padding(
+                                                  padding:
+                                                      const EdgeInsets.only(
+                                                    top: 2,
+                                                  ),
+                                                  child: Text(
+                                                    question.notes.trim(),
+                                                    style: Theme.of(context)
+                                                        .textTheme
+                                                        .bodySmall,
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                        ),
+                                        if (canHiderAnswerEarly) ...[
+                                          const SizedBox(height: 8),
+                                          if (isPhoto)
+                                            Wrap(
+                                              spacing: 8,
+                                              runSpacing: 6,
+                                              children: [
+                                                FilledButton.icon(
+                                                  style: FilledButton.styleFrom(
+                                                    backgroundColor:
+                                                        answerBtnBg,
+                                                    foregroundColor:
+                                                        Colors.white,
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 12,
+                                                      vertical: 6,
+                                                    ),
+                                                    minimumSize:
+                                                        const Size(0, 34),
+                                                    tapTargetSize:
+                                                        MaterialTapTargetSize
+                                                            .shrinkWrap,
+                                                  ),
+                                                  onPressed:
+                                                      onSendAutoAnswerEarly,
+                                                  icon: const Icon(
+                                                    Icons.check_circle_outline,
+                                                    size: 15,
+                                                  ),
+                                                  label: const Text(
+                                                    'Photo sent',
+                                                    maxLines: 1,
+                                                    softWrap: false,
+                                                  ),
+                                                ),
+                                                FilledButton.icon(
+                                                  style: FilledButton.styleFrom(
+                                                    backgroundColor: Colors
+                                                        .deepOrange.shade700,
+                                                    foregroundColor:
+                                                        Colors.white,
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 12,
+                                                      vertical: 6,
+                                                    ),
+                                                    minimumSize:
+                                                        const Size(0, 34),
+                                                    tapTargetSize:
+                                                        MaterialTapTargetSize
+                                                            .shrinkWrap,
+                                                  ),
+                                                  onPressed: onCannotSendPhoto,
+                                                  icon: const Icon(
+                                                    Icons
+                                                        .no_photography_outlined,
+                                                    size: 15,
+                                                  ),
+                                                  label: const Text(
+                                                    'Cannot send photo',
+                                                    maxLines: 1,
+                                                    softWrap: false,
+                                                  ),
+                                                ),
+                                              ],
+                                            )
+                                          else
+                                            FilledButton.icon(
+                                              style: FilledButton.styleFrom(
+                                                backgroundColor: answerBtnBg,
+                                                foregroundColor: Colors.white,
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 12,
+                                                  vertical: 6,
+                                                ),
+                                                minimumSize: const Size(0, 34),
+                                                tapTargetSize:
+                                                    MaterialTapTargetSize
+                                                        .shrinkWrap,
+                                              ),
+                                              onPressed: onSendAutoAnswerEarly,
+                                              icon: Icon(
+                                                isMissingGps
+                                                    ? Icons.my_location
+                                                    : Icons.send,
+                                                size: 15,
+                                              ),
+                                              label: const FittedBox(
+                                                fit: BoxFit.scaleDown,
+                                                child: Text(
+                                                  'Answer',
+                                                  maxLines: 1,
+                                                  softWrap: false,
+                                                ),
+                                              ),
+                                            ),
+                                          if (canVeto || canRandomize) ...[
+                                            const SizedBox(height: 6),
+                                            Wrap(
+                                              spacing: 8,
+                                              runSpacing: 6,
+                                              children: [
+                                                if (canVeto)
+                                                  buildPowerupFilledButton(
+                                                    buttonKey: Key(
+                                                      'card_veto_${question.id}',
+                                                    ),
+                                                    label: 'Veto',
+                                                    icon: Icons.block,
+                                                    backgroundColor:
+                                                        jetLagPowerupVetoRed,
+                                                    compact: true,
+                                                    onPressed: onVeto,
+                                                  ),
+                                                if (canRandomize)
+                                                  buildPowerupFilledButton(
+                                                    buttonKey: Key(
+                                                      'card_randomize_${question.id}',
+                                                    ),
+                                                    label: 'Randomize',
+                                                    icon: Icons.shuffle,
+                                                    backgroundColor:
+                                                        jetLagPowerupRandomizeOrange,
+                                                    compact: true,
+                                                    onPressed: onRandomize,
+                                                  ),
+                                              ],
+                                            ),
+                                          ],
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                  if (onLocateOnMap != null)
+                                    IconButton(
+                                      key: Key('locate_question_${question.id}'),
+                                      tooltip: 'Show on map',
+                                      visualDensity: VisualDensity.compact,
+                                      constraints: const BoxConstraints.tightFor(
+                                        width: 34,
+                                        height: 34,
+                                      ),
+                                      padding: EdgeInsets.zero,
+                                      onPressed: onLocateOnMap,
+                                      icon: const Icon(
+                                        Icons.my_location,
+                                        size: 19,
+                                      ),
+                                    ),
+                                  if (onDelete != null)
+                                    IconButton(
+                                      key: Key('delete_question_${question.id}'),
+                                      tooltip: 'Delete question',
+                                      visualDensity: VisualDensity.compact,
+                                      constraints: const BoxConstraints.tightFor(
+                                        width: 34,
+                                        height: 34,
+                                      ),
+                                      padding: EdgeInsets.zero,
+                                      onPressed: onDelete,
+                                      icon: const Icon(
+                                        Icons.delete_outline,
+                                        size: 20,
+                                      ),
+                                    ),
+                                ],
                               ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 ),
-              ],
-            ),
-          ),
-        ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
