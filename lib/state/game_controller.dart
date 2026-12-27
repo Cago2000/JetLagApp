@@ -158,8 +158,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   String? _locationError;
   bool _useMockGps = false;
   MapTerrainLayer _terrainLayer = MapTerrainLayer.standard;
-  bool _gpsSharingEnabled = false;
-  bool _backgroundGpsEnabled = false;
+  GpsTrackingMode _gpsTrackingMode = GpsTrackingMode.off;
   bool _isAppInBackground = false;
   GeoPoint _mockGpsLocation = GeoMath.defaultCenter;
   StreamSubscription<GeoPoint>? _locationStreamSub;
@@ -329,68 +328,13 @@ abstract class _GameControllerBase extends ChangeNotifier {
   AppThemeMode get themeMode => _themeModeNotifier.value;
   ValueListenable<AppThemeMode> get themeModeListenable => _themeModeNotifier;
 
-  bool get backgroundGpsEnabled => _backgroundGpsEnabled;
+  GpsTrackingMode get gpsTrackingMode => _gpsTrackingMode;
 
-  bool get hasAnyLobbyWithGpsEnabled =>
-      _gpsSharingEnabled || _games.any((g) => g.lobby.gpsSharingEnabled);
+  bool get backgroundGpsEnabled =>
+      _gpsTrackingMode == GpsTrackingMode.background;
 
-  /// Disables GPS sharing across every saved lobby on this device and stops
-  /// all live/background GPS tracking immediately.
-  Future<void> stopAllLobbyGps() async {
-    _gpsSharingEnabled = false;
-    var changed = false;
-    _games = _games.map((g) {
-      if (g.lobby.gpsSharingEnabled || !g.lobby.gpsSharingOptedOut) {
-        changed = true;
-        return g.copyWith(
-          lobby: g.lobby.copyWith(
-            gpsSharingEnabled: false,
-            gpsSharingOptedOut: true,
-          ),
-        );
-      }
-      return g;
-    }).toList();
-    if (_activeGame.lobby.gpsSharingEnabled ||
-        !_activeGame.lobby.gpsSharingOptedOut) {
-      changed = true;
-      _activeGame = _activeGame.copyWith(
-        lobby: _activeGame.lobby.copyWith(
-          gpsSharingEnabled: false,
-          gpsSharingOptedOut: true,
-        ),
-      );
-    }
-    if (changed) {
-      await _persist();
-    }
-    if (_isDisposed) return;
-    _lastForegroundSyncSignature = null;
-    await _stopBackgroundLocationTracking();
-    _syncLobbyTicker();
-    if (_activeGame.lobby.enabled &&
-        _activeGame.lobby.liveSyncEnabled &&
-        _activeGame.lobby.roomCode.trim().isNotEmpty) {
-      unawaited(publishLobbyPresence());
-    }
-    notifyListeners();
-  }
-
-  Future<void> setBackgroundGpsEnabled(bool enabled) async {
-    final prev = _backgroundGpsEnabled;
-    _backgroundGpsEnabled = enabled;
-    if (prev != enabled) {
-      await _storage.saveBackgroundGpsEnabled(enabled);
-      if (_isDisposed) return;
-    }
-    if (!enabled) {
-      await stopAllLobbyGps();
-      return;
-    }
-    _lastForegroundSyncSignature = null;
-    _syncLobbyTicker();
-    notifyListeners();
-  }
+  bool get gpsSharingEnabled =>
+      !_useMockGps && _gpsTrackingMode != GpsTrackingMode.off;
 
   Future<void> setThemeMode(AppThemeMode mode) async {
     if (_themeModeNotifier.value == mode) return;
@@ -1330,9 +1274,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
     try {
       _themeModeNotifier.value = await _storage.loadThemeMode();
       try {
-        _backgroundGpsEnabled = await _storage.loadBackgroundGpsEnabled();
+        _gpsTrackingMode = await _storage.loadGpsTrackingMode();
       } catch (_) {
-        _backgroundGpsEnabled = false;
+        _gpsTrackingMode = GpsTrackingMode.off;
       }
       final savedRecentCities = await _storage.loadRecentRegionSearches();
       if (savedRecentCities.isNotEmpty) {
@@ -1443,7 +1387,6 @@ abstract class _GameControllerBase extends ChangeNotifier {
           .toList();
     }
 
-    _gpsSharingEnabled = _activeGame.lobby.gpsSharingEnabled;
     for (final c in _activeGame.cards) {
       if (c.type == DeckCardType.curse) {
         if (!c.isPlayed) {
@@ -1500,11 +1443,11 @@ abstract class _GameControllerBase extends ChangeNotifier {
   }
 
   /// Called when the app moves into the background or is detached so GPS
-  /// tracking pauses immediately whenever [backgroundGpsEnabled] is off.
+  /// tracking pauses immediately whenever [gpsTrackingMode] is not background.
   void onAppPaused() {
     if (_isDisposed || !_isInitialized) return;
     _isAppInBackground = true;
-    if (!_backgroundGpsEnabled) {
+    if (_gpsTrackingMode != GpsTrackingMode.background) {
       unawaited(_stopBackgroundLocationTracking());
       _syncLobbyTicker();
     }
@@ -1965,8 +1908,10 @@ abstract class _GameControllerBase extends ChangeNotifier {
     final room = LobbySyncService.normalizeRoomCode(primaryGame.lobby.roomCode);
     final roleLabel = primaryGame.role.label;
     final phaseLabel = primaryGame.phase.label;
+    final allowBackgroundGps =
+        _gpsTrackingMode == GpsTrackingMode.background;
     final liveTargets = <LiveLobbyGpsTarget>[
-      if (_backgroundGpsEnabled)
+      if (allowBackgroundGps)
         for (final g in allLiveGames)
           if (_shouldTrackGameLocation(g))
             LiveLobbyGpsTarget(
@@ -1981,7 +1926,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
                   !_isTeamPinOwnedByOtherActiveTeammate(g.lobby, g.role),
             ),
     ];
-    final trackGps = _backgroundGpsEnabled && liveTargets.isNotEmpty;
+    final trackGps = allowBackgroundGps && liveTargets.isNotEmpty;
     final gpsTrackFlag = trackGps
         ? (_locationStreamSub != null ? 'gps' : 'track')
         : (_fgsLocationPermSynced ? 'perm' : 'nogps');
@@ -1992,7 +1937,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
         )
         .join(',');
     final sig =
-        '$room|$roleLabel|$phaseLabel|bg=$_backgroundGpsEnabled|$gpsTrackFlag|$targetsSig';
+        '$room|$roleLabel|$phaseLabel|gpsMode=${_gpsTrackingMode.name}|$gpsTrackFlag|$targetsSig';
     if (sig == _lastForegroundSyncSignature) return;
     _lastForegroundSyncSignature = sig;
     unawaited(
@@ -2057,8 +2002,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
         .toList()
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     if (recompute) {
-      _gpsSharingEnabled = _activeGame.lobby.gpsSharingEnabled;
-    for (final c in _activeGame.cards) {
+      for (final c in _activeGame.cards) {
       if (c.type == DeckCardType.curse) {
         if (!c.isPlayed) {
           _notifiedSeekerCurseIds.add(c.id);

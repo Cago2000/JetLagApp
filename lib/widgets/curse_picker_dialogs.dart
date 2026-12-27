@@ -47,7 +47,7 @@ class _AddCurseSheetBodyState extends State<_AddCurseSheetBody> {
       builder: (sheetCtx, scrollController) => Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
             child: Row(
               children: [
                 Expanded(
@@ -72,6 +72,18 @@ class _AddCurseSheetBodyState extends State<_AddCurseSheetBody> {
                     maxLines: 1,
                     softWrap: false,
                   ),
+                ),
+                IconButton(
+                  key: const Key('close_add_curse_sheet_btn'),
+                  tooltip: 'Close',
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 36,
+                    height: 36,
+                  ),
+                  padding: EdgeInsets.zero,
+                  onPressed: () => Navigator.of(sheetCtx).pop(),
+                  icon: const Icon(Icons.close, size: 22),
                 ),
               ],
             ),

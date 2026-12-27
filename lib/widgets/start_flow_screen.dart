@@ -585,9 +585,12 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                                 const DashedTicketDivider(height: 22),
                                 TextField(
                                   controller: _joinCodeController,
-                                  keyboardType: TextInputType.visiblePassword,
+                                  keyboardType: TextInputType.text,
                                   textCapitalization:
                                       TextCapitalization.characters,
+                                  inputFormatters: const [
+                                    RoomCodeTextInputFormatter(),
+                                  ],
                                   autocorrect: false,
                                   enableSuggestions: false,
                                   maxLength: 500,

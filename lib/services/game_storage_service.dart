@@ -20,6 +20,7 @@ class GameStorageService {
   static const String _cachedRegionsKey = 'jetlag_cached_regions_v1';
   static const String _backgroundGpsEnabledKey =
       'jetlag_background_gps_enabled_v1';
+  static const String _gpsTrackingModeKey = 'jetlag_gps_tracking_mode_v1';
 
   Future<Set<String>> _loadIdSet(String key) async {
     final prefs = await SharedPreferences.getInstance();
@@ -112,6 +113,29 @@ class GameStorageService {
     _serializedRegionCache.removeWhere((id, _) => !activeIds.contains(id));
     final encoded = '[${regions.map(_encodeRegionCached).join(',')}]';
     await prefs.setString(_cachedRegionsKey, encoded);
+  }
+
+  Future<GpsTrackingMode> loadGpsTrackingMode() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_gpsTrackingModeKey)?.trim();
+    if (raw != null && raw.isNotEmpty) {
+      return GpsTrackingMode.values.firstWhere(
+        (m) => m.name == raw,
+        orElse: () => GpsTrackingMode.off,
+      );
+    }
+    return (await loadBackgroundGpsEnabled())
+        ? GpsTrackingMode.background
+        : GpsTrackingMode.off;
+  }
+
+  Future<void> saveGpsTrackingMode(GpsTrackingMode mode) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_gpsTrackingModeKey, mode.name);
+    await prefs.setBool(
+      _backgroundGpsEnabledKey,
+      mode == GpsTrackingMode.background,
+    );
   }
 
   Future<bool> loadBackgroundGpsEnabled() async {

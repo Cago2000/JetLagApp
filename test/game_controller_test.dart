@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -21,6 +23,49 @@ class _FakeLocationService extends LocationService {
   @override
   Future<LocationResult> getCurrentLocation() async =>
       const LocationResult.success(GeoPoint(47.3769, 8.5417));
+}
+
+class _CountingLocationService extends LocationService {
+  int currentLocationCalls = 0;
+  int backgroundLocationCalls = 0;
+  int watchStreamCalls = 0;
+  bool streamCanceled = false;
+  StreamController<GeoPoint>? _controller;
+
+  @override
+  Future<bool> hasLocationPermission() async => true;
+
+  @override
+  Future<LocationResult> getCurrentLocation() async {
+    currentLocationCalls++;
+    return const LocationResult.success(GeoPoint(47.3769, 8.5417));
+  }
+
+  @override
+  Future<LocationResult> getBackgroundLocation() async {
+    backgroundLocationCalls++;
+    return const LocationResult.success(GeoPoint(47.3769, 8.5417));
+  }
+
+  @override
+  Future<Stream<GeoPoint>?> watchPositionStream({
+    bool enableBackground = true,
+    bool requestPermissionIfDenied = false,
+  }) async {
+    watchStreamCalls++;
+    streamCanceled = false;
+    _controller?.close();
+    _controller = StreamController<GeoPoint>(
+      onCancel: () {
+        streamCanceled = true;
+      },
+    );
+    return _controller!.stream;
+  }
+
+  void dispose() {
+    _controller?.close();
+  }
 }
 
 class _ThrowingStorageService extends GameStorageService {
@@ -1046,4 +1091,70 @@ void main() {
     expect(CardCatalog.formatCountdownSeconds(125), '02:05');
     expect(CardCatalog.formatCountdownSeconds(3661), '1:01:01');
   });
+
+  test(
+    'GPS mode Off and Only while using app prevent background GPS hardware reads and cancel stream on pause',
+    () async {
+      final locService = _CountingLocationService();
+      final controller = GameController(
+        locationService: locService,
+        lobbySyncService: _offlineLobbyService(),
+      );
+      await controller.initialize();
+      expect(controller.gpsTrackingMode, GpsTrackingMode.off);
+      expect(controller.backgroundGpsEnabled, isFalse);
+
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        10000,
+      );
+      await controller.setStationSourceMode(StationSourceMode.custom);
+      await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await controller.updateLobbyConfig(
+        relayBaseUrl: 'https://demo-default-rtdb.firebasedatabase.app',
+      );
+      await controller.finishHostSetupAndOpenLobby(
+        roomCode: 'BGGPS12345',
+        publishSetup: false,
+      );
+
+      // In Off mode, silent fetch and lobby sync never wake up LocationService.
+      expect(await controller.fetchCurrentLocation(silent: true), isNull);
+      await controller.syncLobbyNow(fetchLocationFirst: true, forcePoll: true);
+      expect(
+        locService.currentLocationCalls + locService.backgroundLocationCalls,
+        0,
+      );
+      expect(locService.watchStreamCalls, 0);
+
+      // Switching to Only while using app starts foreground GPS stream.
+      await controller.setGpsTrackingMode(GpsTrackingMode.whileUsingApp);
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.isBackgroundTrackingActive, isTrue);
+      expect(locService.watchStreamCalls, 1);
+
+      // App goes to background in Only while using app mode:
+      // stream must cancel immediately and silent background reads must not
+      // wake up LocationService at all.
+      final callsBeforeBg =
+          locService.currentLocationCalls + locService.backgroundLocationCalls;
+      controller.onAppPaused();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(controller.isBackgroundTrackingActive, isFalse);
+      expect(locService.streamCanceled, isTrue);
+
+      final silentBg = await controller.fetchCurrentLocation(silent: true);
+      expect(silentBg, isNull);
+      await controller.syncLobbyNow(fetchLocationFirst: true, forcePoll: true);
+      expect(
+        locService.currentLocationCalls + locService.backgroundLocationCalls,
+        callsBeforeBg,
+      );
+      expect(locService.watchStreamCalls, 1);
+
+      controller.dispose();
+      locService.dispose();
+    },
+  );
 }

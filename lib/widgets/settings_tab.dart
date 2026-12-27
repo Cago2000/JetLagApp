@@ -1,7 +1,9 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/game_models.dart';
 import '../models/question_models.dart';
+import '../services/background_lobby_service.dart';
 import '../state/game_controller.dart';
 import 'ui_kit.dart';
 
@@ -74,8 +76,8 @@ class SettingsTab extends StatelessWidget {
                 ),
               ],
               const SizedBox(height: 12),
-              BackgroundGpsSettingsCard(controller: controller),
-              if (!designOnly)
+              GpsSettingsCard(controller: controller),
+              if (controller.gpsTrackingMode == GpsTrackingMode.background)
                 const Padding(
                   padding: EdgeInsets.only(top: 12),
                   child: BackgroundReadinessBanner(),
@@ -592,12 +594,45 @@ class _SyncServerSettingsCardState extends State<SyncServerSettingsCard> {
   }
 }
 
-/// Global toggle controlling whether device GPS continues sending to active
-/// lobbies when the app is minimized or closed. Defaults to OFF on install.
-class BackgroundGpsSettingsCard extends StatelessWidget {
-  const BackgroundGpsSettingsCard({super.key, required this.controller});
+/// Single global GPS control in Settings with three modes: Off,
+/// Only while using app, and Background GPS. Defaults to Off on install.
+class GpsSettingsCard extends StatelessWidget {
+  const GpsSettingsCard({super.key, required this.controller});
 
   final GameController controller;
+
+  static Key _optionKey(GpsTrackingMode mode) {
+    switch (mode) {
+      case GpsTrackingMode.off:
+        return const Key('settings_gps_mode_off');
+      case GpsTrackingMode.whileUsingApp:
+        return const Key('settings_gps_mode_while_using');
+      case GpsTrackingMode.background:
+        return const Key('settings_gps_mode_background');
+    }
+  }
+
+  static String _optionSubtitle(GpsTrackingMode mode) {
+    switch (mode) {
+      case GpsTrackingMode.off:
+        return 'GPS is off everywhere to save battery.';
+      case GpsTrackingMode.whileUsingApp:
+        return 'Shares GPS in active lobbies while the app is open.';
+      case GpsTrackingMode.background:
+        return 'Keeps sharing GPS in active lobbies when minimized or closed.';
+    }
+  }
+
+  static IconData _headerIcon(GpsTrackingMode mode) {
+    switch (mode) {
+      case GpsTrackingMode.off:
+        return Icons.gps_off;
+      case GpsTrackingMode.whileUsingApp:
+        return Icons.gps_not_fixed;
+      case GpsTrackingMode.background:
+        return Icons.gps_fixed;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -605,7 +640,10 @@ class BackgroundGpsSettingsCard extends StatelessWidget {
     Widget buildCard(BuildContext panelCtx) {
       final theme = Theme.of(panelCtx);
       final accent = isJetLag ? Colors.white : theme.colorScheme.primary;
-      final enabled = controller.backgroundGpsEnabled;
+      final selectedAccent =
+          isJetLag ? JetLagPalette.activeOrange : theme.colorScheme.primary;
+      final mode = controller.gpsTrackingMode;
+      final isDark = theme.brightness == Brightness.dark;
       return Card(
         color: isJetLag ? jetLagNavyColor : null,
         child: Padding(
@@ -615,14 +653,11 @@ class BackgroundGpsSettingsCard extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  Icon(
-                    enabled ? Icons.gps_fixed : Icons.gps_off,
-                    color: accent,
-                  ),
+                  Icon(_headerIcon(mode), color: accent),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Background GPS',
+                      'GPS',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleMedium?.copyWith(
@@ -631,32 +666,178 @@ class BackgroundGpsSettingsCard extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if (controller.isLocating)
+                    const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
                 ],
               ),
-              const SizedBox(height: 4),
-              SwitchListTile.adaptive(
-                key: const Key('settings_background_gps_switch'),
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                title: const Text('Send GPS in Background'),
-                subtitle: Text(
-                  enabled
-                      ? 'Active — sends GPS in background for active lobbies with GPS on. Turning off disables GPS in all lobbies.'
-                      : 'Off — GPS only sends while open in a lobby with GPS on.',
+              const SizedBox(height: 10),
+              for (var i = 0; i < GpsTrackingMode.values.length; i++) ...[
+                if (i > 0) const SizedBox(height: 6),
+                Builder(
+                  builder: (ctx) {
+                    final option = GpsTrackingMode.values[i];
+                    final selected = mode == option;
+                    return Semantics(
+                      selected: selected,
+                      inMutuallyExclusiveGroup: true,
+                      child: InkWell(
+                        key: _optionKey(option),
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: controller.isLocating
+                            ? null
+                            : () => controller.setGpsTrackingMode(option),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: selected
+                                ? selectedAccent.withValues(
+                                    alpha: isDark ? 0.18 : 0.10,
+                                  )
+                                : (isJetLag
+                                    ? JetLagPalette.navyElevated
+                                        .withValues(alpha: 0.45)
+                                    : theme.colorScheme.surfaceContainerHighest
+                                        .withValues(alpha: 0.35)),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: selected
+                                  ? selectedAccent
+                                  : theme.colorScheme.outlineVariant,
+                              width: selected ? 1.5 : 1,
+                            ),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(top: 1),
+                                child: Icon(
+                                  selected
+                                      ? Icons.radio_button_checked
+                                      : Icons.radio_button_unchecked,
+                                  size: 20,
+                                  color: selected
+                                      ? selectedAccent
+                                      : (isJetLag
+                                          ? Colors.white60
+                                          : theme.colorScheme.onSurfaceVariant),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      option.label,
+                                      style: theme.textTheme.bodyMedium
+                                          ?.copyWith(
+                                        fontWeight: selected
+                                            ? FontWeight.w700
+                                            : FontWeight.w600,
+                                        color: isJetLag ? Colors.white : null,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      _optionSubtitle(option),
+                                      style:
+                                          theme.textTheme.bodySmall?.copyWith(
+                                        color: isJetLag
+                                            ? Colors.white70
+                                            : theme
+                                                .colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
                 ),
-                value: enabled,
-                onChanged: controller.setBackgroundGpsEnabled,
-              ),
-              if (!enabled && controller.hasAnyLobbyWithGpsEnabled) ...[
-                const SizedBox(height: 6),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: FilledButton.tonalIcon(
-                    key: const Key('settings_stop_all_lobby_gps_btn'),
-                    onPressed: controller.stopAllLobbyGps,
-                    icon: const Icon(Icons.gps_off, size: 18),
-                    label: const Text('Stop GPS in All Lobbies'),
+              ],
+              if (mode != GpsTrackingMode.off &&
+                  controller.locationError != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  controller.locationError!,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: isDark ? Colors.orange.shade200 : Colors.red.shade700,
                   ),
+                ),
+              ],
+              if (!kIsWeb &&
+                  defaultTargetPlatform == TargetPlatform.android) ...[
+                const Divider(height: 18),
+                Text(
+                  'Phone Settings',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: isJetLag
+                        ? Colors.white70
+                        : theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    OutlinedButton.icon(
+                      key: const Key('settings_open_app_permissions_btn'),
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                      ),
+                      onPressed: BackgroundLobbyService.openAppSettings,
+                      icon: const Icon(
+                        Icons.admin_panel_settings_outlined,
+                        size: 16,
+                      ),
+                      label: const Text('App Permissions'),
+                    ),
+                    OutlinedButton.icon(
+                      key: const Key('settings_open_battery_settings_btn'),
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                      ),
+                      onPressed: BackgroundLobbyService.openBatterySettings,
+                      icon: const Icon(Icons.battery_charging_full, size: 16),
+                      label: const Text('Battery'),
+                    ),
+                    OutlinedButton.icon(
+                      key: const Key('settings_open_gps_settings_btn'),
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                      ),
+                      onPressed:
+                          BackgroundLobbyService.openLocationSourceSettings,
+                      icon: const Icon(Icons.location_on_outlined, size: 16),
+                      label: const Text('Phone GPS'),
+                    ),
+                  ],
                 ),
               ],
             ],

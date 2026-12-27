@@ -774,7 +774,6 @@ mixin _GameControllerSession on _GameControllerBase {
         roomCode.trim().isNotEmpty;
 
     _lobbySessionEpoch++;
-    _gpsSharingEnabled = false;
     _hasPendingSetupPublish = false;
     _hasPendingPresencePublish = false;
     _hasPendingQuestionsPublish = false;

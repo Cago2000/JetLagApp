@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/game_models.dart';
@@ -1193,5 +1194,25 @@ class _BackgroundReadinessBannerState extends State<BackgroundReadinessBanner>
       color: isJetLag ? JetLagPalette.navy : null,
       child: content,
     );
+  }
+}
+
+/// Automatically converts typed or pasted room codes to uppercase while leaving
+/// pasted invite URLs (`jetlag://...` or `https://...`) untouched.
+class RoomCodeTextInputFormatter extends TextInputFormatter {
+  const RoomCodeTextInputFormatter();
+
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final text = newValue.text;
+    if (text.contains('://') || text.contains('/') || text.contains('?')) {
+      return newValue;
+    }
+    final upper = text.toUpperCase();
+    if (upper == text) return newValue;
+    return newValue.copyWith(text: upper);
   }
 }

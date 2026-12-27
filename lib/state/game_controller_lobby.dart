@@ -45,7 +45,7 @@ mixin _GameControllerLobby on _GameControllerBase {
     final existing = existingIdx >= 0 ? lobby.players[existingIdx] : null;
     final existingJoined = existing?.joinedAtEpochMs ?? 0;
     final joinedAtMs = existingJoined > 0 ? existingJoined : nowMs;
-    final hasGps = (_gpsSharingEnabled && currentLocation != null) ||
+    final hasGps = (gpsSharingEnabled && currentLocation != null) ||
         (role == PlayerRole.hider
             ? lobby.hiderGroupGps != null
             : lobby.seekerGroupGps != null);
@@ -725,7 +725,6 @@ mixin _GameControllerLobby on _GameControllerBase {
     if (dropPlaceholder) {
       _games = _games.where((g) => g.id != prevId).toList();
     }
-    _gpsSharingEnabled = _activeGame.lobby.gpsSharingEnabled;
     _recomputeRegion();
     _syncTicker();
     _syncLobbyTicker();
@@ -822,7 +821,6 @@ mixin _GameControllerLobby on _GameControllerBase {
     final leavingGame = _activeGame;
     final leftGameId = leavingGame.id;
 
-    _gpsSharingEnabled = false;
     await _stopBackgroundLocationTracking();
     _resetLobbySyncStateForNewSession();
     _hasPendingSetupPublish = false;
@@ -876,6 +874,7 @@ mixin _GameControllerLobby on _GameControllerBase {
     _activeGame = clean;
     clearQuestionDrafts();
     _recomputeRegion();
+    _lastForegroundSyncSignature = null;
     _syncTicker();
     _syncLobbyTicker();
     await _persist();

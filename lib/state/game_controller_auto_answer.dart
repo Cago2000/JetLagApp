@@ -659,10 +659,11 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     final currentPin = _activeGame.role == PlayerRole.seeker
         ? _activeGame.lobby.seekerGroupGps
         : _activeGame.lobby.hiderGroupGps;
-    final suspendedInBg =
-        (isHeadlessBackground || _isAppInBackground) && !_backgroundGpsEnabled;
+    final suspendedInBg = (isHeadlessBackground || _isAppInBackground) &&
+        _gpsTrackingMode != GpsTrackingMode.background;
     final willPublish = publishIfLive &&
-        (_useMockGps || (_gpsSharingEnabled && !suspendedInBg)) &&
+        (_useMockGps ||
+            (_gpsTrackingMode != GpsTrackingMode.off && !suspendedInBg)) &&
         _activeGame.lobby.liveSyncEnabled &&
         _activeGame.lobby.roomCode.trim().isNotEmpty &&
         _shouldPublishLocation(
@@ -1297,8 +1298,12 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     }
 
     GeoPoint? hiderPos = effectiveHiderGroupLocation;
-    if (target.isAwaitingHiderGps && outcome == null && hiderPos == null) {
-      hiderPos = await fetchCurrentLocation(silent: true);
+    if (target.isAwaitingHiderGps &&
+        outcome == null &&
+        hiderPos == null &&
+        !isHeadlessBackground &&
+        !_isAppInBackground) {
+      hiderPos = await fetchCurrentLocation();
       if (hiderPos == null) return false;
     }
 

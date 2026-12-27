@@ -54,6 +54,11 @@ class LobbySyncForegroundService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var activeLocationListener: LocationListenerCompat? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        runningInstance = this
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun startContinuousLocationUpdatesIfNeeded(trackGps: Boolean) {
@@ -209,7 +214,8 @@ class LobbySyncForegroundService : Service() {
             phaseLabel = phaseLabel,
         )
         val hasLocationPermission = hasAnyLocationPermission(this)
-        val canStartLocationFgs = hasLocationPermission &&
+        val canStartLocationFgs = trackGps &&
+            hasLocationPermission &&
             (isMainEngineAlive || hasBackgroundLocationPermission(this))
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -238,14 +244,20 @@ class LobbySyncForegroundService : Service() {
                 }
             } else {
                 startForeground(FOREGROUND_NOTIFICATION_ID, notification)
-                lastFgsHasLocation = hasLocationPermission
+                lastFgsHasLocation = trackGps && hasLocationPermission
             }
         } catch (t: Throwable) {
             Log.w(TAG, "startForeground failed during restart", t)
             lastFgsHasLocation = false
         }
-        acquireWakeLock()
-        startContinuousLocationUpdatesIfNeeded(trackGps && lastFgsHasLocation)
+        val shouldTrackGps = trackGps && lastFgsHasLocation
+        if (shouldTrackGps) {
+            acquireWakeLock()
+            startContinuousLocationUpdatesIfNeeded(true)
+        } else {
+            stopContinuousLocationUpdates()
+            releaseWakeLock()
+        }
 
         if (!isMainEngineAlive) {
             ensureBackgroundEngineStarted(applicationContext)
@@ -320,6 +332,9 @@ class LobbySyncForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        if (runningInstance === this) {
+            runningInstance = null
+        }
         releaseWakeLock()
         stopContinuousLocationUpdates()
         stopBackgroundEngine()
@@ -350,6 +365,9 @@ class LobbySyncForegroundService : Service() {
             val playerId: String,
             val allowStationaryFallback: Boolean = true,
         )
+
+        @Volatile
+        private var runningInstance: LobbySyncForegroundService? = null
 
         @Volatile
         var isMainEngineAlive: Boolean = false
@@ -1114,6 +1132,12 @@ class LobbySyncForegroundService : Service() {
                 .putBoolean(KEY_TRACK_GPS, trackGps)
                 .putString(KEY_LIVE_LOBBIES_JSON, encodeTargetsJson(liveLobbies))
                 .commit()
+            if (!trackGps) {
+                latestNativeLocation = null
+                lastNativeFixTimeMs = 0L
+                runningInstance?.stopContinuousLocationUpdates()
+                runningInstance?.releaseWakeLock()
+            }
             try {
                 ContextCompat.startForegroundService(
                     context,

@@ -253,6 +253,19 @@ void main() {
     expect(find.text('Enjoy it.'), findsNothing);
     await tester.tap(find.text('Add Curse'));
     await tester.pumpAndSettle();
+    expect(find.text('Add Active Curse'), findsOneWidget);
+    final closeAddCurseBtn = find.byKey(const Key('close_add_curse_sheet_btn'));
+    expect(closeAddCurseBtn, findsOneWidget);
+    expect(
+      tester.getRect(closeAddCurseBtn).left,
+      greaterThanOrEqualTo(tester.getRect(find.text('Custom')).right),
+    );
+    await tester.tap(closeAddCurseBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('Add Active Curse'), findsNothing);
+
+    await tester.tap(find.text('Add Curse'));
+    await tester.pumpAndSettle();
     expect(find.text('+2 Min Time Bonus'), findsNothing);
     expect(find.text('Veto Question'), findsNothing);
     expect(find.text('Curse of the Ransom Note'), findsOneWidget);
@@ -687,7 +700,7 @@ void main() {
     expect(find.byTooltip('Lobby Controls'), findsNothing);
     expect(find.text('Manage Lobby'), findsNothing);
 
-    // During active gameplay, opening Lobby from the top app bar hides Teams locked label and shows an orange GPS icon + switch
+    // During active gameplay, opening Lobby from the top app bar hides Teams locked label and omits GPS toggle (controlled solely in Settings)
     await tester.tap(find.byTooltip('Lobby & Group GPS'));
     await tester.pumpAndSettle();
     expect(find.text('Seekers'), findsNothing);
@@ -701,23 +714,13 @@ void main() {
       ),
       findsNothing,
     );
-    final gpsCardRow = find
-        .ancestor(of: find.text('GPS'), matching: find.byType(Row))
-        .first;
-    final gpsIcon = tester.widget<Icon>(
-      find.descendant(
-        of: gpsCardRow,
-        matching: find.byIcon(Icons.gps_fixed),
-      ),
-    );
-    expect(gpsIcon.color, JetLagPalette.activeOrange);
     expect(find.text('Your Role'), findsNothing);
     expect(find.text('Select Role'), findsNothing);
     expect(find.text('Join Hiders'), findsNothing);
     expect(find.text('Seeker Group GPS'), findsNothing);
     expect(find.text('Hider Group GPS'), findsNothing);
     expect(find.text('Push My GPS'), findsNothing);
-    expect(find.text('GPS'), findsOneWidget);
+    expect(find.text('GPS'), findsNothing);
     expect(find.text('GPS On'), findsNothing);
     expect(find.text('GPS Off'), findsNothing);
     expect(find.text('GPS Paused'), findsNothing);
@@ -726,9 +729,9 @@ void main() {
         of: find.byType(BottomSheet),
         matching: find.byType(Switch),
       ),
-      findsAtLeastNWidgets(1),
+      findsNothing,
     );
-    Navigator.of(tester.element(find.text('GPS'))).pop();
+    Navigator.of(tester.element(find.text('Lobby'))).pop();
     await tester.pumpAndSettle();
 
     // Seekers see Seeker group marker while Hider group marker stays hidden
@@ -4447,7 +4450,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // End Game panel appears below GPS in Lobby between rounds with updated description
+    // End Game panel appears in Lobby between rounds with updated description (and no GPS control in Lobby)
     final endGameFinder = find.text('End Game');
     await tester.scrollUntilVisible(
       endGameFinder,
@@ -4455,7 +4458,7 @@ void main() {
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
-    expect(find.text('GPS'), findsOneWidget);
+    expect(find.text('GPS'), findsNothing);
     expect(find.text('Game Session'), findsOneWidget);
     expect(find.text('Finish game & show top 3 runs'), findsOneWidget);
     expect(endGameFinder, findsOneWidget);
@@ -6281,6 +6284,12 @@ void main() {
 
     final urlField = find.byKey(const Key('settings_firebase_url_field'));
     final saveBtn = find.byKey(const Key('settings_save_firebase_url_btn'));
+    await tester.scrollUntilVisible(
+      saveBtn,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
     expect(urlField, findsOneWidget);
 
     await tester.enterText(
@@ -6288,6 +6297,7 @@ void main() {
       'https://custom-db-default-rtdb.firebasedatabase.app/',
     );
     await tester.ensureVisible(saveBtn);
+    await tester.pumpAndSettle();
     await tester.tap(saveBtn);
     await tester.pumpAndSettle();
 
@@ -6642,11 +6652,13 @@ void main() {
   );
 
   testWidgets(
-    'Settings Background GPS switch defaults to off and persists toggle',
+    'Settings GPS card offers Off, Only while using app, and Background GPS, defaults to Off, and persists selection',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
       final controller = GameController(locationService: _FakeLocationService());
       await controller.initialize();
+      expect(controller.gpsTrackingMode, GpsTrackingMode.off);
+      expect(controller.gpsSharingEnabled, isFalse);
       expect(controller.backgroundGpsEnabled, isFalse);
 
       await tester.pumpWidget(
@@ -6658,35 +6670,117 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final switchFinder = find.byKey(const Key('settings_background_gps_switch'));
+      final offFinder = find.byKey(const Key('settings_gps_mode_off'));
+      final whileUsingFinder = find.byKey(
+        const Key('settings_gps_mode_while_using'),
+      );
+      final bgFinder = find.byKey(const Key('settings_gps_mode_background'));
       await tester.scrollUntilVisible(
-        switchFinder,
+        bgFinder,
         150,
         scrollable: find.byType(Scrollable).first,
       );
       await tester.pumpAndSettle();
+      expect(find.text('GPS'), findsOneWidget);
+      expect(offFinder, findsOneWidget);
+      expect(whileUsingFinder, findsOneWidget);
+      expect(bgFinder, findsOneWidget);
+      expect(find.text('Off'), findsOneWidget);
+      expect(find.text('Only while using app'), findsOneWidget);
       expect(find.text('Background GPS'), findsOneWidget);
-      expect(find.text('Send GPS in Background'), findsOneWidget);
-      expect(
-        tester.widget<SwitchListTile>(switchFinder).value,
-        isFalse,
-      );
 
-      await tester.tap(switchFinder);
+      // Select "Only while using app"
+      await tester.tap(whileUsingFinder);
       await tester.pumpAndSettle();
+      expect(controller.gpsTrackingMode, GpsTrackingMode.whileUsingApp);
+      expect(controller.gpsSharingEnabled, isTrue);
+      expect(controller.backgroundGpsEnabled, isFalse);
+
+      final reloadedWhileUsing = GameController(
+        locationService: _FakeLocationService(),
+      );
+      await reloadedWhileUsing.initialize();
+      expect(reloadedWhileUsing.gpsTrackingMode, GpsTrackingMode.whileUsingApp);
+      reloadedWhileUsing.dispose();
+
+      // Select "Background GPS"
+      await tester.tap(bgFinder);
+      await tester.pumpAndSettle();
+      expect(controller.gpsTrackingMode, GpsTrackingMode.background);
+      expect(controller.gpsSharingEnabled, isTrue);
       expect(controller.backgroundGpsEnabled, isTrue);
-      expect(
-        tester.widget<SwitchListTile>(switchFinder).value,
-        isTrue,
+
+      // Verify 1-tap Phone Settings shortcuts appear on Android and invoke native intents
+      final invokedMethods = <String>[];
+      const lobbyChannel = MethodChannel('com.example.jetlag_app/lobby_sync');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        lobbyChannel,
+        (call) async {
+          invokedMethods.add(call.method);
+          return true;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          lobbyChannel,
+          null,
+        ),
       );
 
-      // Verify persisted across fresh controller instance
-      final reloaded = GameController(locationService: _FakeLocationService());
-      await reloaded.initialize();
-      expect(reloaded.backgroundGpsEnabled, isTrue);
+      final appPermBtn = find.byKey(
+        const Key('settings_open_app_permissions_btn'),
+      );
+      final batteryBtn = find.byKey(
+        const Key('settings_open_battery_settings_btn'),
+      );
+      final gpsBtn = find.byKey(const Key('settings_open_gps_settings_btn'));
+      await tester.scrollUntilVisible(
+        gpsBtn,
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(appPermBtn, findsOneWidget);
+      expect(batteryBtn, findsOneWidget);
+      expect(gpsBtn, findsOneWidget);
+
+      await tester.tap(appPermBtn);
+      await tester.tap(batteryBtn);
+      await tester.tap(gpsBtn);
+      await tester.pump();
+      expect(
+        invokedMethods,
+        containsAllInOrder([
+          'openAppSettings',
+          'openBatterySettings',
+          'openLocationSourceSettings',
+        ]),
+      );
+
+      // Verify Background GPS persisted across fresh controller instance
+      final reloadedBg = GameController(locationService: _FakeLocationService());
+      await reloadedBg.initialize();
+      expect(reloadedBg.gpsTrackingMode, GpsTrackingMode.background);
+      expect(reloadedBg.backgroundGpsEnabled, isTrue);
+      reloadedBg.dispose();
+
+      // Select "Off" and verify persisted
+      await tester.scrollUntilVisible(
+        offFinder,
+        -150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(offFinder);
+      await tester.pumpAndSettle();
+      expect(controller.gpsTrackingMode, GpsTrackingMode.off);
+
+      final reloadedOff = GameController(locationService: _FakeLocationService());
+      await reloadedOff.initialize();
+      expect(reloadedOff.gpsTrackingMode, GpsTrackingMode.off);
+      reloadedOff.dispose();
 
       controller.dispose();
-      reloaded.dispose();
     },
   );
 
@@ -7996,6 +8090,44 @@ void main() {
       expect(latestMapCenter!.latitude, closeTo(radarPos.latitude, 1e-5));
       expect(latestMapCenter!.longitude, closeTo(radarPos.longitude, 1e-5));
       expect(find.byKey(const Key('mock_ux_map_stack')), findsOneWidget);
+
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'Join Lobby room code field defaults to uppercase keyboard and uppercases typed room codes while preserving invite URLs',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = GameController(locationService: _FakeLocationService());
+      await controller.initialize();
+
+      await tester.pumpWidget(
+        JetLagApp(
+          controller: controller,
+          startOnMainMenu: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Join Lobby'));
+      await tester.pumpAndSettle();
+
+      final roomFieldFinder = find.widgetWithText(TextField, 'Room Code');
+      expect(roomFieldFinder, findsOneWidget);
+      final roomField = tester.widget<TextField>(roomFieldFinder);
+      expect(roomField.keyboardType, TextInputType.text);
+      expect(roomField.textCapitalization, TextCapitalization.characters);
+
+      await tester.enterText(roomFieldFinder, 'k7m2qx9tpa');
+      await tester.pump();
+      expect(roomField.controller!.text, 'K7M2QX9TPA');
+
+      const inviteUrl =
+          'https://my-app.web.app/join?room=K7M2QX9TPA&relay=https%3A%2F%2Fmy-db.firebasedatabase.app';
+      await tester.enterText(roomFieldFinder, inviteUrl);
+      await tester.pump();
+      expect(roomField.controller!.text, inviteUrl);
 
       controller.dispose();
     },
