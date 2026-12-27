@@ -908,10 +908,10 @@ class RadarQuestion extends TrackedQuestion {
   String get answerLabel => isHit ? positiveAnswerLabel : negativeAnswerLabel;
 
   @override
-  String get positiveAnswerLabel => 'YES (Inside)';
+  String get positiveAnswerLabel => 'INSIDE';
 
   @override
-  String get negativeAnswerLabel => 'NO (Outside)';
+  String get negativeAnswerLabel => 'OUTSIDE';
 
   @override
   bool get currentOutcome => isHit;
@@ -1531,10 +1531,10 @@ class MatchingQuestion extends TrackedQuestion {
   String get answerLabel => isSame ? positiveAnswerLabel : negativeAnswerLabel;
 
   @override
-  String get positiveAnswerLabel => 'YES (Same)';
+  String get positiveAnswerLabel => 'SAME';
 
   @override
-  String get negativeAnswerLabel => 'NO (Different)';
+  String get negativeAnswerLabel => 'DIFFERENT';
 
   @override
   bool get currentOutcome => isSame;
@@ -1897,7 +1897,7 @@ class PhotoQuestion extends TrackedQuestion {
           : (cannotSend ? 'Cannot send photo' : negativeAnswerLabel));
 
   @override
-  String get positiveAnswerLabel => 'Photo sent';
+  String get positiveAnswerLabel => 'SENT';
 
   @override
   String get negativeAnswerLabel => 'Time ran out';

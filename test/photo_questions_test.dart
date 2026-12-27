@@ -307,7 +307,7 @@ void main() {
     expect(cleared.isAnswered, isTrue);
     expect(cleared.cannotSend, isFalse);
     expect(cleared.isWaitingForAnswer, isFalse);
-    expect(cleared.answerLabel, 'Photo sent');
+    expect(cleared.answerLabel, 'SENT');
     expect(controller.isQuestionWaitActive, isFalse);
 
     // 3) Third Photo question: Hider Wait -> answers "Cannot send photo" from Questions tab
@@ -501,7 +501,7 @@ void main() {
       isTrue,
     );
     expect(find.text('Photo Answered'), findsOneWidget);
-    expect(find.text('Photo sent'), findsOneWidget);
+    expect(find.text('SENT'), findsOneWidget);
     expect(
       find.text('The Hider marked this photo question as answered in chat.'),
       findsNothing,

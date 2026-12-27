@@ -129,7 +129,7 @@ void main() {
     expect(find.text('Radar Question'), findsOneWidget);
     expect(find.text('Are you within 1.60 km of me?'), findsOneWidget);
     expect(find.text('Draw 2, Keep 1'), findsOneWidget);
-    await tester.tap(find.text('YES (Inside)'));
+    await tester.tap(find.text('INSIDE'));
     await tester.pumpAndSettle();
 
     expect(controller.activeGame.questions.length, 1);
@@ -1269,7 +1269,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.textContaining('•  Draw 2, Keep 1'), findsNothing);
-    expect(find.textContaining('Answer: YES (Inside)  •  Sends in '), findsOneWidget);
+    expect(find.textContaining('Answer: INSIDE  •  Sends in '), findsOneWidget);
     expect(find.textContaining('Send the answer now'), findsNothing);
     // Dismiss popup with Wait (not "Wait 5:00"), then send automatic answer early via Questions tab card
     expect(find.text('Wait 5:00'), findsNothing);
@@ -1288,11 +1288,11 @@ void main() {
     expect(find.text('Draw 2, Keep 1'), findsOneWidget);
     // Answer text renders in bold JetLag orange
     final answerRichText = tester.widget<Text>(
-      find.textContaining('YES (Inside)'),
+      find.textContaining('INSIDE'),
     );
     final firstSpan =
         (answerRichText.textSpan! as TextSpan).children!.first as TextSpan;
-    expect(firstSpan.text, 'YES (Inside)');
+    expect(firstSpan.text, 'INSIDE');
     expect(firstSpan.style?.color, JetLagPalette.activeOrange);
     expect(firstSpan.style?.fontWeight, FontWeight.w700);
     await tester.tap(find.text('Answer'));
@@ -1970,8 +1970,8 @@ void main() {
     expect(find.text('Matching: Landmarks'), findsOneWidget);
     // Only Train Station has loaded data; unloaded Hospital is hidden
     expect(find.text('Hospital'), findsNothing);
-    expect(find.text('YES (Same)'), findsNothing);
-    expect(find.text('NO (Different)'), findsNothing);
+    expect(find.text('SAME'), findsNothing);
+    expect(find.text('DIFFERENT'), findsNothing);
     await tester.tap(find.byTooltip('Back to Categories'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Transit'));
@@ -2720,7 +2720,7 @@ void main() {
 
     expect(find.text('Answer Arrived'), findsOneWidget);
     expect(find.textContaining('Radar (2.00 km)'), findsOneWidget);
-    expect(find.text('Answer: YES (Inside)'), findsOneWidget);
+    expect(find.text('Answer: INSIDE'), findsOneWidget);
     expect(find.textContaining('The map has been updated'), findsNothing);
     // Answer popup only has an OK button (no Questions shortcut button)
     expect(
@@ -4813,7 +4813,7 @@ void main() {
     );
 
     // Send question -> note is sent and cleared for the next question
-    final sendFinder = find.text('YES (Inside)');
+    final sendFinder = find.text('INSIDE');
     await tester.scrollUntilVisible(
       sendFinder,
       200,
@@ -8128,6 +8128,208 @@ void main() {
       await tester.enterText(roomFieldFinder, inviteUrl);
       await tester.pump();
       expect(roomField.controller!.text, inviteUrl);
+
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'Tapping any question map pin opens pin info with question ID, answer, metrics, cost, and notes',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = GameController(locationService: _FakeLocationService());
+      await controller.initialize();
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        10000,
+      );
+      await controller.setStationSourceMode(StationSourceMode.custom);
+      await controller.importCustomStationsFromText(
+        'Zurich HB, 47.3779, 8.5402\nOerlikon, 47.4115, 8.5441',
+      );
+      await controller.completeSetup();
+      await controller.setRole(PlayerRole.seeker);
+      controller.setDebugDisableQuestionWait(true);
+
+      // 1. Radar question
+      await controller.addRadarQuestion(
+        center: const GeoPoint(47.3769, 8.5417),
+        radiusMeters: 1000,
+        isHit: true,
+        notes: 'Near main station',
+      );
+      // 2. Thermometer question
+      await controller.addThermometerQuestion(
+        start: const GeoPoint(47.3700, 8.5350),
+        end: const GeoPoint(47.3850, 8.5500),
+        isHotter: false,
+        targetDistanceMeters: 1000,
+        notes: 'Walked northeast',
+      );
+      // 3. Measuring question
+      await controller.addMeasuringQuestion(
+        seekerPosition: const GeoPoint(47.3800, 8.5420),
+        landmarks: const [GeoPoint(47.3765, 8.5505)],
+        category: MeasuringCategory.hospital,
+        isCloser: true,
+        notes: 'Hospital check',
+      );
+      // 4. Matching question (district)
+      await controller.addDistrictMatchingQuestion(
+        seekerPosition: const GeoPoint(47.3790, 8.5460),
+        district: const DistrictBoundary(
+          id: 'dist_kreis_1',
+          name: 'Kreis 1',
+          points: [
+            GeoPoint(47.37, 8.53),
+            GeoPoint(47.38, 8.53),
+            GeoPoint(47.38, 8.55),
+            GeoPoint(47.37, 8.55),
+          ],
+        ),
+        isSame: false,
+      );
+      // 5. Tentacles question
+      await controller.addTentacleQuestion(
+        seekerPosition: const GeoPoint(47.3750, 8.5450),
+        category: TentacleCategory.museums,
+        inRangeCandidates: const [
+          LandmarkPin(
+            location: GeoPoint(47.3702, 8.5485),
+            name: 'Kunsthaus',
+          ),
+          LandmarkPin(
+            location: GeoPoint(47.3790, 8.5405),
+            name: 'Landesmuseum',
+          ),
+        ],
+        matchedCandidateIndex: 0,
+      );
+      // 6. Second Thermometer question (should get subscript 2, while Q2 gets subscript 1)
+      await controller.addThermometerQuestion(
+        start: const GeoPoint(47.3720, 8.5380),
+        end: const GeoPoint(47.3820, 8.5480),
+        isHotter: true,
+        targetDistanceMeters: 500,
+      );
+
+      final questions = controller.activeGame.questions;
+      final radarQ = questions[0] as RadarQuestion;
+      final thermoQ = questions[1] as ThermometerQuestion;
+      final measureQ = questions[2] as MeasuringQuestion;
+      final matchQ = questions[3] as MatchingQuestion;
+      final tentacleQ = questions[4] as TentacleQuestion;
+      final thermoQ2 = questions[5] as ThermometerQuestion;
+
+      await tester.pumpWidget(
+        JetLagApp(
+          controller: controller,
+          startOnMainMenu: false,
+          mapBuilder: (
+            context, {
+            required mapController,
+            required initialCenter,
+            required polygons,
+            required polylines,
+            required circles,
+            required markers,
+            required onCameraCenterChanged,
+            required onTap,
+          }) =>
+              Center(
+            child: Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                for (final m in markers)
+                  SizedBox(width: m.width, height: m.height, child: m.child),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Verify Thermometer badges show thermometer count subscript (1st thermo -> '1', 2nd -> '2'), NOT global question ID
+      final thermo1A = find.byKey(Key('map_q_badge_a_${thermoQ.id}'));
+      final thermo1B = find.byKey(Key('map_q_badge_b_${thermoQ.id}'));
+      final thermo2A = find.byKey(Key('map_q_badge_a_${thermoQ2.id}'));
+      expect(find.descendant(of: thermo1A, matching: find.text('1')), findsOneWidget);
+      expect(find.descendant(of: thermo1A, matching: find.text('2')), findsNothing);
+      expect(find.descendant(of: thermo1B, matching: find.text('1')), findsOneWidget);
+      expect(find.descendant(of: thermo2A, matching: find.text('2')), findsOneWidget);
+
+      // 1. Tap Radar pin -> header "1# Radar (1.00 km)", no Question/Distance rows, shows INSIDE, cost, notes
+      await tester.tap(find.byKey(Key('map_q_badge_${radarQ.id}')));
+      await tester.pumpAndSettle();
+      final radarSheet = find.byKey(Key('question_pin_info_sheet_${radarQ.id}'));
+      expect(radarSheet, findsOneWidget);
+      expect(find.descendant(of: radarSheet, matching: find.text('1# Radar (1.00 km)')), findsOneWidget);
+      expect(find.descendant(of: radarSheet, matching: find.text('Question')), findsNothing);
+      expect(find.descendant(of: radarSheet, matching: find.text('Distance')), findsNothing);
+      expect(find.descendant(of: radarSheet, matching: find.text('INSIDE')), findsOneWidget);
+      expect(find.descendant(of: radarSheet, matching: find.text('Draw 2, Keep 1')), findsOneWidget);
+      expect(find.descendant(of: radarSheet, matching: find.text('Near main station')), findsOneWidget);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+
+      // 2. Tap Thermometer A & B pins -> header "2# Thermometer (1.00 km)", pin label, COLDER, cost, notes
+      await tester.tap(thermo1A);
+      await tester.pumpAndSettle();
+      final thermoSheetA = find.byKey(Key('question_pin_info_sheet_${thermoQ.id}'));
+      expect(thermoSheetA, findsOneWidget);
+      expect(find.descendant(of: thermoSheetA, matching: find.text('2# Thermometer (1.00 km)')), findsOneWidget);
+      expect(find.descendant(of: thermoSheetA, matching: find.text('Start Point (A)')), findsOneWidget);
+      expect(find.descendant(of: thermoSheetA, matching: find.text('COLDER')), findsOneWidget);
+      expect(find.descendant(of: thermoSheetA, matching: find.text('Draw 2, Keep 1')), findsOneWidget);
+      expect(find.descendant(of: thermoSheetA, matching: find.text('Walked northeast')), findsOneWidget);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(thermo1B);
+      await tester.pumpAndSettle();
+      final thermoSheetB = find.byKey(Key('question_pin_info_sheet_${thermoQ.id}'));
+      expect(thermoSheetB, findsOneWidget);
+      expect(find.descendant(of: thermoSheetB, matching: find.text('2# Thermometer (1.00 km)')), findsOneWidget);
+      expect(find.descendant(of: thermoSheetB, matching: find.text('End Point (B)')), findsOneWidget);
+      expect(find.descendant(of: thermoSheetB, matching: find.text('COLDER')), findsOneWidget);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+
+      // 3. Tap Measuring pin -> header "3# Measuring: Hospital", CLOSER, cost, notes
+      await tester.tap(find.byKey(Key('map_q_badge_${measureQ.id}')));
+      await tester.pumpAndSettle();
+      final measureSheet = find.byKey(Key('question_pin_info_sheet_${measureQ.id}'));
+      expect(measureSheet, findsOneWidget);
+      expect(find.descendant(of: measureSheet, matching: find.text('3# Measuring: Hospital')), findsOneWidget);
+      expect(find.descendant(of: measureSheet, matching: find.text('CLOSER')), findsOneWidget);
+      expect(find.descendant(of: measureSheet, matching: find.text('Draw 3, Keep 1')), findsOneWidget);
+      expect(find.descendant(of: measureSheet, matching: find.text('Hospital check')), findsOneWidget);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+
+      // 4. Tap Matching pin -> header "4# Matching: District (Kreis 1)", DIFFERENT, cost
+      await tester.tap(find.byKey(Key('map_q_badge_${matchQ.id}')));
+      await tester.pumpAndSettle();
+      final matchSheet = find.byKey(Key('question_pin_info_sheet_${matchQ.id}'));
+      expect(matchSheet, findsOneWidget);
+      expect(find.descendant(of: matchSheet, matching: find.text('4# Matching: District (Kreis 1)')), findsOneWidget);
+      expect(find.descendant(of: matchSheet, matching: find.text('DIFFERENT')), findsOneWidget);
+      expect(find.descendant(of: matchSheet, matching: find.text('Draw 3, Keep 1')), findsOneWidget);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+
+      // 5. Tap Tentacles pin -> header "5# Tentacles: Museums (1.60 km)", Kunsthaus, 2 places, cost
+      await tester.tap(find.byKey(Key('map_q_badge_${tentacleQ.id}')));
+      await tester.pumpAndSettle();
+      final tentacleSheet = find.byKey(Key('question_pin_info_sheet_${tentacleQ.id}'));
+      expect(tentacleSheet, findsOneWidget);
+      expect(find.descendant(of: tentacleSheet, matching: find.textContaining('5# Tentacles: Museums')), findsOneWidget);
+      expect(find.descendant(of: tentacleSheet, matching: find.text('Kunsthaus')), findsOneWidget);
+      expect(find.descendant(of: tentacleSheet, matching: find.text('2 places')), findsOneWidget);
+      expect(find.descendant(of: tentacleSheet, matching: find.text('Draw 4, Keep 2')), findsOneWidget);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
 
       controller.dispose();
     },

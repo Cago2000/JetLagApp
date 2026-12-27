@@ -15,6 +15,7 @@ import 'fast_map_layers.dart';
 import 'gps_info_popup.dart';
 import 'map_hud_widgets.dart';
 import 'map_overlays_builder.dart';
+import 'question_pin_info_popup.dart';
 import 'question_sheets.dart';
 import 'sea_level_overlay.dart';
 import 'station_sheet.dart';
@@ -240,6 +241,25 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     );
   }
 
+  void _onQuestionPinTap(
+    TrackedQuestion question,
+    int questionNumber,
+    GeoPoint pinPosition, {
+    String? pinPointLabel,
+  }) {
+    if (widget.controller.activeTool != MapPlacementTool.none) {
+      _onMapTap(_toLatLng(pinPosition));
+      return;
+    }
+    showQuestionPinInfoPopup(
+      context,
+      widget.controller,
+      question: question,
+      questionNumber: questionNumber,
+      pinPointLabel: pinPointLabel,
+    );
+  }
+
   void _onMapTap(LatLng latLng) {
     final prevTool = widget.controller.activeTool;
     widget.controller.handleMapTap(_toGeoPoint(latLng));
@@ -313,6 +333,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
       context: context,
       controller: widget.controller,
       onGpsPinTap: _onGpsPinTap,
+      onQuestionPinTap: _onQuestionPinTap,
       onShowMessage: (msg) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
@@ -334,6 +355,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
       includeRegionPolygonsAndBorders: false,
       includeStationOverlays: false,
       onGpsPinTap: _onGpsPinTap,
+      onQuestionPinTap: _onQuestionPinTap,
       onShowMessage: (msg) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));

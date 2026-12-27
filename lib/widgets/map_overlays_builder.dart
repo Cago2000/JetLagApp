@@ -559,6 +559,12 @@ MapOverlayBundle buildMapOverlays({
     PlayerRole? pinRole,
   }) onGpsPinTap,
   required void Function(String message) onShowMessage,
+  void Function(
+    TrackedQuestion question,
+    int questionNumber,
+    GeoPoint pinPosition, {
+    String? pinPointLabel,
+  })? onQuestionPinTap,
   bool includeRegionPolygonsAndBorders = true,
   bool includeStationOverlays = true,
 }) {
@@ -603,6 +609,7 @@ MapOverlayBundle buildMapOverlays({
     circles: circles,
     markers: markers,
     onShowMessage: onShowMessage,
+    onQuestionPinTap: onQuestionPinTap,
   );
 
   _addDraftAndPreviewOverlays(
@@ -780,12 +787,23 @@ void _addActiveQuestionOverlays({
   required List<CircleMarker> circles,
   required List<Marker> markers,
   required void Function(String message) onShowMessage,
+  void Function(
+    TrackedQuestion question,
+    int questionNumber,
+    GeoPoint pinPosition, {
+    String? pinPointLabel,
+  })? onQuestionPinTap,
 }) {
   final mapQuestions = controller.effectiveQuestionsForMap;
+  var thermoCount = 0;
   for (var i = 0; i < mapQuestions.length; i++) {
     final q = mapQuestions[i];
+    if (q is ThermometerQuestion && !q.isVetoed && !q.isRandomizedReplaced) {
+      thermoCount++;
+    }
     if (!q.isActive || !q.isAnswerRevealed) continue;
-    final qNum = '${i + 1}';
+    final questionNumber = i + 1;
+    final qNum = '$questionNumber';
 
     switch (q) {
       case RadarQuestion r:
@@ -809,6 +827,9 @@ void _addActiveQuestionOverlays({
             color: color,
             tooltip: '#$qNum · ${r.popupTitle}',
             markerKey: Key('map_q_badge_${r.id}'),
+            onTap: onQuestionPinTap == null
+                ? null
+                : () => onQuestionPinTap(r, questionNumber, r.center),
           ),
         );
       case ThermometerQuestion t:
@@ -836,25 +857,42 @@ void _addActiveQuestionOverlays({
             ),
           );
         }
+        final thermoNum = '$thermoCount';
         markers.add(
           _thermometerBadgeMarker(
             point: _toLatLng(t.start),
             letter: 'A',
-            number: qNum,
-            tooltip: '#$qNum · Thermometer Start (A)',
+            number: thermoNum,
+            tooltip: '$qNum# Thermometer $thermoNum Start (A)',
             color: Colors.blue.shade700,
             markerKey: Key('map_q_badge_a_${t.id}'),
+            onTap: onQuestionPinTap == null
+                ? null
+                : () => onQuestionPinTap(
+                      t,
+                      questionNumber,
+                      t.start,
+                      pinPointLabel: 'Start Point (A)',
+                    ),
           ),
         );
         markers.add(
           _thermometerBadgeMarker(
             point: _toLatLng(t.end),
             letter: 'B',
-            number: qNum,
+            number: thermoNum,
             tooltip:
-                '#$qNum · Thermometer (${t.isHotter ? 'Hotter' : 'Colder'})',
+                '$qNum# Thermometer $thermoNum (${t.isHotter ? 'Hotter' : 'Colder'})',
             color: Colors.deepOrange.shade700,
             markerKey: Key('map_q_badge_b_${t.id}'),
+            onTap: onQuestionPinTap == null
+                ? null
+                : () => onQuestionPinTap(
+                      t,
+                      questionNumber,
+                      t.end,
+                      pinPointLabel: 'End Point (B)',
+                    ),
           ),
         );
       case MeasuringQuestion m:
@@ -867,6 +905,9 @@ void _addActiveQuestionOverlays({
             color: Colors.indigo,
             tooltip: '#$qNum · ${m.popupTitle}',
             markerKey: Key('map_q_badge_${m.id}'),
+            onTap: onQuestionPinTap == null
+                ? null
+                : () => onQuestionPinTap(m, questionNumber, m.seekerPosition),
           ),
         );
         final nearest = _nearestPointForMeasuringQuestion(m);
@@ -902,6 +943,9 @@ void _addActiveQuestionOverlays({
               color: color,
               tooltip: '#$qNum · ${m.popupTitle}',
               markerKey: Key('map_q_badge_${m.id}'),
+              onTap: onQuestionPinTap == null
+                  ? null
+                  : () => onQuestionPinTap(m, questionNumber, m.seekerPosition),
             ),
           );
           if (m.districtPolygon.length >= 3) {
@@ -927,6 +971,9 @@ void _addActiveQuestionOverlays({
               color: color,
               tooltip: '#$qNum · ${m.popupTitle}',
               markerKey: Key('map_q_badge_${m.id}'),
+              onTap: onQuestionPinTap == null
+                  ? null
+                  : () => onQuestionPinTap(m, questionNumber, m.seekerPosition),
             ),
           );
           final nearest = m.seekerNearestLandmark;
@@ -950,6 +997,9 @@ void _addActiveQuestionOverlays({
               color: color,
               tooltip: '#$qNum · ${m.popupTitle}',
               markerKey: Key('map_q_badge_${m.id}'),
+              onTap: onQuestionPinTap == null
+                  ? null
+                  : () => onQuestionPinTap(m, questionNumber, m.seekerPosition),
             ),
           );
           final nearest = m.seekerNearestLandmark;
@@ -995,6 +1045,9 @@ void _addActiveQuestionOverlays({
             color: color,
             tooltip: '#$qNum · ${t.popupTitle}',
             markerKey: Key('map_q_badge_${t.id}'),
+            onTap: onQuestionPinTap == null
+                ? null
+                : () => onQuestionPinTap(t, questionNumber, t.seekerPosition),
           ),
         );
         final matched = t.matchedPlaceLocation;
@@ -2179,6 +2232,7 @@ Marker _questionBadgeMarker({
   required Color color,
   required String tooltip,
   Key? markerKey,
+  VoidCallback? onTap,
 }) {
   final width = number.length > 1 ? 50.0 : 44.0;
   final badge = Container(
@@ -2220,11 +2274,18 @@ Marker _questionBadgeMarker({
       ),
     ),
   );
+  final tooltipped = Tooltip(message: tooltip, child: badge);
   return Marker(
     point: point,
     width: width,
     height: 30,
-    child: Tooltip(message: tooltip, child: badge),
+    child: onTap != null
+        ? GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: tooltipped,
+          )
+        : tooltipped,
   );
 }
 
@@ -2235,11 +2296,15 @@ Marker _thermometerBadgeMarker({
   required Color color,
   required String tooltip,
   Key? markerKey,
+  VoidCallback? onTap,
 }) {
+  final width = number == null
+      ? 44.0
+      : (number.length > 1 ? 54.0 : 48.0);
   final pill = Container(
-    key: number == null ? markerKey : null,
+    key: markerKey,
     height: 28,
-    padding: const EdgeInsets.symmetric(horizontal: 4),
+    padding: const EdgeInsets.symmetric(horizontal: 5),
     alignment: Alignment.center,
     decoration: BoxDecoration(
       color: color,
@@ -2257,7 +2322,7 @@ Marker _thermometerBadgeMarker({
       fit: BoxFit.scaleDown,
       child: Row(
         mainAxisSize: MainAxisSize.min,
-        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           const Icon(Icons.thermostat, color: Colors.white, size: 15),
           Text(
@@ -2266,61 +2331,42 @@ Marker _thermometerBadgeMarker({
             softWrap: false,
             style: const TextStyle(
               color: Colors.white,
-              fontSize: 10.5,
+              fontSize: 11,
               fontWeight: FontWeight.w800,
               height: 1.0,
             ),
           ),
+          if (number != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6, left: 0.5),
+              child: Text(
+                number,
+                maxLines: 1,
+                softWrap: false,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 7.5,
+                  fontWeight: FontWeight.w800,
+                  height: 1.0,
+                ),
+              ),
+            ),
         ],
       ),
     ),
   );
-  if (number == null) {
-    return Marker(
-      point: point,
-      width: 44,
-      height: 30,
-      child: Tooltip(message: tooltip, child: pill),
-    );
-  }
-  final badged = Stack(
-    key: markerKey,
-    clipBehavior: Clip.none,
-    alignment: Alignment.center,
-    children: [
-      pill,
-      Positioned(
-        right: -2,
-        top: -2,
-        child: Container(
-          constraints: const BoxConstraints(minWidth: 15, minHeight: 15),
-          padding: const EdgeInsets.symmetric(horizontal: 3),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: JetLagPalette.navy,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: Colors.white, width: 1.4),
-          ),
-          child: Text(
-            number,
-            maxLines: 1,
-            softWrap: false,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 8.5,
-              fontWeight: FontWeight.w900,
-              height: 1.0,
-            ),
-          ),
-        ),
-      ),
-    ],
-  );
+  final tooltipped = Tooltip(message: tooltip, child: pill);
   return Marker(
     point: point,
-    width: 48,
-    height: 34,
-    child: Tooltip(message: tooltip, child: badged),
+    width: width,
+    height: 30,
+    child: onTap != null
+        ? GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: tooltipped,
+          )
+        : tooltipped,
   );
 }
 

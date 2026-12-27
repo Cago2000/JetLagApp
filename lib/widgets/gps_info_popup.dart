@@ -161,14 +161,14 @@ class _GpsInfoDialogState extends State<_GpsInfoDialog> {
               ),
               const SizedBox(height: 12),
               if (distanceMeters != null)
-                _InfoRow(
+                PinInfoRow(
                   icon: Icons.straighten,
                   label: 'Distance from you',
                   value: GeoMath.formatMeters(distanceMeters),
                   emphasize: true,
                 ),
               if (effectiveUpdatedAt != null)
-                _InfoRow(
+                PinInfoRow(
                   icon: Icons.schedule,
                   label: 'Last updated',
                   value: formatGpsUpdatedAgo(effectiveUpdatedAt),
@@ -272,7 +272,7 @@ class _LocationInfoRowsState extends State<LocationInfoRows> {
       final place = info.placeLabel;
       if (place != null) {
         rows.add(
-          _InfoRow(
+          PinInfoRow(
             icon: Icons.location_city,
             label: 'Place',
             value: place,
@@ -283,7 +283,7 @@ class _LocationInfoRowsState extends State<LocationInfoRows> {
       final elev = info.elevationMeters;
       if (elev != null) {
         rows.add(
-          _InfoRow(
+          PinInfoRow(
             icon: Icons.terrain,
             label: 'Sea level',
             value: '${elev.round()} m',
@@ -312,18 +312,21 @@ class _LocationInfoRowsState extends State<LocationInfoRows> {
   }
 }
 
-class _InfoRow extends StatelessWidget {
-  const _InfoRow({
+class PinInfoRow extends StatelessWidget {
+  const PinInfoRow({
+    super.key,
     required this.icon,
     required this.label,
     required this.value,
     this.emphasize = false,
+    this.valueColor,
   });
 
   final IconData icon;
   final String label;
   final String value;
   final bool emphasize;
+  final Color? valueColor;
 
   @override
   Widget build(BuildContext context) {
@@ -354,7 +357,7 @@ class _InfoRow extends StatelessWidget {
                   value,
                   style: theme.textTheme.bodyMedium?.copyWith(
                     fontWeight: emphasize ? FontWeight.w700 : null,
-                    color: isJetLag ? Colors.white : null,
+                    color: valueColor ?? (isJetLag ? Colors.white : null),
                   ),
                 ),
               ],

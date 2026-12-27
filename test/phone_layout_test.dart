@@ -305,8 +305,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expectSingleLineText(tester, find.text('Radar Question'));
-    expectSingleLineText(tester, find.text('YES (Inside)'));
-    expectSingleLineText(tester, find.text('NO (Outside)'));
+    expectSingleLineText(tester, find.text('INSIDE'));
+    expectSingleLineText(tester, find.text('OUTSIDE'));
     expectSingleLineText(tester, find.text('Tap Map'));
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();

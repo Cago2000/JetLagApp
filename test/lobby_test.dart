@@ -713,7 +713,7 @@ void main() {
       expect(seekerNotifs.sent.length, 1);
       expect(seekerNotifs.sent.single.title, 'Answer Arrived');
       expect(seekerNotifs.sent.single.body, contains('Radar (1.50 km)'));
-      expect(seekerNotifs.sent.single.body, contains('YES (Inside)'));
+      expect(seekerNotifs.sent.single.body, contains('INSIDE'));
       expect(seekerNotifs.sent.single.ongoing, isFalse);
       expect(seekerNotifs.sent.single.autoCancel, isFalse);
       expect(seekerNotifs.sent.single.includeAnswerAction, isFalse);
@@ -1785,7 +1785,7 @@ void main() {
       expect(hider.activeGame.questions.single.isAnswerRevealed, isFalse);
       expect(
         hider.livePendingAnswerLabel(hider.activeGame.questions.single),
-        'YES (Inside)',
+        'INSIDE',
       );
 
       // 3. Hider moves OUTSIDE the 1 km circle before the timer runs out
@@ -1797,7 +1797,7 @@ void main() {
       expect(hider.activeGame.questions.single.isAnswerRevealed, isFalse);
       expect(
         hider.livePendingAnswerLabel(hider.activeGame.questions.single),
-        'NO (Outside)',
+        'OUTSIDE',
       );
 
       // 4. 5-min timer runs out -> evaluates automatically from the Hider's NEW position!
