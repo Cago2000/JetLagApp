@@ -559,6 +559,12 @@ MapOverlayBundle buildMapOverlays({
     PlayerRole? pinRole,
   }) onGpsPinTap,
   required void Function(String message) onShowMessage,
+  void Function(
+    TrackedQuestion question,
+    int questionNumber,
+    GeoPoint pinPosition, {
+    String? pinPointLabel,
+  })? onQuestionPinTap,
   bool includeRegionPolygonsAndBorders = true,
   bool includeStationOverlays = true,
 }) {
@@ -603,6 +609,7 @@ MapOverlayBundle buildMapOverlays({
     circles: circles,
     markers: markers,
     onShowMessage: onShowMessage,
+    onQuestionPinTap: onQuestionPinTap,
   );
 
   _addDraftAndPreviewOverlays(
@@ -780,12 +787,23 @@ void _addActiveQuestionOverlays({
   required List<CircleMarker> circles,
   required List<Marker> markers,
   required void Function(String message) onShowMessage,
+  void Function(
+    TrackedQuestion question,
+    int questionNumber,
+    GeoPoint pinPosition, {
+    String? pinPointLabel,
+  })? onQuestionPinTap,
 }) {
   final mapQuestions = controller.effectiveQuestionsForMap;
+  var thermoCount = 0;
   for (var i = 0; i < mapQuestions.length; i++) {
     final q = mapQuestions[i];
+    if (q is ThermometerQuestion && !q.isVetoed && !q.isRandomizedReplaced) {
+      thermoCount++;
+    }
     if (!q.isActive || !q.isAnswerRevealed) continue;
-    final qNum = '${i + 1}';
+    final questionNumber = i + 1;
+    final qNum = '$questionNumber';
 
     switch (q) {
       case RadarQuestion r:
@@ -809,6 +827,9 @@ void _addActiveQuestionOverlays({
             color: color,
             tooltip: '#$qNum · ${r.popupTitle}',
             markerKey: Key('map_q_badge_${r.id}'),
+            onTap: onQuestionPinTap == null
+                ? null
+                : () => onQuestionPinTap(r, questionNumber, r.center),
           ),
         );
       case ThermometerQuestion t:
@@ -836,25 +857,42 @@ void _addActiveQuestionOverlays({
             ),
           );
         }
+        final thermoNum = '$thermoCount';
         markers.add(
           _thermometerBadgeMarker(
             point: _toLatLng(t.start),
             letter: 'A',
-            number: qNum,
-            tooltip: '#$qNum · Thermometer Start (A)',
+            number: thermoNum,
+            tooltip: '$qNum# Thermometer $thermoNum Start (A)',
             color: Colors.blue.shade700,
             markerKey: Key('map_q_badge_a_${t.id}'),
+            onTap: onQuestionPinTap == null
+                ? null
+                : () => onQuestionPinTap(
+                      t,
+                      questionNumber,
+                      t.start,
+                      pinPointLabel: 'Start Point (A)',
+                    ),
           ),
         );
         markers.add(
           _thermometerBadgeMarker(
             point: _toLatLng(t.end),
             letter: 'B',
-            number: qNum,
+            number: thermoNum,
             tooltip:
-                '#$qNum · Thermometer (${t.isHotter ? 'Hotter' : 'Colder'})',
+                '$qNum# Thermometer $thermoNum (${t.isHotter ? 'Hotter' : 'Colder'})',
             color: Colors.deepOrange.shade700,
             markerKey: Key('map_q_badge_b_${t.id}'),
+            onTap: onQuestionPinTap == null
+                ? null
+                : () => onQuestionPinTap(
+                      t,
+                      questionNumber,
+                      t.end,
+                      pinPointLabel: 'End Point (B)',
+                    ),
           ),
         );
       case MeasuringQuestion m:
@@ -867,6 +905,9 @@ void _addActiveQuestionOverlays({
             color: Colors.indigo,
             tooltip: '#$qNum · ${m.popupTitle}',
             markerKey: Key('map_q_badge_${m.id}'),
+            onTap: onQuestionPinTap == null
+                ? null
+                : () => onQuestionPinTap(m, questionNumber, m.seekerPosition),
           ),
         );
         final nearest = _nearestPointForMeasuringQuestion(m);
@@ -902,6 +943,9 @@ void _addActiveQuestionOverlays({
               color: color,
               tooltip: '#$qNum · ${m.popupTitle}',
               markerKey: Key('map_q_badge_${m.id}'),
+              onTap: onQuestionPinTap == null
+                  ? null
+                  : () => onQuestionPinTap(m, questionNumber, m.seekerPosition),
             ),
           );
           if (m.districtPolygon.length >= 3) {
@@ -927,6 +971,9 @@ void _addActiveQuestionOverlays({
               color: color,
               tooltip: '#$qNum · ${m.popupTitle}',
               markerKey: Key('map_q_badge_${m.id}'),
+              onTap: onQuestionPinTap == null
+                  ? null
+                  : () => onQuestionPinTap(m, questionNumber, m.seekerPosition),
             ),
           );
           final nearest = m.seekerNearestLandmark;
@@ -950,6 +997,9 @@ void _addActiveQuestionOverlays({
               color: color,
               tooltip: '#$qNum · ${m.popupTitle}',
               markerKey: Key('map_q_badge_${m.id}'),
+              onTap: onQuestionPinTap == null
+                  ? null
+                  : () => onQuestionPinTap(m, questionNumber, m.seekerPosition),
             ),
           );
           final nearest = m.seekerNearestLandmark;
@@ -995,6 +1045,9 @@ void _addActiveQuestionOverlays({
             color: color,
             tooltip: '#$qNum · ${t.popupTitle}',
             markerKey: Key('map_q_badge_${t.id}'),
+            onTap: onQuestionPinTap == null
+                ? null
+                : () => onQuestionPinTap(t, questionNumber, t.seekerPosition),
           ),
         );
         final matched = t.matchedPlaceLocation;
@@ -1568,8 +1621,8 @@ void _addDraftAndPreviewOverlays({
     polygons.add(
       Polygon(
         points: previewBoundary.points.map(_toLatLng).toList(),
-        color: Colors.indigo.withValues(alpha: 0.14),
-        borderColor: Colors.indigo.shade700,
+        color: Colors.teal.withValues(alpha: 0.20),
+        borderColor: Colors.teal.shade700,
         borderStrokeWidth: 2.5,
       ),
     );
@@ -1578,7 +1631,7 @@ void _addDraftAndPreviewOverlays({
     polylines.add(
       Polyline(
         points: ring,
-        color: Colors.indigo.shade700,
+        color: Colors.teal.shade700,
         strokeWidth: 2.5,
         pattern: StrokePattern.dashed(segments: const [8, 5]),
       ),
@@ -1594,7 +1647,7 @@ void _addDraftAndPreviewOverlays({
       _pillLabelMarker(
         point: _toLatLng(labelLoc),
         label: '${isCityPreview ? 'City' : 'District'}: ${previewBoundary.name}',
-        color: Colors.indigo.shade700,
+        color: Colors.teal.shade800,
         yOffset: 26,
       ),
     );
@@ -1607,10 +1660,26 @@ void _addDraftAndPreviewOverlays({
       final nearest = controller.findNearestStation(effectiveSeeker);
       if (nearest != null) {
         final len = MatchingQuestion.stationNameLength(nearest.name);
+        final zoneRadius = game.effectiveHidingZoneRadiusMeters;
+        var matchCount = 0;
+        for (final station in game.activeStations) {
+          if (MatchingQuestion.stationNameLength(station.name) != len) continue;
+          matchCount++;
+          circles.add(
+            CircleMarker(
+              point: _toLatLng(station.location),
+              radius: zoneRadius,
+              useRadiusInMeter: true,
+              color: Colors.teal.withValues(alpha: 0.22),
+              borderColor: Colors.teal.shade700,
+              borderStrokeWidth: 2.2,
+            ),
+          );
+        }
         polylines.add(
           Polyline(
             points: [_toLatLng(effectiveSeeker), _toLatLng(nearest.location)],
-            color: Colors.indigo.shade500,
+            color: Colors.teal.shade600,
             strokeWidth: 2.2,
             pattern: StrokePattern.dashed(segments: const [8, 5]),
           ),
@@ -1618,19 +1687,21 @@ void _addDraftAndPreviewOverlays({
         markers.add(
           _pillLabelMarker(
             point: _midpointLatLng(effectiveSeeker, nearest.location),
-            label: '${nearest.name} ($len)',
-            color: Colors.indigo.shade700,
+            label:
+                '${nearest.name} ($len • $matchCount ${matchCount == 1 ? 'station' : 'stations'})',
+            color: Colors.teal.shade800,
           ),
         );
       }
     } else if ((mode == MatchingPreviewMode.transitAirport ||
             mode == MatchingPreviewMode.landmarks) &&
         allPreviewLandmarks.isNotEmpty) {
-      _addLandmarkClosestDistancePreview(
+      _addMatchingVoronoiPreview(
+        game: game,
         seeker: effectiveSeeker,
         landmarks: allPreviewLandmarks,
+        polygons: polygons,
         polylines: polylines,
-        circles: circles,
         markers: markers,
       );
     }
@@ -1893,7 +1964,7 @@ void _addGpsAndTeamOverlays({
       markers.add(
         _badgeMarker(
           point: _toLatLng(hiderGps.location),
-          iconWidget: const _IncognitoPinIcon(),
+          iconWidget: const IncognitoPinIcon(key: Key('hider_incognito_icon')),
           color: hiderColor,
           onTap: () => onGpsPinTap(
             hiderGps.location,
@@ -1956,6 +2027,70 @@ void _addGpsAndTeamOverlays({
       ),
     );
   }
+}
+
+void _addMatchingVoronoiPreview({
+  required JetLagGame game,
+  required GeoPoint seeker,
+  required List<LandmarkCandidate> landmarks,
+  required List<Polygon> polygons,
+  required List<Polyline> polylines,
+  required List<Marker> markers,
+}) {
+  var targetIdx = 0;
+  var minDist = GeoMath.haversineMeters(seeker, landmarks.first.location);
+  for (var i = 1; i < landmarks.length; i++) {
+    final d = GeoMath.haversineMeters(seeker, landmarks[i].location);
+    if (d < minDist) {
+      minDist = d;
+      targetIdx = i;
+    }
+  }
+  final matched = landmarks[targetIdx];
+  final voronoiPolys = MapGeometryEngine.matchingVoronoiPreviewPolygons(
+    gameAreaPolygons: game.effectiveRegionPolygons,
+    landmarks: [for (final lm in landmarks) lm.location],
+    targetIndex: targetIdx,
+  );
+  for (final poly in voronoiPolys) {
+    if (poly.outer.length < 3) continue;
+    final outerLatLng = poly.outer.map(_toLatLng).toList();
+    polygons.add(
+      Polygon(
+        points: outerLatLng,
+        holePointsList: poly.holes.isEmpty
+            ? null
+            : [for (final hole in poly.holes) hole.map(_toLatLng).toList()],
+        color: Colors.teal.withValues(alpha: 0.22),
+        borderColor: Colors.teal.shade700,
+        borderStrokeWidth: 2.4,
+      ),
+    );
+    polylines.add(
+      Polyline(
+        points: [...outerLatLng, outerLatLng.first],
+        color: Colors.teal.shade700,
+        strokeWidth: 2.5,
+        pattern: StrokePattern.dashed(segments: const [8, 5]),
+      ),
+    );
+  }
+  polylines.add(
+    Polyline(
+      points: [_toLatLng(seeker), _toLatLng(matched.location)],
+      color: Colors.teal.shade600,
+      strokeWidth: 2.2,
+      pattern: StrokePattern.dashed(segments: const [6, 5]),
+    ),
+  );
+  markers.add(
+    _pillLabelMarker(
+      point: _toLatLng(matched.location),
+      label: 'Match: ${matched.name}',
+      color: Colors.teal.shade800,
+      yOffset: 28,
+    ),
+  );
 }
 
 void _addLandmarkClosestDistancePreview({
@@ -2179,6 +2314,7 @@ Marker _questionBadgeMarker({
   required Color color,
   required String tooltip,
   Key? markerKey,
+  VoidCallback? onTap,
 }) {
   final width = number.length > 1 ? 50.0 : 44.0;
   final badge = Container(
@@ -2220,11 +2356,18 @@ Marker _questionBadgeMarker({
       ),
     ),
   );
+  final tooltipped = Tooltip(message: tooltip, child: badge);
   return Marker(
     point: point,
     width: width,
     height: 30,
-    child: Tooltip(message: tooltip, child: badge),
+    child: onTap != null
+        ? GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: tooltipped,
+          )
+        : tooltipped,
   );
 }
 
@@ -2235,11 +2378,15 @@ Marker _thermometerBadgeMarker({
   required Color color,
   required String tooltip,
   Key? markerKey,
+  VoidCallback? onTap,
 }) {
+  final width = number == null
+      ? 44.0
+      : (number.length > 1 ? 54.0 : 48.0);
   final pill = Container(
-    key: number == null ? markerKey : null,
+    key: markerKey,
     height: 28,
-    padding: const EdgeInsets.symmetric(horizontal: 4),
+    padding: const EdgeInsets.symmetric(horizontal: 5),
     alignment: Alignment.center,
     decoration: BoxDecoration(
       color: color,
@@ -2257,7 +2404,7 @@ Marker _thermometerBadgeMarker({
       fit: BoxFit.scaleDown,
       child: Row(
         mainAxisSize: MainAxisSize.min,
-        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           const Icon(Icons.thermostat, color: Colors.white, size: 15),
           Text(
@@ -2266,61 +2413,42 @@ Marker _thermometerBadgeMarker({
             softWrap: false,
             style: const TextStyle(
               color: Colors.white,
-              fontSize: 10.5,
+              fontSize: 11,
               fontWeight: FontWeight.w800,
               height: 1.0,
             ),
           ),
+          if (number != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6, left: 0.5),
+              child: Text(
+                number,
+                maxLines: 1,
+                softWrap: false,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 7.5,
+                  fontWeight: FontWeight.w800,
+                  height: 1.0,
+                ),
+              ),
+            ),
         ],
       ),
     ),
   );
-  if (number == null) {
-    return Marker(
-      point: point,
-      width: 44,
-      height: 30,
-      child: Tooltip(message: tooltip, child: pill),
-    );
-  }
-  final badged = Stack(
-    key: markerKey,
-    clipBehavior: Clip.none,
-    alignment: Alignment.center,
-    children: [
-      pill,
-      Positioned(
-        right: -2,
-        top: -2,
-        child: Container(
-          constraints: const BoxConstraints(minWidth: 15, minHeight: 15),
-          padding: const EdgeInsets.symmetric(horizontal: 3),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: JetLagPalette.navy,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: Colors.white, width: 1.4),
-          ),
-          child: Text(
-            number,
-            maxLines: 1,
-            softWrap: false,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 8.5,
-              fontWeight: FontWeight.w900,
-              height: 1.0,
-            ),
-          ),
-        ),
-      ),
-    ],
-  );
+  final tooltipped = Tooltip(message: tooltip, child: pill);
   return Marker(
     point: point,
-    width: 48,
-    height: 34,
-    child: Tooltip(message: tooltip, child: badged),
+    width: width,
+    height: 30,
+    child: onTap != null
+        ? GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: tooltipped,
+          )
+        : tooltipped,
   );
 }
 
@@ -2379,68 +2507,4 @@ Marker _badgeMarker({
           )
         : (tooltip != null ? Tooltip(message: tooltip, child: badge) : badge),
   );
-}
-
-class _IncognitoPinIcon extends StatelessWidget {
-  const _IncognitoPinIcon();
-
-  @override
-  Widget build(BuildContext context) {
-    return const SizedBox(
-      key: Key('hider_incognito_icon'),
-      width: 18,
-      height: 18,
-      child: CustomPaint(
-        painter: _IncognitoPinPainter(),
-      ),
-    );
-  }
-}
-
-class _IncognitoPinPainter extends CustomPainter {
-  const _IncognitoPinPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final sx = size.width / 24;
-    final sy = size.height / 24;
-
-    final fillPaint = Paint()
-      ..color = Colors.white
-      ..style = PaintingStyle.fill;
-    final strokePaint = Paint()
-      ..color = Colors.white
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeWidth = 1.9 * ((sx + sy) / 2);
-
-    // Hat crown
-    final crown = Path()
-      ..moveTo(6.6 * sx, 11.2 * sy)
-      ..lineTo(8.7 * sx, 4.0 * sy)
-      ..lineTo(12.0 * sx, 5.2 * sy)
-      ..lineTo(15.3 * sx, 4.0 * sy)
-      ..lineTo(17.4 * sx, 11.2 * sy)
-      ..close();
-    canvas.drawPath(crown, fillPaint);
-
-    // Hat brim
-    canvas.drawLine(
-      Offset(3.2 * sx, 12.0 * sy),
-      Offset(20.8 * sx, 12.0 * sy),
-      strokePaint,
-    );
-
-    // Glasses lenses + bridge
-    final lensRadius = 2.6 * ((sx + sy) / 2);
-    canvas.drawCircle(Offset(7.8 * sx, 17.0 * sy), lensRadius, strokePaint);
-    canvas.drawCircle(Offset(16.2 * sx, 17.0 * sy), lensRadius, strokePaint);
-    final bridge = Path()
-      ..moveTo(10.3 * sx, 16.5 * sy)
-      ..quadraticBezierTo(12.0 * sx, 15.2 * sy, 13.7 * sx, 16.5 * sy);
-    canvas.drawPath(bridge, strokePaint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _IncognitoPinPainter oldDelegate) => false;
 }

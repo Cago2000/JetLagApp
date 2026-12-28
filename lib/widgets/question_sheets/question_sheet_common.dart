@@ -214,6 +214,32 @@ class QuestionSendLockBanners extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (controller.isHidingPeriod) ...[
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.deepOrange.shade700,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: const Row(
+              children: [
+                Icon(Icons.directions_run_rounded, size: 16, color: Colors.white),
+                SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'Hiding Period — cannot send questions yet',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
         if (controller.isCursedQuestionBlocked) ...[
           Container(
             padding: const EdgeInsets.all(10),
@@ -227,7 +253,7 @@ class QuestionSendLockBanners extends StatelessWidget {
                 SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'Cursed! You cannot ask questions!',
+                    'Cursed! Cannot send questions',
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,

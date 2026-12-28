@@ -32,6 +32,16 @@ enum AppThemeMode {
   final String label;
 }
 
+/// Global GPS tracking and sharing mode selectable in Settings.
+enum GpsTrackingMode {
+  off('Off'),
+  whileUsingApp('Only while using app'),
+  background('Background GPS');
+
+  const GpsTrackingMode(this.label);
+  final String label;
+}
+
 enum DeckCardType {
   timeBonus('Time Bonus'),
   powerup('Powerup'),

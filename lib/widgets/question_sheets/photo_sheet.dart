@@ -10,7 +10,6 @@ Future<void> showPhotoSheet(
   BuildContext context,
   GameController controller,
 ) async {
-  if (controller.isCursedQuestionBlocked) return;
   return showQuestionBottomSheet<void>(
     context: context,
     builder: (ctx) => _PhotoSheet(controller: controller),

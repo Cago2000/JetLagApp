@@ -17,7 +17,6 @@ import 'widgets/app_loading_screen.dart';
 import 'widgets/debug_menu_sheet.dart';
 import 'widgets/game_podium_screen.dart';
 import 'widgets/hider_question_dialog.dart';
-import 'widgets/hiding_timer_screen.dart';
 import 'widgets/hiding_zone_select_screen.dart';
 import 'widgets/lobby_sheet.dart';
 import 'widgets/map_tracker_tab.dart';
@@ -864,12 +863,6 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
               onReturnToMainMenu: game.phase == GamePhase.lobby
                   ? () => setState(() => _showingHome = true)
                   : null,
-            );
-          }
-          if (game.phase == GamePhase.hiding) {
-            return HidingTimerScreen(
-              controller: _controller,
-              onReturnToMainMenu: () => _confirmReturnToMainMenu(context),
             );
           }
           if (game.phase == GamePhase.selectingZone) {

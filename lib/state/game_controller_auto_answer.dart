@@ -209,7 +209,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     String notes = '',
     bool isCustomRadius = false,
   }) async {
-    if (isCursedQuestionBlocked) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod) return null;
     final hiderPos = effectiveHiderGroupLocation;
     if (hiderPos == null) {
       await addRadarQuestion(
@@ -250,7 +250,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     double? targetDistanceMeters,
     String notes = '',
   }) async {
-    if (isCursedQuestionBlocked) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod) return null;
     final hiderPos = effectiveHiderGroupLocation;
     if (hiderPos == null) {
       await addThermometerQuestion(
@@ -295,7 +295,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     String customLabel = '',
     String notes = '',
   }) async {
-    if (isCursedQuestionBlocked) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod) return null;
     if (category == MeasuringCategory.seaLevel) {
       final grid = await ensureElevationGridLoaded();
       final hiderPos = effectiveHiderGroupLocation;
@@ -424,7 +424,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     String customLabel = '',
     String notes = '',
   }) async {
-    if (isCursedQuestionBlocked) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod) return null;
     if (landmarks.isEmpty) return null;
     final hiderPos = effectiveHiderGroupLocation;
     if (hiderPos == null) {
@@ -503,7 +503,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     DistrictBoundary? boundaryOverride,
     String notes = '',
   }) async {
-    if (isCursedQuestionBlocked) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod) return null;
     final seekerBoundary = boundaryOverride ??
         (isCityMatch
             ? findCityForPoint(seekerPosition)
@@ -567,7 +567,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     List<TrainStation>? stations,
     String notes = '',
   }) async {
-    if (isCursedQuestionBlocked) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod) return null;
     final list = stations ?? _activeGame.activeStations;
     if (list.isEmpty) return null;
     final hiderPos = effectiveHiderGroupLocation;
@@ -612,7 +612,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     List<LandmarkPin>? inRangeCandidates,
     String notes = '',
   }) async {
-    if (isCursedQuestionBlocked) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod) return null;
     final candidates = inRangeCandidates ??
         tentacleCandidatesInRange(
           seekerPosition: seekerPosition,
@@ -659,10 +659,11 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     final currentPin = _activeGame.role == PlayerRole.seeker
         ? _activeGame.lobby.seekerGroupGps
         : _activeGame.lobby.hiderGroupGps;
-    final suspendedInBg =
-        (isHeadlessBackground || _isAppInBackground) && !_backgroundGpsEnabled;
+    final suspendedInBg = (isHeadlessBackground || _isAppInBackground) &&
+        _gpsTrackingMode != GpsTrackingMode.background;
     final willPublish = publishIfLive &&
-        (_useMockGps || (_gpsSharingEnabled && !suspendedInBg)) &&
+        (_useMockGps ||
+            (_gpsTrackingMode != GpsTrackingMode.off && !suspendedInBg)) &&
         _activeGame.lobby.liveSyncEnabled &&
         _activeGame.lobby.roomCode.trim().isNotEmpty &&
         _shouldPublishLocation(
@@ -1297,8 +1298,12 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     }
 
     GeoPoint? hiderPos = effectiveHiderGroupLocation;
-    if (target.isAwaitingHiderGps && outcome == null && hiderPos == null) {
-      hiderPos = await fetchCurrentLocation(silent: true);
+    if (target.isAwaitingHiderGps &&
+        outcome == null &&
+        hiderPos == null &&
+        !isHeadlessBackground &&
+        !_isAppInBackground) {
+      hiderPos = await fetchCurrentLocation();
       if (hiderPos == null) return false;
     }
 
@@ -1766,7 +1771,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
 
   @override
   Future<void> _appendQuestion(TrackedQuestion question) async {
-    if (isCursedQuestionBlocked) return;
+    if (isCursedQuestionBlocked || isHidingPeriod) return;
     _draftQuestionNotes.remove(question.type);
     final prevQuestions = _activeGame.questions;
     final nextUndo = _pushBoundedHistory(

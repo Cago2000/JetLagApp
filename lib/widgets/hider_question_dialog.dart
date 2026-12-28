@@ -608,7 +608,7 @@ Future<void> showAnsweredQuestionPopup(
             child: Text(
               photo != null
                   ? (photo.isAnswered
-                      ? 'Photo sent'
+                      ? photo.positiveAnswerLabel
                       : (photo.cannotSend
                           ? 'Cannot send photo'
                           : 'Time ran out (${photo.timeLimitMinutes} min limit)'))

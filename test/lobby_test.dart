@@ -713,7 +713,7 @@ void main() {
       expect(seekerNotifs.sent.length, 1);
       expect(seekerNotifs.sent.single.title, 'Answer Arrived');
       expect(seekerNotifs.sent.single.body, contains('Radar (1.50 km)'));
-      expect(seekerNotifs.sent.single.body, contains('YES (Inside)'));
+      expect(seekerNotifs.sent.single.body, contains('INSIDE'));
       expect(seekerNotifs.sent.single.ongoing, isFalse);
       expect(seekerNotifs.sent.single.autoCancel, isFalse);
       expect(seekerNotifs.sent.single.includeAnswerAction, isFalse);
@@ -1785,7 +1785,7 @@ void main() {
       expect(hider.activeGame.questions.single.isAnswerRevealed, isFalse);
       expect(
         hider.livePendingAnswerLabel(hider.activeGame.questions.single),
-        'YES (Inside)',
+        'INSIDE',
       );
 
       // 3. Hider moves OUTSIDE the 1 km circle before the timer runs out
@@ -1797,7 +1797,7 @@ void main() {
       expect(hider.activeGame.questions.single.isAnswerRevealed, isFalse);
       expect(
         hider.livePendingAnswerLabel(hider.activeGame.questions.single),
-        'NO (Outside)',
+        'OUTSIDE',
       );
 
       // 4. 5-min timer runs out -> evaluates automatically from the Hider's NEW position!
@@ -5166,7 +5166,7 @@ void main() {
     });
 
     test(
-        'Background GPS setting defaults to off, suspends GPS when backgrounded or closed, and resumes when enabled or foregrounded',
+        'Unified 3-mode GPS setting defaults to off, enforces foreground-only in whileUsingApp, and enables closed-app tracking in background mode',
         () async {
       const fbUrl =
           'https://jetlag-test-default-rtdb.europe-west1.firebasedatabase.app';
@@ -5192,7 +5192,9 @@ void main() {
         notificationService: _FakeNotificationService(),
       );
       await fg.initialize();
-      // Fresh install default: background GPS is OFF
+      // Fresh install default: GPS mode is OFF
+      expect(fg.gpsTrackingMode, GpsTrackingMode.off);
+      expect(fg.gpsSharingEnabled, isFalse);
       expect(fg.backgroundGpsEnabled, isFalse);
 
       await fg.updateLobbyConfig(relayBaseUrl: fbUrl);
@@ -5200,13 +5202,20 @@ void main() {
       await fg.hostLobby(roomCode: 'BGSET001');
       await fg.completeSetup();
       await fg.setRole(PlayerRole.hider, forceDebug: true);
-      await fg.setGpsSharingEnabled(true);
       await pumpEventQueue(times: 20);
-      // Foreground tracking works while app is open
+      expect(fg.isBackgroundTrackingActive, isFalse);
+      expect(gpsPuts, isEmpty);
+
+      // Selecting "Only while using app" tracks and sends GPS while open
+      await fg.setGpsTrackingMode(GpsTrackingMode.whileUsingApp);
+      await pumpEventQueue(times: 20);
+      expect(fg.gpsTrackingMode, GpsTrackingMode.whileUsingApp);
+      expect(fg.gpsSharingEnabled, isTrue);
+      expect(fg.backgroundGpsEnabled, isFalse);
       expect(fg.isBackgroundTrackingActive, isTrue);
       expect(gpsPuts, isNotEmpty);
 
-      // Minimizing / backgrounding the app suspends GPS sending immediately when Background GPS is OFF
+      // Minimizing / backgrounding suspends GPS immediately in whileUsingApp mode
       gpsPuts.clear();
       fg.onAppPaused();
       await pumpEventQueue(times: 20);
@@ -5218,54 +5227,48 @@ void main() {
       await pumpEventQueue(times: 20);
       expect(gpsPuts, isEmpty);
 
-      // Closed-app headless isolate with Background GPS OFF does NOT track or send GPS
+      // Closed-app headless isolate with whileUsingApp does NOT track or send GPS
       fg.dispose();
       final bgLoc = _HeadlessBgTestLocationService();
-      final headlessOff = GameController(
+      final headless = GameController(
         storage: store,
         locationService: bgLoc,
         lobbySyncService: LobbySyncService(client: client),
         notificationService: _FakeNotificationService(),
         isHeadlessBackground: true,
       );
-      await headlessOff.initialize();
+      await headless.initialize();
       await pumpEventQueue(times: 20);
-      expect(headlessOff.backgroundGpsEnabled, isFalse);
-      expect(headlessOff.isBackgroundTrackingActive, isFalse);
+      expect(headless.gpsTrackingMode, GpsTrackingMode.whileUsingApp);
+      expect(headless.backgroundGpsEnabled, isFalse);
+      expect(headless.isBackgroundTrackingActive, isFalse);
       expect(bgLoc.watchCalls, 0);
-      await headlessOff.syncLobbyNow(fetchLocationFirst: true, forcePoll: true);
+      await headless.syncLobbyNow(fetchLocationFirst: true, forcePoll: true);
       expect(gpsPuts, isEmpty);
 
-      // Turning Background GPS ON persists and immediately activates background GPS tracking
-      await headlessOff.setBackgroundGpsEnabled(true);
+      // Switching to "Background GPS" persists and immediately activates background tracking
+      await headless.setGpsTrackingMode(GpsTrackingMode.background);
       await pumpEventQueue(times: 20);
-      expect(headlessOff.backgroundGpsEnabled, isTrue);
-      expect(headlessOff.isBackgroundTrackingActive, isTrue);
+      expect(headless.gpsTrackingMode, GpsTrackingMode.background);
+      expect(headless.backgroundGpsEnabled, isTrue);
+      expect(headless.isBackgroundTrackingActive, isTrue);
       bgLoc.streamController.add(const GeoPoint(47.4010, 8.5710));
       await pumpEventQueue(times: 20);
       expect(gpsPuts, isNotEmpty);
 
-      // Turning it OFF overwrites GPS sharing to OFF across ALL lobbies and suspends GPS
+      // Switching to "Off" stops GPS everywhere immediately
       gpsPuts.clear();
-      await headlessOff.setBackgroundGpsEnabled(false);
+      await headless.setGpsTrackingMode(GpsTrackingMode.off);
       await pumpEventQueue(times: 20);
-      expect(headlessOff.gpsSharingEnabled, isFalse);
-      expect(
-        headlessOff.games.every((g) => !g.lobby.gpsSharingEnabled),
-        isTrue,
-      );
-      expect(headlessOff.isBackgroundTrackingActive, isFalse);
+      expect(headless.gpsTrackingMode, GpsTrackingMode.off);
+      expect(headless.gpsSharingEnabled, isFalse);
+      expect(headless.backgroundGpsEnabled, isFalse);
+      expect(headless.isBackgroundTrackingActive, isFalse);
       bgLoc.streamController.add(const GeoPoint(47.4100, 8.5800));
       await pumpEventQueue(times: 20);
       expect(gpsPuts, isEmpty);
 
-      // Re-enabling Background GPS later does NOT resurrect old lobbies' GPS toggles
-      await headlessOff.setBackgroundGpsEnabled(true);
-      await pumpEventQueue(times: 20);
-      expect(headlessOff.gpsSharingEnabled, isFalse);
-      expect(headlessOff.isBackgroundTrackingActive, isFalse);
-
-      headlessOff.dispose();
+      headless.dispose();
     });
 
     test(
@@ -5711,7 +5714,7 @@ class _MemoryStorageService extends GameStorageService {
   List<JetLagGame> _games = const [];
   String? _activeId;
   AppThemeMode _themeMode = AppThemeMode.jetLag;
-  bool _backgroundGpsEnabled = false;
+  GpsTrackingMode _gpsTrackingMode = GpsTrackingMode.off;
   String? _defaultRelayUrl = GameLobbyState.legacyNtfyRelayBaseUrl;
   List<String> _recentCities = const [];
   Set<String> _seenSeekerCurses = <String>{};
@@ -5758,11 +5761,21 @@ class _MemoryStorageService extends GameStorageService {
   }
 
   @override
-  Future<bool> loadBackgroundGpsEnabled() async => _backgroundGpsEnabled;
+  Future<GpsTrackingMode> loadGpsTrackingMode() async => _gpsTrackingMode;
+
+  @override
+  Future<void> saveGpsTrackingMode(GpsTrackingMode mode) async {
+    _gpsTrackingMode = mode;
+  }
+
+  @override
+  Future<bool> loadBackgroundGpsEnabled() async =>
+      _gpsTrackingMode == GpsTrackingMode.background;
 
   @override
   Future<void> saveBackgroundGpsEnabled(bool enabled) async {
-    _backgroundGpsEnabled = enabled;
+    _gpsTrackingMode =
+        enabled ? GpsTrackingMode.background : GpsTrackingMode.off;
   }
 
   @override

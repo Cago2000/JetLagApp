@@ -172,25 +172,27 @@ class HidingTimerScreen extends StatelessWidget {
                             ],
                           ),
                         ),
-                        const SizedBox(height: 28),
-                        OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 22,
-                              vertical: 12,
+                        if (controller.isDebugModeEnabled) ...[
+                          const SizedBox(height: 28),
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 22,
+                                vertical: 12,
+                              ),
+                              foregroundColor: isJetLag
+                                  ? Colors.red.shade200
+                                  : Colors.red.shade700,
+                              side: BorderSide(
+                                color:
+                                    Colors.red.shade300.withValues(alpha: 0.75),
+                              ),
                             ),
-                            foregroundColor: isJetLag
-                                ? Colors.red.shade200
-                                : Colors.red.shade700,
-                            side: BorderSide(
-                              color:
-                                  Colors.red.shade300.withValues(alpha: 0.75),
-                            ),
+                            onPressed: () => _confirmAbortTimer(context),
+                            icon: const Icon(Icons.skip_next_rounded),
+                            label: const Text('Skip?'),
                           ),
-                          onPressed: () => _confirmAbortTimer(context),
-                          icon: const Icon(Icons.skip_next_rounded),
-                          label: const Text('Skip?'),
-                        ),
+                        ],
                       ],
                     ),
                   ),

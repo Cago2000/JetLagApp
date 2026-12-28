@@ -50,7 +50,6 @@ Future<void> showMatchingSheet(
   BuildContext context,
   GameController controller,
 ) async {
-  if (controller.isCursedQuestionBlocked) return;
   final reason = await showQuestionBottomSheet<SheetCloseReason>(
     context: context,
     builder: (ctx) => _MatchingSheet(controller: controller),
@@ -549,7 +548,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                       ),
                       if (eval != null)
                         Text(
-                          'Hider nearest: ${airportNames[eval.hiderNearestIndex]} → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
+                          'Hider nearest: ${airportNames[eval.hiderNearestIndex]} → ${eval.isSame ? 'SAME' : 'DIFFERENT'}',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                     ]);
@@ -609,7 +608,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                       if (eval != null) ...[
                         const SizedBox(height: 2),
                         Text(
-                          'Hider nearest: ${eval.hiderStationName} (${eval.hiderLength} ${eval.hiderLength == 1 ? 'letter' : 'letters'}) → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
+                          'Hider nearest: ${eval.hiderStationName} (${eval.hiderLength} ${eval.hiderLength == 1 ? 'letter' : 'letters'}) → ${eval.isSame ? 'SAME' : 'DIFFERENT'}',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ],
@@ -659,7 +658,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                     if (!context.mounted) return;
                     final msg = res != null
                         ? (widget.controller.debugDisableQuestionWait
-                            ? 'Commercial Airport: ${res.isSame ? 'YES (Same)' : 'NO (Different)'}'
+                            ? 'Commercial Airport: ${res.isSame ? 'SAME' : 'DIFFERENT'}'
                             : 'Commercial Airport matching question sent.')
                         : 'Commercial Airport matching question sent (waiting for Hider GPS).';
                     ScaffoldMessenger.of(context).showSnackBar(
@@ -675,7 +674,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                     if (!context.mounted) return;
                     final msg = res != null
                         ? (widget.controller.debugDisableQuestionWait
-                            ? 'Station Name Length (${res.seekerLength}): ${res.isSame ? 'YES (Same)' : 'NO (Different)'}'
+                            ? 'Station Name Length (${res.seekerLength}): ${res.isSame ? 'SAME' : 'DIFFERENT'}'
                             : 'Station Name Length question sent.')
                         : 'Station Name Length question sent (waiting for Hider GPS).';
                     ScaffoldMessenger.of(context).showSnackBar(
@@ -831,7 +830,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                     ),
                     if (eval != null)
                       Text(
-                        'Hider nearest: ${landmarkNames[eval.hiderNearestIndex]} → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
+                        'Hider nearest: ${landmarkNames[eval.hiderNearestIndex]} → ${eval.isSame ? 'SAME' : 'DIFFERENT'}',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                   ]);
@@ -863,7 +862,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                   if (!context.mounted) return;
                   final msg = res != null
                       ? (widget.controller.debugDisableQuestionWait
-                          ? 'Matching: ${res.isSame ? 'YES (Same)' : 'NO (Different)'}'
+                          ? 'Matching: ${res.isSame ? 'SAME' : 'DIFFERENT'}'
                           : 'Matching question sent.')
                       : 'Matching question sent (waiting for Hider GPS).';
                   ScaffoldMessenger.of(context).showSnackBar(
@@ -1028,7 +1027,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                 ),
                 if (eval != null)
                   Text(
-                    'Hider $nounLower: ${eval.hiderDistrict?.name ?? 'Outside'} → ${eval.isSame ? 'YES (Same)' : 'NO (Different)'}',
+                    'Hider $nounLower: ${eval.hiderDistrict?.name ?? 'Outside'} → ${eval.isSame ? 'SAME' : 'DIFFERENT'}',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
               ]),
@@ -1064,7 +1063,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                   if (!context.mounted) return;
                   final msg = res != null
                       ? (widget.controller.debugDisableQuestionWait
-                          ? '$nounTitle: ${res.isSame ? 'YES (Same)' : 'NO (Different)'}'
+                          ? '$nounTitle: ${res.isSame ? 'SAME' : 'DIFFERENT'}'
                           : '$nounTitle matching question sent.')
                       : '$nounTitle matching question sent (waiting for Hider GPS).';
                   ScaffoldMessenger.of(context).showSnackBar(

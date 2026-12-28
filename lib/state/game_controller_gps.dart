@@ -17,6 +17,13 @@ mixin _GameControllerGps on _GameControllerBase {
       return _mockGpsLocation;
     }
 
+    if (silent &&
+        (_gpsTrackingMode == GpsTrackingMode.off ||
+            ((isHeadlessBackground || _isAppInBackground) &&
+                _gpsTrackingMode != GpsTrackingMode.background))) {
+      return null;
+    }
+
     if (isHeadlessBackground &&
         !await _locationService.hasLocationPermission()) {
       return null;
@@ -62,44 +69,91 @@ mixin _GameControllerGps on _GameControllerBase {
     return res.point;
   }
 
-  /// Whether the user switched on GPS sharing in the lobby. While on, the
-  /// device position is tracked continuously and shared with the team.
-  bool get gpsSharingEnabled => _gpsSharingEnabled;
+  /// Updates the global GPS mode controlled from Settings:
+  /// - [GpsTrackingMode.off]: disables GPS tracking and sharing everywhere.
+  /// - [GpsTrackingMode.whileUsingApp]: shares GPS in active lobbies only while
+  ///   the app is open in the foreground.
+  /// - [GpsTrackingMode.background]: shares GPS in active lobbies while open
+  ///   and in the background/closed.
+  Future<void> setGpsTrackingMode(GpsTrackingMode mode) async {
+    final prev = _gpsTrackingMode;
+    _gpsTrackingMode = mode;
+    if (mode != GpsTrackingMode.off) {
+      _useMockGps = false;
+    } else {
+      _locationError = null;
+    }
+    if (prev != mode) {
+      await _storage.saveGpsTrackingMode(mode);
+      if (_isDisposed) return;
+    }
+    _lastForegroundSyncSignature = null;
 
-  /// Turns lobby GPS sharing on or off. Turning it on fetches a fix right away
-  /// (requesting permission if needed) and starts live tracking; turning it
-  /// off stops tracking until it is re-enabled.
-  Future<void> setGpsSharingEnabled(bool enabled) async {
-    _gpsSharingEnabled = enabled;
-    await _updateActiveGame(
-      _activeGame.copyWith(
-        lobby: _activeGame.lobby.copyWith(
-          gpsSharingEnabled: enabled,
-          gpsSharingOptedOut: !enabled,
-        ),
-      ),
-    );
-    if (!enabled) {
+    if (mode == GpsTrackingMode.off) {
       await _stopBackgroundLocationTracking();
       _syncLobbyTicker();
-      unawaited(publishLobbyPresence());
+      if (_activeGame.lobby.enabled &&
+          _activeGame.lobby.liveSyncEnabled &&
+          _activeGame.lobby.roomCode.trim().isNotEmpty) {
+        unawaited(publishLobbyPresence());
+      }
       notifyListeners();
       return;
     }
-    notifyListeners();
-    await fetchCurrentLocation();
-    if (_gpsSharingEnabled) {
-      _startLocationStreamIfNeeded(requestPermission: true);
-      _syncLobbyTicker();
+
+    final bgModeChanged = (prev == GpsTrackingMode.background) !=
+        (mode == GpsTrackingMode.background);
+    if (bgModeChanged && _locationStreamSub != null) {
+      await _stopBackgroundLocationTracking();
     }
-    await publishLobbyPresence();
+
+    notifyListeners();
+
+    final canPromptForeground = !isHeadlessBackground && !_isAppInBackground;
+    if (canPromptForeground) {
+      await fetchCurrentLocation();
+    }
+    if (_isDisposed) return;
+
+    if (_gpsTrackingMode != GpsTrackingMode.off) {
+      if (_shouldRunBackgroundLocationTracking) {
+        _startLocationStreamIfNeeded(
+          requestPermission: canPromptForeground,
+        );
+      }
+      _syncLobbyTicker();
+      if (_activeGame.lobby.enabled &&
+          _activeGame.lobby.liveSyncEnabled &&
+          _activeGame.lobby.roomCode.trim().isNotEmpty) {
+        await publishLobbyPresence();
+      }
+    }
+    notifyListeners();
   }
+
+  /// Compatibility helper mapping legacy boolean background GPS calls to
+  /// [GpsTrackingMode.background] or [GpsTrackingMode.off].
+  Future<void> setBackgroundGpsEnabled(bool enabled) => setGpsTrackingMode(
+        enabled ? GpsTrackingMode.background : GpsTrackingMode.off,
+      );
+
+  /// Compatibility helper mapping legacy GPS sharing toggles to
+  /// [GpsTrackingMode.whileUsingApp] (preserving [GpsTrackingMode.background]
+  /// if already selected) or [GpsTrackingMode.off].
+  Future<void> setGpsSharingEnabled(bool enabled) => setGpsTrackingMode(
+        enabled
+            ? (_gpsTrackingMode == GpsTrackingMode.background
+                ? GpsTrackingMode.background
+                : GpsTrackingMode.whileUsingApp)
+            : GpsTrackingMode.off,
+      );
 
   @override
   bool _shouldTrackGameLocation(JetLagGame g) {
     if (_isDisposed || _useMockGps) return false;
+    if (_gpsTrackingMode == GpsTrackingMode.off) return false;
     if ((isHeadlessBackground || _isAppInBackground) &&
-        !_backgroundGpsEnabled) {
+        _gpsTrackingMode != GpsTrackingMode.background) {
       return false;
     }
     if (g.phase == GamePhase.setup || g.phase == GamePhase.gameOver) {
@@ -112,7 +166,7 @@ mixin _GameControllerGps on _GameControllerBase {
         l.relayBaseUrl.trim().isEmpty) {
       return false;
     }
-    return g.id == _activeGame.id ? _gpsSharingEnabled : l.gpsSharingEnabled;
+    return true;
   }
 
   @override
@@ -227,7 +281,7 @@ mixin _GameControllerGps on _GameControllerBase {
   }) async {
     try {
       final stream = await _locationService.watchPositionStream(
-        enableBackground: _backgroundGpsEnabled,
+        enableBackground: _gpsTrackingMode == GpsTrackingMode.background,
         requestPermissionIfDenied: requestPermission,
       );
       if (_isDisposed || !_shouldRunBackgroundLocationTracking || stream == null) {
@@ -290,10 +344,13 @@ mixin _GameControllerGps on _GameControllerBase {
   }
 
   /// Mock GPS and live device GPS are mutually exclusive: using the mock turns
-  /// the lobby's live GPS toggle off and stops device tracking.
+  /// live GPS tracking off and stops device tracking.
   @override
   void _turnOffLiveGpsForMock() {
-    _gpsSharingEnabled = false;
+    if (_gpsTrackingMode != GpsTrackingMode.off) {
+      _gpsTrackingMode = GpsTrackingMode.off;
+      unawaited(_storage.saveGpsTrackingMode(GpsTrackingMode.off));
+    }
   }
 
   void setMockGpsEnabled(bool enabled, {GeoPoint? initialLocation}) {

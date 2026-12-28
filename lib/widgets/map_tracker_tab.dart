@@ -15,6 +15,7 @@ import 'fast_map_layers.dart';
 import 'gps_info_popup.dart';
 import 'map_hud_widgets.dart';
 import 'map_overlays_builder.dart';
+import 'question_pin_info_popup.dart';
 import 'question_sheets.dart';
 import 'sea_level_overlay.dart';
 import 'station_sheet.dart';
@@ -150,8 +151,26 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     }
   }
 
-  Future<void> _centerOnGps() async {
-    final gps = await widget.controller.fetchCurrentLocation();
+  void _moveCameraTo(GeoPoint point, {double zoom = 14.0}) {
+    final latLng = LatLng(point.latitude, point.longitude);
+    _cameraCenter = latLng;
+    _hasAutoCentered = true;
+    if (_mapReady) {
+      _mapController.move(latLng, zoom);
+      _pendingFocusPoint = null;
+    } else {
+      _pendingFocusPoint = point;
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _centerOnOwnGps({GeoPoint? fallbackGroupLocation}) async {
+    if (widget.controller.useMockGps) {
+      _moveCameraTo(fallbackGroupLocation ?? widget.controller.mockGpsLocation);
+      return;
+    }
+    final gps =
+        await widget.controller.fetchCurrentLocation() ?? fallbackGroupLocation;
     if (!mounted) return;
     if (gps == null) {
       final err = widget.controller.locationError;
@@ -165,18 +184,52 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                 true,
                 initialLocation: _toGeoPoint(_cameraCenter),
               );
-              _centerOnGps();
+              _centerOnOwnGps(fallbackGroupLocation: fallbackGroupLocation);
             },
           ),
         ),
       );
       return;
     }
-    final latLng = LatLng(gps.latitude, gps.longitude);
-    _cameraCenter = latLng;
-    if (_mapReady) {
-      _mapController.move(latLng, 14.0);
+    _moveCameraTo(gps);
+  }
+
+  Future<void> _centerOnSeekerGps() async {
+    final game = widget.controller.activeGame;
+    if (game.role == PlayerRole.seeker) {
+      await _centerOnOwnGps(
+        fallbackGroupLocation: widget.controller.effectiveSeekerGroupLocation,
+      );
+      return;
     }
+    final seekerLoc = widget.controller.effectiveSeekerGroupLocation;
+    if (seekerLoc == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Seeker GPS not available yet.')),
+      );
+      return;
+    }
+    _moveCameraTo(seekerLoc);
+  }
+
+  Future<void> _centerOnHiderGps() async {
+    final game = widget.controller.activeGame;
+    if (game.role == PlayerRole.hider) {
+      await _centerOnOwnGps(
+        fallbackGroupLocation: widget.controller.effectiveHiderGroupLocation,
+      );
+      return;
+    }
+    final hiderLoc = widget.controller.effectiveHiderGroupLocation;
+    if (hiderLoc == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Hider GPS not available yet.')),
+      );
+      return;
+    }
+    _moveCameraTo(hiderLoc);
   }
 
   void _fitGameArea() {
@@ -240,15 +293,33 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     );
   }
 
+  void _onQuestionPinTap(
+    TrackedQuestion question,
+    int questionNumber,
+    GeoPoint pinPosition, {
+    String? pinPointLabel,
+  }) {
+    if (widget.controller.activeTool != MapPlacementTool.none) {
+      _onMapTap(_toLatLng(pinPosition));
+      return;
+    }
+    showQuestionPinInfoPopup(
+      context,
+      widget.controller,
+      question: question,
+      questionNumber: questionNumber,
+      pinPointLabel: pinPointLabel,
+    );
+  }
+
   void _onMapTap(LatLng latLng) {
     final prevTool = widget.controller.activeTool;
     widget.controller.handleMapTap(_toGeoPoint(latLng));
 
     if (!mounted) return;
-    if ((prevTool == MapPlacementTool.thermometerEnd ||
-            (prevTool == MapPlacementTool.thermometerStart &&
-                widget.controller.activeTool == MapPlacementTool.none)) &&
-        !widget.controller.isCursedQuestionBlocked) {
+    if (prevTool == MapPlacementTool.thermometerEnd ||
+        (prevTool == MapPlacementTool.thermometerStart &&
+            widget.controller.activeTool == MapPlacementTool.none)) {
       showThermometerSheet(context, widget.controller);
     } else if (prevTool == MapPlacementTool.measuringSeeker &&
         widget.controller.activeTool == MapPlacementTool.none) {
@@ -265,10 +336,6 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
   }
 
   void _reopenPendingSeekerSheet() {
-    if (widget.controller.isCursedQuestionBlocked) {
-      widget.controller.clearQuestionDrafts();
-      return;
-    }
     final target = widget.controller.pendingSeekerReturnSheet;
     widget.controller.setPendingSeekerReturnSheet(null);
     if (target == QuestionMapPreviewType.matching) {
@@ -281,10 +348,6 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
   }
 
   void _reopenFromPreview(QuestionMapPreviewType type) {
-    if (widget.controller.isCursedQuestionBlocked) {
-      widget.controller.clearQuestionDrafts();
-      return;
-    }
     widget.controller.pauseQuestionPreviewForReopen();
     switch (type) {
       case QuestionMapPreviewType.radar:
@@ -313,6 +376,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
       context: context,
       controller: widget.controller,
       onGpsPinTap: _onGpsPinTap,
+      onQuestionPinTap: _onQuestionPinTap,
       onShowMessage: (msg) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
@@ -334,6 +398,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
       includeRegionPolygonsAndBorders: false,
       includeStationOverlays: false,
       onGpsPinTap: _onGpsPinTap,
+      onQuestionPinTap: _onQuestionPinTap,
       onShowMessage: (msg) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
@@ -417,10 +482,11 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
             tool == MapPlacementTool.thermometerEnd ||
             tool == MapPlacementTool.measuringSeeker ||
             tool == MapPlacementTool.measuringLandmark;
+        final isHidingPeriod = widget.controller.isHidingPeriod;
         final hideBottomPanel = tool == MapPlacementTool.drawGameArea ||
             isPreviewing ||
             isQuestionPlacement ||
-            game.role != PlayerRole.seeker;
+            (game.role != PlayerRole.seeker && !isHidingPeriod);
         final hideLayersButton = isPreviewing || isQuestionPlacement;
         final showSeaLevelOverlay = game.hasElevationGrid &&
             (widget.controller.terrainLayer == MapTerrainLayer.seaLevel ||
@@ -437,6 +503,9 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
         final safePad = MediaQuery.paddingOf(context);
         final isCursedBlocked =
             !hideBottomPanel && widget.controller.isCursedQuestionBlocked;
+        final showHidingNotch =
+            !hideBottomPanel && !isCursedBlocked && isHidingPeriod;
+        final hasQuestionBarNotch = isCursedBlocked || showHidingNotch;
         final isJetLagTheme =
             widget.controller.themeMode == AppThemeMode.jetLag;
         final questionPanelInvert = isJetLagTheme;
@@ -452,13 +521,20 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                     onRefreshGps:
                         activePreview == QuestionMapPreviewType.thermometer &&
                                 widget.controller.isDraftThermoStartLocked
-                            ? _centerOnGps
+                            ? () => _centerOnOwnGps(
+                                  fallbackGroupLocation: game.role ==
+                                          PlayerRole.hider
+                                      ? widget
+                                          .controller.effectiveHiderGroupLocation
+                                      : widget.controller
+                                          .effectiveSeekerGroupLocation,
+                                )
                             : null,
                   )
                 : null);
         final bottomClearance = bottomBanner != null
             ? 78.0
-            : (hideBottomPanel ? 0.0 : (isCursedBlocked ? 130.0 : 102.0));
+            : (hideBottomPanel ? 0.0 : (hasQuestionBarNotch ? 130.0 : 102.0));
 
         return Stack(
           children: [
@@ -617,9 +693,15 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                       isFetchingStations: widget.controller.isFetchingStations,
                       mapRotationDegrees: mapRotationDegrees,
                       onResetNorth: _resetNorth,
-                      onCenterGps: _centerOnGps,
+                      onCenterSeekerGps: _centerOnSeekerGps,
+                      onCenterHiderGps: _centerOnHiderGps,
+                      showHiderGpsButton: game.role == PlayerRole.hider,
                       useMockGps: widget.controller.useMockGps,
                       isLocating: widget.controller.isLocating,
+                      isLocatingSeeker: game.role == PlayerRole.seeker &&
+                          widget.controller.isLocating,
+                      isLocatingHider: game.role == PlayerRole.hider &&
+                          widget.controller.isLocating,
                       mockGpsLocation: widget.controller.mockGpsLocation,
                       mockGpsExpanded: _mockGpsExpanded,
                       onToggleMockGpsExpanded: () {
@@ -639,11 +721,14 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                           widget.controller.effectiveRunElapsedSeconds,
                       clockTickListenable:
                           widget.controller.clockTickListenable,
-                      showRoundTime: game.phase == GamePhase.hiding ||
-                          game.phase == GamePhase.selectingZone ||
+                      showRoundTime: game.phase == GamePhase.selectingZone ||
                           game.phase == GamePhase.playing,
                     ),
                   ),
+                  if (isHidingPeriod && tool == MapPlacementTool.none) ...[
+                    const SizedBox(height: 6),
+                    HidingPeriodBanner(controller: widget.controller),
+                  ],
                   if ((widget.controller.isQuestionWaitActive ||
                           widget.controller.hasQuestionHeldForGps) &&
                       tool == MapPlacementTool.none) ...[
@@ -671,7 +756,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                         clipBehavior: Clip.none,
                         alignment: Alignment.topLeft,
                         children: [
-                          if (isCursedBlocked)
+                          if (hasQuestionBarNotch)
                             Positioned(
                               top: 0,
                               left: 16,
@@ -679,7 +764,9 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                               child: Align(
                                 alignment: Alignment.topLeft,
                                 child: Container(
-                                  key: const Key('cursed_question_notch'),
+                                  key: isCursedBlocked
+                                      ? const Key('cursed_question_notch')
+                                      : const Key('hiding_question_notch'),
                                   padding: const EdgeInsets.fromLTRB(
                                     12,
                                     5,
@@ -687,12 +774,16 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                     14,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: Colors.deepPurple.shade700,
+                                    color: isCursedBlocked
+                                        ? Colors.deepPurple.shade700
+                                        : Colors.deepOrange.shade700,
                                     borderRadius: const BorderRadius.vertical(
                                       top: Radius.circular(14),
                                     ),
                                     border: Border.all(
-                                      color: Colors.deepPurple.shade200
+                                      color: (isCursedBlocked
+                                              ? Colors.deepPurple.shade200
+                                              : Colors.orange.shade200)
                                           .withValues(alpha: 0.65),
                                       width: 1.2,
                                     ),
@@ -707,15 +798,19 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      const Icon(
-                                        Icons.auto_fix_high,
+                                      Icon(
+                                        isCursedBlocked
+                                            ? Icons.auto_fix_high
+                                            : Icons.directions_run_rounded,
                                         size: 13,
                                         color: Colors.white,
                                       ),
                                       const SizedBox(width: 5),
                                       Flexible(
                                         child: Text(
-                                          'Cursed! You cannot ask questions!',
+                                          isCursedBlocked
+                                              ? 'Cursed! Cannot send questions'
+                                              : 'Hiding Period — cannot send questions',
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: Theme.of(context)
@@ -734,7 +829,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                             ),
                           Padding(
                             padding: EdgeInsets.only(
-                              top: isCursedBlocked ? 24 : 0,
+                              top: hasQuestionBarNotch ? 24 : 0,
                             ),
                             child: Card(
                               color: isJetLagTheme ? JetLagPalette.navy : null,
@@ -827,9 +922,8 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                             foregroundColor: questionPanelInvert
                                                 ? Colors.white
                                                 : null,
-                                            isBlocked: isCursedBlocked,
-                                            onPressed:
-                                                isCursedBlocked ? null : onOpen,
+                                            isBlocked: false,
+                                            onPressed: onOpen,
                                           ),
                                         ),
                                     if (game.enabledQuestionCount == 0)

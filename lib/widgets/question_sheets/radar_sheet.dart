@@ -15,7 +15,6 @@ Future<void> showRadarSheet(
   GameController controller, {
   required GeoPoint fallbackCenter,
 }) async {
-  if (controller.isCursedQuestionBlocked) return;
   final reason = await showQuestionBottomSheet<SheetCloseReason>(
     context: context,
     builder: (ctx) => _RadarSheet(
@@ -381,7 +380,7 @@ class _RadarSheetState extends State<_RadarSheet> {
                   if (!context.mounted) return;
                   final msg = res != null
                       ? (widget.controller.debugDisableQuestionWait
-                          ? 'Radar: ${res.isHit ? 'YES (Inside)' : 'NO (Outside)'}'
+                          ? 'Radar: ${res.isHit ? 'INSIDE' : 'OUTSIDE'}'
                           : 'Radar question sent.')
                       : 'Radar question sent (waiting for Hider GPS).';
                   ScaffoldMessenger.of(context).showSnackBar(
@@ -422,7 +421,7 @@ class _RadarSheetState extends State<_RadarSheet> {
                       label: const FittedBox(
                         fit: BoxFit.scaleDown,
                         child: Text(
-                          'YES (Inside)',
+                          'INSIDE',
                           maxLines: 1,
                           softWrap: false,
                         ),
@@ -459,7 +458,7 @@ class _RadarSheetState extends State<_RadarSheet> {
                       label: const FittedBox(
                         fit: BoxFit.scaleDown,
                         child: Text(
-                          'NO (Outside)',
+                          'OUTSIDE',
                           maxLines: 1,
                           softWrap: false,
                         ),

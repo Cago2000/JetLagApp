@@ -305,8 +305,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expectSingleLineText(tester, find.text('Radar Question'));
-    expectSingleLineText(tester, find.text('YES (Inside)'));
-    expectSingleLineText(tester, find.text('NO (Outside)'));
+    expectSingleLineText(tester, find.text('INSIDE'));
+    expectSingleLineText(tester, find.text('OUTSIDE'));
     expectSingleLineText(tester, find.text('Tap Map'));
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
@@ -871,12 +871,13 @@ void main() {
     setupController.pauseQuestionPreviewForReopen();
     await tester.pumpAndSettle();
 
-    // Non-blocking curse keeps question panel normal; question-blocking curse turns it purple
+    // Non-blocking curse keeps question panel normal; question-blocking curse adds purple notch
+    // while keeping question buttons ungreyed so Seekers can inspect & preview questions (only sending is blocked).
     await setupController.addCardFromCatalog(
       CardCatalog.curses.firstWhere((c) => c.id == 'curse_gambler'),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Cursed! You cannot ask questions!'), findsNothing);
+    expect(find.text('Cursed! Cannot send questions'), findsNothing);
     var seekerPanelCard = tester.widget<Card>(
       find.ancestor(of: find.text('Radar'), matching: find.byType(Card)).first,
     );
@@ -886,13 +887,13 @@ void main() {
       CardCatalog.curses.firstWhere((c) => c.id == 'curse_bird'),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Cursed! You cannot ask questions!'), findsOneWidget);
-    expectSingleLineText(tester, find.text('Cursed! You cannot ask questions!'));
+    expect(find.text('Cursed! Cannot send questions'), findsOneWidget);
+    expectSingleLineText(tester, find.text('Cursed! Cannot send questions'));
     final cursedNotchFinder = find.byKey(const Key('cursed_question_notch'));
     expect(cursedNotchFinder, findsOneWidget);
     final cursedNotchRect = tester.getRect(cursedNotchFinder);
     final cursedHeaderRect =
-        tester.getRect(find.text('Cursed! You cannot ask questions!'));
+        tester.getRect(find.text('Cursed! Cannot send questions'));
     final radarTextRect = tester.getRect(find.text('Radar'));
     final cursedPanelFinder =
         find.ancestor(of: find.text('Radar'), matching: find.byType(Card)).first;
@@ -913,20 +914,23 @@ void main() {
         .widgetList<MapActionButton>(find.byType(MapActionButton))
         .toList();
     for (final btn in actionButtons) {
-      expect(btn.onPressed, isNull);
+      expect(btn.onPressed, isNotNull);
       expect(btn.foregroundColor, Colors.white);
-      expect(btn.isBlocked, isTrue);
+      expect(btn.isBlocked, isFalse);
       final qIcon = tester.widget<Icon>(
         find.descendant(
           of: find.byWidget(btn),
           matching: find.byIcon(btn.icon),
         ),
       );
-      expect(qIcon.color, Colors.grey.shade400);
+      expect(qIcon.color, isNot(Colors.grey.shade400));
     }
+    // Opening a question sheet while cursed works so Seekers can inspect/preview, while Send stays disabled
     await tester.tap(find.text('Radar'));
     await tester.pumpAndSettle();
-    expect(find.text('Radar Question'), findsNothing);
+    expect(find.text('Radar Question'), findsOneWidget);
+    Navigator.of(tester.element(find.text('Radar Question'))).pop();
+    await tester.pumpAndSettle();
     final qCountBeforeBlockedSend = setupController.activeGame.questions.length;
     await setupController.addRadarQuestion(
       center: const GeoPoint(47.3769, 8.5417),
@@ -971,7 +975,7 @@ void main() {
         .id;
     await setupController.clearCurse(birdCurseId);
     await tester.pumpAndSettle();
-    expect(find.text('Cursed! You cannot ask questions!'), findsNothing);
+    expect(find.text('Cursed! Cannot send questions'), findsNothing);
     expect(find.byKey(const Key('cursed_question_notch')), findsNothing);
     seekerPanelCard = tester.widget<Card>(cursedPanelFinder);
     expect(seekerPanelCard.color, JetLagPalette.navy);
@@ -1970,10 +1974,11 @@ void main() {
       tester.getCenter(find.text('Round 1')).dy,
       lessThan(tester.getCenter(find.text('Round 3')).dy),
     );
-    expect(find.text('GPS'), findsOneWidget);
+    expect(find.text('GPS'), findsNothing);
     expect(find.text('GPS Off'), findsNothing);
     expect(find.text('GPS On'), findsNothing);
     expect(find.text('GPS Paused'), findsNothing);
+    expect(find.byType(Switch), findsNothing);
 
     // Seed live timer at 03:20 (200s) so Round 3 overtakes Round 1 (125s -> 02:05)
     final overtakenGame = controller.activeGame.copyWith(
@@ -2158,18 +2163,23 @@ void main() {
     await tester.pumpAndSettle();
     final visualsHeader = find.text('Map Visuals & Previews');
     final debugHeader = find.text('Debug Mode');
+    expect(visualsHeader, findsOneWidget);
+    final visualsDyBeforeScroll = tester.getCenter(visualsHeader).dy;
+    final scrollable = find.byType(Scrollable).first;
     await tester.scrollUntilVisible(
       debugHeader,
       200,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: scrollable,
     );
     await tester.pumpAndSettle();
     expect(debugHeader, findsOneWidget);
     expect(find.text('Debug Options'), findsOneWidget);
     expect(find.text('Lobby Debug Options'), findsNothing);
+    final scrollPixels =
+        tester.state<ScrollableState>(scrollable).position.pixels;
     expect(
-      tester.getCenter(debugHeader).dy,
-      greaterThan(tester.getCenter(visualsHeader).dy),
+      tester.getCenter(debugHeader).dy + scrollPixels,
+      greaterThan(visualsDyBeforeScroll),
     );
 
     await controller.updateLobbyConfig(isHost: false);
