@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/game_models.dart';
 import '../models/lobby_invite.dart';
 import '../state/game_controller.dart';
+import 'game_info_popup.dart';
 import 'lobby_invite_sheet.dart';
 import 'lobby_round_history_section.dart';
 import 'lobby_team_roster_section.dart';
@@ -35,6 +36,18 @@ Future<void> showLobbySheet(BuildContext context, GameController controller) {
                 SheetHeaderRow(
                   icon: Icons.groups,
                   title: 'Lobby',
+                  titleTrailing: IconButton(
+                    key: const Key('lobby_game_info_btn'),
+                    tooltip: 'Game Information',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 30,
+                      height: 30,
+                    ),
+                    padding: EdgeInsets.zero,
+                    onPressed: () => showGameInfoPopup(context, controller),
+                    icon: const Icon(Icons.info_outline, size: 19),
+                  ),
                   onClose: () => Navigator.of(ctx).pop(),
                 ),
                 const SizedBox(height: 8),
@@ -436,39 +449,37 @@ class _LobbyPanelState extends State<LobbyPanel> {
                       ),
                   ],
                 ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        key: const Key('lobby_firebase_url_field'),
-                        controller: _relayController,
-                        focusNode: _relayFocusNode,
-                        enabled: canEditRelayUrl,
-                        readOnly: !canEditRelayUrl,
-                        keyboardType: TextInputType.url,
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        style: lobbyFieldStyle(canEditRelayUrl),
-                        decoration: buildLobbyFieldDecoration(
-                          labelText: 'Firebase Database URL',
-                          hintText:
-                              'https://your-project-default-rtdb.firebasedatabase.app',
-                          enabled: canEditRelayUrl,
-                        ).copyWith(
-                          errorText: _relayValidationError,
+                if (canEditRelayUrl) ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: const Key('lobby_firebase_url_field'),
+                          controller: _relayController,
+                          focusNode: _relayFocusNode,
+                          enabled: true,
+                          readOnly: false,
+                          keyboardType: TextInputType.url,
+                          autocorrect: false,
+                          enableSuggestions: false,
+                          style: lobbyFieldStyle(true),
+                          decoration: buildLobbyFieldDecoration(
+                            labelText: 'Firebase Database URL',
+                            hintText:
+                                'https://your-project-default-rtdb.firebasedatabase.app',
+                            enabled: true,
+                          ).copyWith(
+                            errorText: _relayValidationError,
+                          ),
+                          onChanged: (_) {
+                            if (_relayValidationError != null) {
+                              setState(() => _relayValidationError = null);
+                            }
+                          },
+                          onSubmitted: _saveHostRelayUrl,
                         ),
-                        onChanged: canEditRelayUrl
-                            ? (_) {
-                                if (_relayValidationError != null) {
-                                  setState(() => _relayValidationError = null);
-                                }
-                              }
-                            : null,
-                        onSubmitted: canEditRelayUrl ? _saveHostRelayUrl : null,
                       ),
-                    ),
-                    if (canEditRelayUrl) ...[
                       const SizedBox(width: 4),
                       IconButton(
                         key: const Key('lobby_save_firebase_url_btn'),
@@ -485,8 +496,8 @@ class _LobbyPanelState extends State<LobbyPanel> {
                         icon: const Icon(Icons.check, size: 20),
                       ),
                     ],
-                  ],
-                ),
+                  ),
+                ],
               ] else ...[
                 if (canEditRoomCode) ...[
                   Text(

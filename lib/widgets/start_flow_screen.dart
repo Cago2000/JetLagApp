@@ -7,6 +7,7 @@ import '../services/background_lobby_service.dart';
 import '../state/game_controller.dart';
 import 'cached_data_screen.dart';
 import 'debug_menu_sheet.dart';
+import 'game_info_popup.dart';
 import 'game_setup_screen.dart';
 import 'lobby_sheet.dart';
 import 'ui_kit.dart';
@@ -259,6 +260,7 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
   }
 
   static const String _githubUrl = 'https://github.com/Cago2000/JetLagApp';
+  static const String appVersionLabel = 'v1.6';
 
   String _buildCachedDataSummary() {
     final regionCount = widget.controller.cachedRegions.length;
@@ -304,12 +306,14 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
       ),
       body: TransitGridBackdrop(
         child: SafeArea(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 480),
-              child: ListView(
-                shrinkWrap: true,
-                padding: const EdgeInsets.fromLTRB(18, 6, 18, 16),
+          child: Stack(
+            children: [
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 480),
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.fromLTRB(18, 6, 18, 34),
                 children: [
                   // Hero emblem crest
                   Center(
@@ -490,6 +494,26 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                 ],
               ),
             ),
+          ),
+              Positioned(
+                left: 14,
+                bottom: 8,
+                child: IgnorePointer(
+                  child: Text(
+                    appVersionLabel,
+                    key: const Key('main_menu_version_label'),
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.4,
+                      color: (isJetLag
+                              ? Colors.white
+                              : theme.colorScheme.onSurfaceVariant)
+                          .withValues(alpha: 0.62),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -750,23 +774,44 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                 },
                 icon: const Icon(Icons.home_outlined),
               ),
-              title: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              title: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text(
-                    'Lobby',
-                    style: TextStyle(fontSize: 18),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  Text(
-                    'Round ${game.roundNumber} • ${game.name}',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.appBarTheme.foregroundColor
-                          ?.withValues(alpha: 0.82),
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Lobby',
+                          style: TextStyle(fontSize: 18),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Text(
+                          'Round ${game.roundNumber} • ${game.name}',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.appBarTheme.foregroundColor
+                                ?.withValues(alpha: 0.82),
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(width: 4),
+                  IconButton(
+                    key: const Key('lobby_game_info_btn'),
+                    tooltip: 'Game Information',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 30,
+                      height: 30,
+                    ),
+                    padding: EdgeInsets.zero,
+                    onPressed: () =>
+                        showGameInfoPopup(pageCtx, widget.controller),
+                    icon: const Icon(Icons.info_outline, size: 19),
                   ),
                 ],
               ),

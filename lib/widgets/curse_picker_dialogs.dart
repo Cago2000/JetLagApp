@@ -4,12 +4,14 @@ class _AddCurseSheetBody extends StatefulWidget {
   const _AddCurseSheetBody({
     required this.allCurses,
     required this.isJetLag,
+    required this.hasActiveQuestionBlocker,
     required this.onSelectCurse,
     required this.onOpenCustom,
   });
 
   final List<HiderCard> allCurses;
   final bool isJetLag;
+  final bool hasActiveQuestionBlocker;
   final Future<void> Function(HiderCard template) onSelectCurse;
   final VoidCallback onOpenCustom;
 
@@ -132,7 +134,9 @@ class _AddCurseSheetBodyState extends State<_AddCurseSheetBody> {
                 final tpl = curses[i];
                 final theme = Theme.of(sheetCtx);
                 final isDark = theme.brightness == Brightness.dark;
-                return Card(
+                final isBlockedByActive = widget.hasActiveQuestionBlocker &&
+                    tpl.effectiveBlocksQuestions;
+                final card = Card(
                   margin: const EdgeInsets.only(bottom: 10),
                   clipBehavior: Clip.antiAlias,
                   color: widget.isJetLag ? JetLagPalette.navyElevated : null,
@@ -145,14 +149,19 @@ class _AddCurseSheetBodyState extends State<_AddCurseSheetBody> {
                     ),
                   ),
                   child: InkWell(
-                    onTap: () => widget.onSelectCurse(tpl),
+                    key: Key('add_curse_option_${tpl.id}'),
+                    onTap: isBlockedByActive
+                        ? null
+                        : () => widget.onSelectCurse(tpl),
                     child: IntrinsicHeight(
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           Container(
                             width: 4,
-                            color: JetLagPalette.curseViolet,
+                            color: isBlockedByActive
+                                ? Colors.grey
+                                : JetLagPalette.curseViolet,
                           ),
                           Expanded(
                             child: Padding(
@@ -217,6 +226,19 @@ class _AddCurseSheetBodyState extends State<_AddCurseSheetBody> {
                                             ],
                                           ],
                                         ),
+                                        if (isBlockedByActive) ...[
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            'Cannot play while another question-blocking curse is active.',
+                                            style: theme.textTheme.labelSmall
+                                                ?.copyWith(
+                                              color: isDark || widget.isJetLag
+                                                  ? Colors.orange.shade200
+                                                  : Colors.deepOrange.shade700,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ],
                                         const SizedBox(height: 5),
                                         Text(
                                           tpl.description,
@@ -248,6 +270,9 @@ class _AddCurseSheetBodyState extends State<_AddCurseSheetBody> {
                     ),
                   ),
                 );
+                return isBlockedByActive
+                    ? Opacity(opacity: 0.55, child: card)
+                    : card;
               },
             ),
           ),
@@ -258,7 +283,9 @@ class _AddCurseSheetBodyState extends State<_AddCurseSheetBody> {
 }
 
 class _CustomCurseDialog extends StatefulWidget {
-  const _CustomCurseDialog();
+  const _CustomCurseDialog({this.hasActiveQuestionBlocker = false});
+
+  final bool hasActiveQuestionBlocker;
 
   @override
   State<_CustomCurseDialog> createState() => _CustomCurseDialogState();
@@ -327,8 +354,15 @@ class _CustomCurseDialogState extends State<_CustomCurseDialog> {
               activeColor: Colors.deepPurple.shade600,
               controlAffinity: ListTileControlAffinity.leading,
               title: const Text('Cannot ask questions until cleared'),
-              value: _blocksQuestions,
-              onChanged: (v) => setState(() => _blocksQuestions = v ?? false),
+              subtitle: widget.hasActiveQuestionBlocker
+                  ? const Text(
+                      'Unavailable while another question-blocking curse is active.',
+                    )
+                  : null,
+              value: widget.hasActiveQuestionBlocker ? false : _blocksQuestions,
+              onChanged: widget.hasActiveQuestionBlocker
+                  ? null
+                  : (v) => setState(() => _blocksQuestions = v ?? false),
             ),
           ],
         ),
@@ -353,7 +387,8 @@ class _CustomCurseDialogState extends State<_CustomCurseDialog> {
               durationMinutes: parsedMinutes != null && parsedMinutes > 0
                   ? parsedMinutes
                   : null,
-              blocksQuestions: _blocksQuestions,
+              blocksQuestions:
+                  widget.hasActiveQuestionBlocker ? false : _blocksQuestions,
             ));
           },
           child: const Text('Add'),

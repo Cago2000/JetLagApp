@@ -856,6 +856,7 @@ class SheetHeaderRow extends StatelessWidget {
     required this.icon,
     required this.title,
     this.iconColor,
+    this.titleTrailing,
     this.trailing,
     this.onClose,
     this.compactClose = false,
@@ -864,6 +865,7 @@ class SheetHeaderRow extends StatelessWidget {
   final IconData icon;
   final Color? iconColor;
   final String title;
+  final Widget? titleTrailing;
   final Widget? trailing;
   final VoidCallback? onClose;
   final bool compactClose;
@@ -885,16 +887,26 @@ class SheetHeaderRow extends StatelessWidget {
         ),
         SizedBox(width: compactClose ? 10 : 12),
         Expanded(
-          child: Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: compactClose ? 16 : 18,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.2,
-              color: isDark ? Colors.white : null,
-            ),
+          child: Row(
+            children: [
+              Flexible(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: compactClose ? 16 : 18,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.2,
+                    color: isDark ? Colors.white : null,
+                  ),
+                ),
+              ),
+              if (titleTrailing != null) ...[
+                const SizedBox(width: 4),
+                titleTrailing!,
+              ],
+            ],
           ),
         ),
         ?trailing,
@@ -1215,4 +1227,78 @@ class RoomCodeTextInputFormatter extends TextInputFormatter {
     if (upper == text) return newValue;
     return newValue.copyWith(text: upper);
   }
+}
+
+/// Vector incognito hat-and-glasses icon used for the Hider GPS pin and HUD button.
+class IncognitoPinIcon extends StatelessWidget {
+  const IncognitoPinIcon({
+    super.key,
+    this.size = 18,
+    this.color = Colors.white,
+  });
+
+  final double size;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(
+        painter: _IncognitoPinPainter(color: color),
+      ),
+    );
+  }
+}
+
+class _IncognitoPinPainter extends CustomPainter {
+  const _IncognitoPinPainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final sx = size.width / 24;
+    final sy = size.height / 24;
+
+    final fillPaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+    final strokePaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 1.9 * ((sx + sy) / 2);
+
+    // Hat crown
+    final crown = Path()
+      ..moveTo(6.6 * sx, 11.2 * sy)
+      ..lineTo(8.7 * sx, 4.0 * sy)
+      ..lineTo(12.0 * sx, 5.2 * sy)
+      ..lineTo(15.3 * sx, 4.0 * sy)
+      ..lineTo(17.4 * sx, 11.2 * sy)
+      ..close();
+    canvas.drawPath(crown, fillPaint);
+
+    // Hat brim
+    canvas.drawLine(
+      Offset(3.2 * sx, 12.0 * sy),
+      Offset(20.8 * sx, 12.0 * sy),
+      strokePaint,
+    );
+
+    // Glasses lenses + bridge
+    final lensRadius = 2.6 * ((sx + sy) / 2);
+    canvas.drawCircle(Offset(7.8 * sx, 17.0 * sy), lensRadius, strokePaint);
+    canvas.drawCircle(Offset(16.2 * sx, 17.0 * sy), lensRadius, strokePaint);
+    final bridge = Path()
+      ..moveTo(10.3 * sx, 16.5 * sy)
+      ..quadraticBezierTo(12.0 * sx, 15.2 * sy, 13.7 * sx, 16.5 * sy);
+    canvas.drawPath(bridge, strokePaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _IncognitoPinPainter oldDelegate) =>
+      oldDelegate.color != color;
 }

@@ -611,13 +611,19 @@ abstract class _GameControllerBase extends ChangeNotifier {
   bool get isQuestionWaitActive =>
       !_debugDisableQuestionWait && questionWaitRemainingSeconds > 0;
 
+  bool get isHidingPeriod => _activeGame.phase == GamePhase.hiding;
+
+  /// Whether any active curse currently blocks the Seeker from sending questions.
+  bool get hasActiveQuestionBlockingCurse =>
+      _activeGame.hasQuestionBlockingCurse;
+
   bool get isCursedQuestionBlocked =>
       _activeGame.role == PlayerRole.seeker &&
       _activeGame.phase == GamePhase.playing &&
       _activeGame.hasQuestionBlockingCurse;
 
   bool get isQuestionSendingLocked =>
-      isQuestionWaitActive || isCursedQuestionBlocked;
+      isQuestionWaitActive || isCursedQuestionBlocked || isHidingPeriod;
 
   /// All candidate landmarks (draft measuring pins first, otherwise cached
   /// preloaded landmarks matching [previewLandmarkCategory] or all cached).

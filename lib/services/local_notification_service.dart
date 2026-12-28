@@ -23,6 +23,10 @@ class LocalNotificationService {
   static const String cancelPowerupActionId = 'cancel_powerup_action';
   static const String dismissVetoActionId = 'dismiss_veto';
   static const String pendingQuestionCategoryId = 'jetlag_pending_question';
+  static const String pendingQuestionsChannelId = 'jetlag_pending_questions_v2';
+  static const String gameEventsChannelId = 'jetlag_game_events_v2';
+  static final Int64List alertVibrationPattern =
+      Int64List.fromList([0, 350, 160, 350]);
 
   final FlutterLocalNotificationsPlugin? plugin;
   final bool requestPermissionOnInit;
@@ -98,13 +102,39 @@ class LocalNotificationService {
         onDidReceiveBackgroundNotificationResponse:
             jetLagNotificationTapBackground,
       );
-      if (requestPermissionOnInit &&
-          !kIsWeb &&
-          defaultTargetPlatform == TargetPlatform.android) {
-        await _resolvedPlugin
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        final androidPlugin = _resolvedPlugin
             .resolvePlatformSpecificImplementation<
-                AndroidFlutterLocalNotificationsPlugin>()
-            ?.requestNotificationsPermission();
+                AndroidFlutterLocalNotificationsPlugin>();
+        if (androidPlugin != null) {
+          await androidPlugin.createNotificationChannel(
+            AndroidNotificationChannel(
+              pendingQuestionsChannelId,
+              'Pending Questions',
+              description:
+                  'Persistent notifications for questions awaiting an answer',
+              importance: Importance.high,
+              playSound: true,
+              enableVibration: true,
+              vibrationPattern: alertVibrationPattern,
+            ),
+          );
+          await androidPlugin.createNotificationChannel(
+            AndroidNotificationChannel(
+              gameEventsChannelId,
+              'Game Events',
+              description:
+                  'Push notifications for incoming questions, curses, and answers',
+              importance: Importance.high,
+              playSound: true,
+              enableVibration: true,
+              vibrationPattern: alertVibrationPattern,
+            ),
+          );
+          if (requestPermissionOnInit) {
+            await androidPlugin.requestNotificationsPermission();
+          }
+        }
       }
       _initialized = true;
     } catch (_) {
@@ -222,13 +252,18 @@ class LocalNotificationService {
           includeAnswerAction ? pendingQuestionCategoryId : null;
       final details = NotificationDetails(
         android: AndroidNotificationDetails(
-          ongoing ? 'jetlag_pending_questions' : 'jetlag_game_events',
+          ongoing ? pendingQuestionsChannelId : gameEventsChannelId,
           ongoing ? 'Pending Questions' : 'Game Events',
           channelDescription: ongoing
               ? 'Persistent notifications for questions awaiting an answer'
-              : 'Push notifications for incoming questions and answers',
+              : 'Push notifications for incoming questions, curses, and answers',
           importance: Importance.high,
           priority: Priority.high,
+          category: AndroidNotificationCategory.message,
+          visibility: NotificationVisibility.public,
+          playSound: true,
+          enableVibration: true,
+          vibrationPattern: alertVibrationPattern,
           color: const Color(0xFF162231),
           ongoing: ongoing,
           autoCancel: effectiveAutoCancel,

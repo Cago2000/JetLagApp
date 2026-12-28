@@ -6,6 +6,7 @@ import '../models/map_layer_models.dart';
 import '../models/question_models.dart';
 import '../state/game_controller.dart';
 import 'hider_question_dialog.dart';
+import 'hiding_timer_screen.dart';
 import 'ui_kit.dart';
 
 export 'curse_widgets.dart' show CurseCastingCostBox, NoQuestionsBlockedIcon;
@@ -646,6 +647,109 @@ class QuestionWaitBanner extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Compact countdown banner displayed over the Map during the Hiding Period so
+/// both teams can inspect the map, stations, and question previews while riding
+/// transit. Shows a Skip button only when Debug Mode is enabled.
+class HidingPeriodBanner extends StatelessWidget {
+  const HidingPeriodBanner({
+    super.key,
+    required this.controller,
+  });
+
+  final GameController controller;
+
+  Future<void> _confirmSkipHiding(BuildContext context) async {
+    final confirmed = await showConfirmDialog(
+      context: context,
+      icon: Icons.warning_amber_rounded,
+      title: 'Skip Hiding Timer?',
+      message:
+          'Are you sure you want to skip the rest of the hiding timer and move directly to Hiding Zone selection?',
+      confirmLabel: 'Skip Timer',
+      isDestructive: true,
+    );
+    if (confirmed) {
+      await controller.completeHidingTimerNow(broadcastToLobby: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([controller, controller.clockTickListenable]),
+      builder: (context, _) {
+        final remaining =
+            controller.activeGame.hidingTimer.effectiveRemainingSeconds();
+        final formattedTime = HidingTimerScreen.formatDuration(remaining);
+        final theme = Theme.of(context);
+        final isJetLag = isJetLagHudTheme(theme);
+        final isDark = theme.brightness == Brightness.dark;
+        final accent =
+            isJetLag ? JetLagPalette.activeOrange : Colors.deepOrange.shade700;
+        final fg = (isJetLag || isDark) ? Colors.white : Colors.deepOrange.shade900;
+
+        return Card(
+          key: const Key('hiding_period_banner'),
+          color: isJetLag
+              ? JetLagPalette.navy
+              : (isDark
+                  ? Colors.deepOrange.shade900.withValues(alpha: 0.45)
+                  : Colors.orange.shade50),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(
+              color: accent.withValues(alpha: (isJetLag || isDark) ? 0.7 : 0.45),
+              width: 1.2,
+            ),
+          ),
+          elevation: 4,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.directions_run_rounded,
+                  size: 19,
+                  color: accent,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: ScaledSingleLineText(
+                    'Hiding Timer: $formattedTime',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: fg,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+                if (controller.isDebugModeEnabled)
+                  TextButton(
+                    key: const Key('hiding_skip_btn'),
+                    style: TextButton.styleFrom(
+                      foregroundColor:
+                          (isJetLag || isDark) ? Colors.red.shade200 : Colors.red.shade700,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 32),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () => _confirmSkipHiding(context),
+                    child: const Text(
+                      'Skip?',
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

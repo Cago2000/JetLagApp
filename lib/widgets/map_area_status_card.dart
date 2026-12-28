@@ -17,9 +17,14 @@ class AreaStatusCard extends StatelessWidget {
     required this.isFetchingStations,
     required this.mapRotationDegrees,
     required this.onResetNorth,
-    required this.onCenterGps,
+    this.onCenterGps,
+    this.onCenterSeekerGps,
+    this.onCenterHiderGps,
+    this.showHiderGpsButton = false,
     required this.useMockGps,
     required this.isLocating,
+    this.isLocatingSeeker = false,
+    this.isLocatingHider = false,
     required this.mockGpsLocation,
     required this.mockGpsExpanded,
     required this.onToggleMockGpsExpanded,
@@ -40,9 +45,14 @@ class AreaStatusCard extends StatelessWidget {
   final bool isFetchingStations;
   final double mapRotationDegrees;
   final VoidCallback onResetNorth;
-  final VoidCallback onCenterGps;
+  final VoidCallback? onCenterGps;
+  final VoidCallback? onCenterSeekerGps;
+  final VoidCallback? onCenterHiderGps;
+  final bool showHiderGpsButton;
   final bool useMockGps;
   final bool isLocating;
+  final bool isLocatingSeeker;
+  final bool isLocatingHider;
   final GeoPoint mockGpsLocation;
   final bool mockGpsExpanded;
   final VoidCallback onToggleMockGpsExpanded;
@@ -280,17 +290,18 @@ class AreaStatusCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (!useMockGps)
+                if (showHiderGpsButton && onCenterHiderGps != null)
                   IconButton(
-                    tooltip: 'Center on GPS',
+                    key: const Key('map_center_hider_gps_btn'),
+                    tooltip: 'Center on Hider GPS',
                     visualDensity: VisualDensity.compact,
                     constraints: const BoxConstraints.tightFor(
-                      width: 36,
-                      height: 36,
+                      width: 34,
+                      height: 34,
                     ),
                     padding: EdgeInsets.zero,
-                    onPressed: isLocating ? null : onCenterGps,
-                    icon: isLocating
+                    onPressed: isLocatingHider ? null : onCenterHiderGps,
+                    icon: isLocatingHider
                         ? SizedBox(
                             width: 18,
                             height: 18,
@@ -299,7 +310,63 @@ class AreaStatusCard extends StatelessWidget {
                               color: primaryFg,
                             ),
                           )
-                        : Icon(Icons.my_location, color: primaryFg),
+                        : Container(
+                            width: 24,
+                            height: 24,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: Colors.green.shade700,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.9),
+                                width: 1.5,
+                              ),
+                            ),
+                            child: const IncognitoPinIcon(size: 13),
+                          ),
+                  ),
+                if (onCenterSeekerGps != null || onCenterGps != null)
+                  IconButton(
+                    key: const Key('map_center_seeker_gps_btn'),
+                    tooltip: 'Center on Seeker GPS',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 34,
+                      height: 34,
+                    ),
+                    padding: EdgeInsets.zero,
+                    onPressed: (isLocatingSeeker ||
+                            (onCenterSeekerGps == null && isLocating))
+                        ? null
+                        : (onCenterSeekerGps ?? onCenterGps),
+                    icon: (isLocatingSeeker ||
+                            (onCenterSeekerGps == null && isLocating))
+                        ? SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: primaryFg,
+                            ),
+                          )
+                        : Container(
+                            width: 24,
+                            height: 24,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: Colors.blue.shade800,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.9),
+                                width: 1.5,
+                              ),
+                            ),
+                            child: const Icon(
+                              Icons.search,
+                              color: Colors.white,
+                              size: 14,
+                            ),
+                          ),
                   ),
                 if (useMockGps)
                   IconButton(
@@ -372,7 +439,11 @@ class AreaStatusCard extends StatelessWidget {
                             icon: Icons.my_location,
                             label: 'Center Map',
                             foregroundColor: primaryFg,
-                            onPressed: onCenterGps,
+                            onPressed: onCenterGps ??
+                                (showHiderGpsButton
+                                    ? onCenterHiderGps
+                                    : onCenterSeekerGps) ??
+                                () {},
                           ),
                           const SizedBox(width: 6),
                           _HudPillButton(

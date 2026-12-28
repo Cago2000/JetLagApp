@@ -131,6 +131,11 @@ class _TimersAndCardsTabState extends State<TimersAndCardsTab> {
                                   Text(
                                     'Only Hiders can play curses.',
                                     style: theme.textTheme.bodySmall,
+                                  )
+                                else if (controller.isHidingPeriod)
+                                  Text(
+                                    'Curses can be played once the hiding period ends.',
+                                    style: theme.textTheme.bodySmall,
                                   ),
                               ],
                             ),
@@ -144,7 +149,7 @@ class _TimersAndCardsTabState extends State<TimersAndCardsTab> {
                                 vertical: 8,
                               ),
                             ),
-                            onPressed: isHider
+                            onPressed: isHider && !controller.isHidingPeriod
                                 ? () => _showAddCurseSheet(tabCtx)
                                 : null,
                             icon: const Icon(Icons.add, size: 18),
@@ -634,6 +639,7 @@ class _TimersAndCardsTabState extends State<TimersAndCardsTab> {
         final sheet = _AddCurseSheetBody(
           allCurses: allCurses,
           isJetLag: isJetLag,
+          hasActiveQuestionBlocker: controller.hasActiveQuestionBlockingCurse,
           onSelectCurse: (tpl) async {
             if (controller.activeGame.size == GameSize.custom &&
                 CardCatalog.durationTiersForCurse(tpl.id) != null) {
@@ -682,10 +688,12 @@ class _TimersAndCardsTabState extends State<TimersAndCardsTab> {
           bool blocksQuestions,
         })>(
       context: context,
-      builder: (_) => const _CustomCurseDialog(),
+      builder: (_) => _CustomCurseDialog(
+        hasActiveQuestionBlocker: controller.hasActiveQuestionBlockingCurse,
+      ),
     );
     if (result == null) return;
-    await controller.addCustomCard(
+    final added = await controller.addCustomCard(
       name: result.name,
       type: DeckCardType.curse,
       description: result.description,
@@ -693,5 +701,11 @@ class _TimersAndCardsTabState extends State<TimersAndCardsTab> {
       durationMinutes: result.durationMinutes,
       blocksQuestions: result.blocksQuestions,
     );
+    if (!added && context.mounted) {
+      showAppSnackBar(
+        context,
+        'Cannot play another question-blocking curse while one is active.',
+      );
+    }
   }
 }

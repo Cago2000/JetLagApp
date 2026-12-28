@@ -43,11 +43,16 @@ mixin _GameControllerCards on _GameControllerBase {
     await _publishCardsToLobby();
   }
 
-  Future<void> addCardFromCatalog(
+  Future<bool> addCardFromCatalog(
     HiderCard template, {
     int? durationMinutesOverride,
   }) async {
     final resolved = CardCatalog.resolveForGameSize(template, _activeGame.size);
+    if (resolved.type == DeckCardType.curse &&
+        resolved.effectiveBlocksQuestions &&
+        _activeGame.hasQuestionBlockingCurse) {
+      return false;
+    }
     final effectiveDuration =
         durationMinutesOverride ?? resolved.durationMinutes;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
@@ -79,9 +84,10 @@ mixin _GameControllerCards on _GameControllerBase {
       redoHistory: const [],
       autoExpireIfSkipAllTimers: instance.hasTimer,
     );
+    return true;
   }
 
-  Future<void> addCustomCard({
+  Future<bool> addCustomCard({
     required String name,
     required DeckCardType type,
     required String description,
@@ -110,6 +116,11 @@ mixin _GameControllerCards on _GameControllerBase {
       isInHand: true,
       isPlayed: false,
     );
+    if (card.type == DeckCardType.curse &&
+        card.effectiveBlocksQuestions &&
+        _activeGame.hasQuestionBlockingCurse) {
+      return false;
+    }
     final nextUndo = _pushBoundedHistory(
       _activeGame.undoCardHistory,
       _activeGame.cards,
@@ -120,6 +131,7 @@ mixin _GameControllerCards on _GameControllerBase {
       redoHistory: const [],
       autoExpireIfSkipAllTimers: card.hasTimer,
     );
+    return true;
   }
 
   /// Hider-only removal of a curse (active or cleared), pushing a snapshot

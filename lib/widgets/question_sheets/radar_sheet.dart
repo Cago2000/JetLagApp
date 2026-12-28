@@ -15,7 +15,6 @@ Future<void> showRadarSheet(
   GameController controller, {
   required GeoPoint fallbackCenter,
 }) async {
-  if (controller.isCursedQuestionBlocked) return;
   final reason = await showQuestionBottomSheet<SheetCloseReason>(
     context: context,
     builder: (ctx) => _RadarSheet(

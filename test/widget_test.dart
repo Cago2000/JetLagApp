@@ -1910,9 +1910,14 @@ void main() {
     expect(controller.phase, GamePhase.hiding);
     expect(controller.isTeamsLocked, isTrue);
     expect(find.byTooltip('Main Menu'), findsOneWidget);
-    expect(find.text('Hiding Timer'), findsOneWidget);
+    expect(find.byKey(const Key('hiding_period_banner')), findsOneWidget);
+    expect(find.textContaining('Hiding Timer:'), findsOneWidget);
+    // Skip? button is only visible when Debug Mode is enabled
+    expect(find.text('Skip?'), findsNothing);
+
+    await controller.updateLobbyConfig(debugModeEnabled: true);
+    await tester.pumpAndSettle();
     expect(find.text('Skip?'), findsOneWidget);
-    expect(find.textContaining(':'), findsOneWidget);
 
     // Skip? confirmation dialog: Cancel stays in hiding; Skip Timer advances to selectingZone
     await tester.tap(find.text('Skip?'));
@@ -7025,7 +7030,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Cursed question panel on the Map tab stays clean without casting cost
-      expect(find.text('Cursed! You cannot ask questions!'), findsOneWidget);
+      expect(find.text('Cursed! Cannot send questions'), findsOneWidget);
       expect(find.text('Casting Cost'), findsNothing);
       expect(find.text('Discard 1 card.'), findsNothing);
 
@@ -7158,13 +7163,13 @@ void main() {
         updatedLobbyUrl,
       );
 
-      // 3. Once Round 1 starts, Host's Lobby Firebase URL field locks
+      // 3. Once Round 1 starts, Host's Lobby Firebase URL field is removed completely
       await controller.setRole(PlayerRole.hider);
       await controller.startGameFromLobby();
       await tester.pumpAndSettle();
 
       expect(controller.isRelayUrlLocked, isTrue);
-      expect(tester.widget<TextField>(lobbyFieldFinder).enabled, isFalse);
+      expect(lobbyFieldFinder, findsNothing);
       expect(lobbySaveBtn, findsNothing);
 
       // 4. Non-host joiner does not see the Host Firebase URL field and QR invite never leaks joiner default URL
@@ -8367,6 +8372,170 @@ void main() {
       expect(find.descendant(of: tentacleSheet, matching: find.text('Draw 4, Keep 2')), findsOneWidget);
       await tester.tap(find.byTooltip('Close'));
       await tester.pumpAndSettle();
+
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'v1.6 Main Menu label, Lobby Game Information popup, non-stacking blocking curses, Hiding Map previews, and Seeker/Hider GPS center buttons',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = GameController(locationService: _FakeLocationService());
+      await controller.initialize();
+
+      // 1. Main Menu bottom-left displays version v1.6
+      await tester.pumpWidget(
+        JetLagApp(
+          controller: controller,
+          startOnMainMenu: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final versionFinder = find.byKey(const Key('main_menu_version_label'));
+      expect(versionFinder, findsOneWidget);
+      expect(find.text('v1.6'), findsOneWidget);
+      final menuSize = tester.getSize(find.byType(Scaffold).first);
+      final versionRect = tester.getRect(versionFinder);
+      expect(versionRect.left, lessThan(menuSize.width * 0.25));
+      expect(versionRect.bottom, greaterThan(menuSize.height * 0.8));
+
+      // Setup game and open Lobby
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(47.3769, 8.5417),
+        10000,
+      );
+      await controller.setStationSourceMode(StationSourceMode.custom);
+      await controller.importCustomStationsFromText('Zurich HB, 47.3779, 8.5402');
+      await controller.finishHostSetupAndOpenLobby(
+        roomCode: 'INFO1601',
+        publishSetup: false,
+      );
+
+      // 2. Lobby header has a small clickable info icon to the right of "Lobby" opening Game Information
+      await tester.pumpWidget(
+        JetLagApp(
+          key: const ValueKey('lobby_room_app'),
+          controller: controller,
+          startOnMainMenu: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final gameInfoBtn = find.byKey(const Key('lobby_game_info_btn'));
+      expect(gameInfoBtn, findsOneWidget);
+      final lobbyTitleRect = tester.getRect(find.text('Lobby').first);
+      final infoIconRect = tester.getRect(gameInfoBtn);
+      expect(infoIconRect.left, greaterThanOrEqualTo(lobbyTitleRect.right));
+      await tester.tap(gameInfoBtn);
+      await tester.pumpAndSettle();
+      final infoSheet = find.byKey(const Key('game_info_popup_sheet'));
+      expect(infoSheet, findsOneWidget);
+      expect(find.descendant(of: infoSheet, matching: find.text('Game Information')), findsOneWidget);
+      expect(find.descendant(of: infoSheet, matching: find.text('1 station')), findsOneWidget);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+
+      // 3. Start game -> Hiding Period shows normal Map (with question preview, blocked sending, debug-only Skip?)
+      await controller.setRole(PlayerRole.hider);
+      await controller.startGameFromLobby();
+      expect(controller.phase, GamePhase.hiding);
+
+      const seekerLoc = GeoPoint(47.3900, 8.5600);
+      const hiderLoc = GeoPoint(47.3779, 8.5402);
+      await controller.setGroupGpsManual(
+        team: PlayerRole.seeker,
+        location: seekerLoc,
+        publishIfLive: false,
+      );
+      await controller.setGroupGpsManual(
+        team: PlayerRole.hider,
+        location: hiderLoc,
+        publishIfLive: false,
+      );
+
+      LatLng? latestCenter;
+      await tester.pumpWidget(
+        JetLagApp(
+          controller: controller,
+          startOnMainMenu: false,
+          mapBuilder: (
+            context, {
+            required mapController,
+            required initialCenter,
+            required polygons,
+            required polylines,
+            required circles,
+            required markers,
+            required onCameraCenterChanged,
+            required onTap,
+          }) {
+            latestCenter = initialCenter;
+            return Container(key: const Key('mock_hiding_map'));
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('mock_hiding_map')), findsOneWidget);
+      expect(find.byKey(const Key('hiding_period_banner')), findsOneWidget);
+      expect(find.byKey(const Key('hiding_question_notch')), findsOneWidget);
+      expect(find.text('Hiding Period — cannot send questions'), findsOneWidget);
+      expect(find.byKey(const Key('hiding_skip_btn')), findsNothing);
+
+      // Opening Radar during Hiding Period works for checking/previewing, while sending is blocked
+      await tester.tap(find.text('Radar'));
+      await tester.pumpAndSettle();
+      expect(find.text('Radar Question'), findsOneWidget);
+      expect(find.text('Hiding Period — cannot send questions yet'), findsOneWidget);
+      Navigator.of(tester.element(find.text('Radar Question'))).pop();
+      await tester.pumpAndSettle();
+
+      // 4. Hider sees BOTH Hider & Seeker GPS center buttons; Seeker sees ONLY Seeker button
+      final hiderCenterBtn = find.byKey(const Key('map_center_hider_gps_btn'));
+      final seekerCenterBtn = find.byKey(const Key('map_center_seeker_gps_btn'));
+      expect(hiderCenterBtn, findsOneWidget);
+      expect(seekerCenterBtn, findsOneWidget);
+
+      await tester.tap(seekerCenterBtn);
+      await tester.pumpAndSettle();
+      expect(latestCenter, isNotNull);
+      expect(latestCenter!.latitude, closeTo(seekerLoc.latitude, 1e-4));
+      expect(latestCenter!.longitude, closeTo(seekerLoc.longitude, 1e-4));
+
+      await controller.setRole(PlayerRole.seeker, forceDebug: true);
+      await tester.pumpAndSettle();
+      expect(seekerCenterBtn, findsOneWidget);
+      expect(hiderCenterBtn, findsNothing);
+
+      // 5. Question-blocking curses cannot be stacked while another question-blocking curse is active
+      await controller.completeHidingTimerNow();
+      await controller.setHidingStation(hiderLoc);
+      await controller.confirmHidingZoneAndStartPlaying();
+      await controller.setRole(PlayerRole.hider, forceDebug: true);
+
+      final bird = CardCatalog.curses.firstWhere((c) => c.id == 'curse_bird');
+      final bridge = CardCatalog.curses.firstWhere((c) => c.id == 'curse_bridge_troll');
+      final gambler = CardCatalog.curses.firstWhere((c) => c.id == 'curse_gambler');
+
+      expect(await controller.addCardFromCatalog(bird), isTrue);
+      expect(await controller.addCardFromCatalog(bridge), isFalse);
+      expect(
+        await controller.addCustomCard(
+          name: 'Custom Blocker',
+          type: DeckCardType.curse,
+          description: 'Cannot ask questions.',
+          blocksQuestions: true,
+        ),
+        isFalse,
+      );
+      // Non-blocking curse is still allowed
+      expect(await controller.addCardFromCatalog(gambler), isTrue);
+      expect(controller.activeGame.activeCurses.length, 2);
+
+      // Verify sleep-mode notification vibration channels configured
+      expect(LocalNotificationService.alertVibrationPattern.length, greaterThanOrEqualTo(4));
+      expect(LocalNotificationService.pendingQuestionsChannelId, endsWith('_v2'));
+      expect(LocalNotificationService.gameEventsChannelId, endsWith('_v2'));
 
       controller.dispose();
     },

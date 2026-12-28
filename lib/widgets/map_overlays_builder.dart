@@ -1946,7 +1946,7 @@ void _addGpsAndTeamOverlays({
       markers.add(
         _badgeMarker(
           point: _toLatLng(hiderGps.location),
-          iconWidget: const _IncognitoPinIcon(),
+          iconWidget: const IncognitoPinIcon(key: Key('hider_incognito_icon')),
           color: hiderColor,
           onTap: () => onGpsPinTap(
             hiderGps.location,
@@ -2425,68 +2425,4 @@ Marker _badgeMarker({
           )
         : (tooltip != null ? Tooltip(message: tooltip, child: badge) : badge),
   );
-}
-
-class _IncognitoPinIcon extends StatelessWidget {
-  const _IncognitoPinIcon();
-
-  @override
-  Widget build(BuildContext context) {
-    return const SizedBox(
-      key: Key('hider_incognito_icon'),
-      width: 18,
-      height: 18,
-      child: CustomPaint(
-        painter: _IncognitoPinPainter(),
-      ),
-    );
-  }
-}
-
-class _IncognitoPinPainter extends CustomPainter {
-  const _IncognitoPinPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final sx = size.width / 24;
-    final sy = size.height / 24;
-
-    final fillPaint = Paint()
-      ..color = Colors.white
-      ..style = PaintingStyle.fill;
-    final strokePaint = Paint()
-      ..color = Colors.white
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeWidth = 1.9 * ((sx + sy) / 2);
-
-    // Hat crown
-    final crown = Path()
-      ..moveTo(6.6 * sx, 11.2 * sy)
-      ..lineTo(8.7 * sx, 4.0 * sy)
-      ..lineTo(12.0 * sx, 5.2 * sy)
-      ..lineTo(15.3 * sx, 4.0 * sy)
-      ..lineTo(17.4 * sx, 11.2 * sy)
-      ..close();
-    canvas.drawPath(crown, fillPaint);
-
-    // Hat brim
-    canvas.drawLine(
-      Offset(3.2 * sx, 12.0 * sy),
-      Offset(20.8 * sx, 12.0 * sy),
-      strokePaint,
-    );
-
-    // Glasses lenses + bridge
-    final lensRadius = 2.6 * ((sx + sy) / 2);
-    canvas.drawCircle(Offset(7.8 * sx, 17.0 * sy), lensRadius, strokePaint);
-    canvas.drawCircle(Offset(16.2 * sx, 17.0 * sy), lensRadius, strokePaint);
-    final bridge = Path()
-      ..moveTo(10.3 * sx, 16.5 * sy)
-      ..quadraticBezierTo(12.0 * sx, 15.2 * sy, 13.7 * sx, 16.5 * sy);
-    canvas.drawPath(bridge, strokePaint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _IncognitoPinPainter oldDelegate) => false;
 }

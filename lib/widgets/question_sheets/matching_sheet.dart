@@ -50,7 +50,6 @@ Future<void> showMatchingSheet(
   BuildContext context,
   GameController controller,
 ) async {
-  if (controller.isCursedQuestionBlocked) return;
   final reason = await showQuestionBottomSheet<SheetCloseReason>(
     context: context,
     builder: (ctx) => _MatchingSheet(controller: controller),
