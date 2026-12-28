@@ -1621,8 +1621,8 @@ void _addDraftAndPreviewOverlays({
     polygons.add(
       Polygon(
         points: previewBoundary.points.map(_toLatLng).toList(),
-        color: Colors.indigo.withValues(alpha: 0.14),
-        borderColor: Colors.indigo.shade700,
+        color: Colors.teal.withValues(alpha: 0.20),
+        borderColor: Colors.teal.shade700,
         borderStrokeWidth: 2.5,
       ),
     );
@@ -1631,7 +1631,7 @@ void _addDraftAndPreviewOverlays({
     polylines.add(
       Polyline(
         points: ring,
-        color: Colors.indigo.shade700,
+        color: Colors.teal.shade700,
         strokeWidth: 2.5,
         pattern: StrokePattern.dashed(segments: const [8, 5]),
       ),
@@ -1647,7 +1647,7 @@ void _addDraftAndPreviewOverlays({
       _pillLabelMarker(
         point: _toLatLng(labelLoc),
         label: '${isCityPreview ? 'City' : 'District'}: ${previewBoundary.name}',
-        color: Colors.indigo.shade700,
+        color: Colors.teal.shade800,
         yOffset: 26,
       ),
     );
@@ -1660,10 +1660,26 @@ void _addDraftAndPreviewOverlays({
       final nearest = controller.findNearestStation(effectiveSeeker);
       if (nearest != null) {
         final len = MatchingQuestion.stationNameLength(nearest.name);
+        final zoneRadius = game.effectiveHidingZoneRadiusMeters;
+        var matchCount = 0;
+        for (final station in game.activeStations) {
+          if (MatchingQuestion.stationNameLength(station.name) != len) continue;
+          matchCount++;
+          circles.add(
+            CircleMarker(
+              point: _toLatLng(station.location),
+              radius: zoneRadius,
+              useRadiusInMeter: true,
+              color: Colors.teal.withValues(alpha: 0.22),
+              borderColor: Colors.teal.shade700,
+              borderStrokeWidth: 2.2,
+            ),
+          );
+        }
         polylines.add(
           Polyline(
             points: [_toLatLng(effectiveSeeker), _toLatLng(nearest.location)],
-            color: Colors.indigo.shade500,
+            color: Colors.teal.shade600,
             strokeWidth: 2.2,
             pattern: StrokePattern.dashed(segments: const [8, 5]),
           ),
@@ -1671,19 +1687,21 @@ void _addDraftAndPreviewOverlays({
         markers.add(
           _pillLabelMarker(
             point: _midpointLatLng(effectiveSeeker, nearest.location),
-            label: '${nearest.name} ($len)',
-            color: Colors.indigo.shade700,
+            label:
+                '${nearest.name} ($len • $matchCount ${matchCount == 1 ? 'station' : 'stations'})',
+            color: Colors.teal.shade800,
           ),
         );
       }
     } else if ((mode == MatchingPreviewMode.transitAirport ||
             mode == MatchingPreviewMode.landmarks) &&
         allPreviewLandmarks.isNotEmpty) {
-      _addLandmarkClosestDistancePreview(
+      _addMatchingVoronoiPreview(
+        game: game,
         seeker: effectiveSeeker,
         landmarks: allPreviewLandmarks,
+        polygons: polygons,
         polylines: polylines,
-        circles: circles,
         markers: markers,
       );
     }
@@ -2009,6 +2027,70 @@ void _addGpsAndTeamOverlays({
       ),
     );
   }
+}
+
+void _addMatchingVoronoiPreview({
+  required JetLagGame game,
+  required GeoPoint seeker,
+  required List<LandmarkCandidate> landmarks,
+  required List<Polygon> polygons,
+  required List<Polyline> polylines,
+  required List<Marker> markers,
+}) {
+  var targetIdx = 0;
+  var minDist = GeoMath.haversineMeters(seeker, landmarks.first.location);
+  for (var i = 1; i < landmarks.length; i++) {
+    final d = GeoMath.haversineMeters(seeker, landmarks[i].location);
+    if (d < minDist) {
+      minDist = d;
+      targetIdx = i;
+    }
+  }
+  final matched = landmarks[targetIdx];
+  final voronoiPolys = MapGeometryEngine.matchingVoronoiPreviewPolygons(
+    gameAreaPolygons: game.effectiveRegionPolygons,
+    landmarks: [for (final lm in landmarks) lm.location],
+    targetIndex: targetIdx,
+  );
+  for (final poly in voronoiPolys) {
+    if (poly.outer.length < 3) continue;
+    final outerLatLng = poly.outer.map(_toLatLng).toList();
+    polygons.add(
+      Polygon(
+        points: outerLatLng,
+        holePointsList: poly.holes.isEmpty
+            ? null
+            : [for (final hole in poly.holes) hole.map(_toLatLng).toList()],
+        color: Colors.teal.withValues(alpha: 0.22),
+        borderColor: Colors.teal.shade700,
+        borderStrokeWidth: 2.4,
+      ),
+    );
+    polylines.add(
+      Polyline(
+        points: [...outerLatLng, outerLatLng.first],
+        color: Colors.teal.shade700,
+        strokeWidth: 2.5,
+        pattern: StrokePattern.dashed(segments: const [8, 5]),
+      ),
+    );
+  }
+  polylines.add(
+    Polyline(
+      points: [_toLatLng(seeker), _toLatLng(matched.location)],
+      color: Colors.teal.shade600,
+      strokeWidth: 2.2,
+      pattern: StrokePattern.dashed(segments: const [6, 5]),
+    ),
+  );
+  markers.add(
+    _pillLabelMarker(
+      point: _toLatLng(matched.location),
+      label: 'Match: ${matched.name}',
+      color: Colors.teal.shade800,
+      yOffset: 28,
+    ),
+  );
 }
 
 void _addLandmarkClosestDistancePreview({

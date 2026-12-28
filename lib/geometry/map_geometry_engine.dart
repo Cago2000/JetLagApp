@@ -905,6 +905,84 @@ class MapGeometryEngine {
     return _safeIntersection(currentValid, halfPlane);
   }
 
+  static int? _lastVoronoiPreviewKey;
+  static List<GeoPolygon> _lastVoronoiPreviewResult = const [];
+
+  /// Computes the Voronoi cell polygons for [landmarks][targetIndex] clipped to
+  /// [gameAreaPolygons] (or a generous bounding box around [landmarks] when no
+  /// game area is configured). Matches the exact region kept/eliminated by a
+  /// landmark [MatchingQuestion].
+  static List<GeoPolygon> matchingVoronoiPreviewPolygons({
+    required List<List<GeoPoint>> gameAreaPolygons,
+    required List<GeoPoint> landmarks,
+    required int targetIndex,
+  }) {
+    if (landmarks.isEmpty ||
+        targetIndex < 0 ||
+        targetIndex >= landmarks.length) {
+      return const [];
+    }
+    final rawRings = gameAreaPolygons.where((r) => r.length >= 3).toList();
+    final cacheKey = Object.hash(
+      targetIndex,
+      landmarks.length,
+      landmarks[targetIndex],
+      rawRings.isEmpty ? 0 : _ringsHash(rawRings),
+      Object.hashAll(landmarks),
+    );
+    if (_lastVoronoiPreviewKey == cacheKey) {
+      return _lastVoronoiPreviewResult;
+    }
+
+    late final GeoPoint origin;
+    late final dts.Geometry clipGeom;
+    if (rawRings.isNotEmpty) {
+      final base = _getOrBuildBaseRegion(rawRings);
+      if (base == null) return const [];
+      origin = base.origin;
+      clipGeom = base.gameGeom;
+    } else {
+      var minLat = landmarks.first.latitude;
+      var maxLat = landmarks.first.latitude;
+      var minLng = landmarks.first.longitude;
+      var maxLng = landmarks.first.longitude;
+      for (final p in landmarks) {
+        if (p.latitude < minLat) minLat = p.latitude;
+        if (p.latitude > maxLat) maxLat = p.latitude;
+        if (p.longitude < minLng) minLng = p.longitude;
+        if (p.longitude > maxLng) maxLng = p.longitude;
+      }
+      const pad = 0.5;
+      final box = [
+        GeoPoint(minLat - pad, minLng - pad),
+        GeoPoint(minLat - pad, maxLng + pad),
+        GeoPoint(maxLat + pad, maxLng + pad),
+        GeoPoint(maxLat + pad, minLng - pad),
+      ];
+      origin = _computeCentroid(box);
+      final poly = _ringToDtsPolygon(box, origin);
+      if (poly == null) return const [];
+      clipGeom = _ensureValid(poly);
+    }
+
+    final voronoiCell = landmarks.length == 1
+        ? clipGeom
+        : _voronoiCellForIndex(
+            targetIndex: targetIndex,
+            points: landmarks,
+            gameGeom: clipGeom,
+            origin: origin,
+          );
+    final result = (voronoiCell == null || voronoiCell.isEmpty())
+        ? const <GeoPolygon>[]
+        : List<GeoPolygon>.unmodifiable(
+            _extractPolygons(voronoiCell, origin),
+          );
+    _lastVoronoiPreviewKey = cacheKey;
+    _lastVoronoiPreviewResult = result;
+    return result;
+  }
+
   static dts.Geometry? _voronoiCellForIndex({
     required int targetIndex,
     required List<GeoPoint> points,

@@ -9,6 +9,7 @@ import 'package:latlong2/latlong.dart' hide Path;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:jetlag_app/geometry/map_geometry_engine.dart';
 import 'package:jetlag_app/main.dart';
 import 'package:jetlag_app/models/game_models.dart';
 import 'package:jetlag_app/models/geo_models.dart';
@@ -3441,7 +3442,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.draftPreviewDistrict, isNull);
 
-    // 4. Matching Landmarks: also draws radius around each landmark based on distance to closest pin
+    // 4. Matching Landmarks: renders Voronoi cell polygon for nearest landmark (no Measuring circles)
     await tester.tap(find.text('Matching'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Landmarks'));
@@ -3454,20 +3455,16 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(
-      capturedCircles.any(
-        (c) =>
-            (c.point.latitude - 47.3777).abs() < 1e-4 &&
-            (c.radius - expectedRadius).abs() < 1.0,
+      capturedPolygons.any(
+        (p) => p.borderColor == Colors.teal.shade700 && p.points.length >= 3,
       ),
       isTrue,
     );
     expect(
       capturedCircles.any(
-        (c) =>
-            (c.point.latitude - 47.3679).abs() < 1e-4 &&
-            (c.radius - expectedRadius).abs() < 1.0,
+        (c) => (c.radius - expectedRadius).abs() < 1.0,
       ),
-      isTrue,
+      isFalse,
     );
     await tester.tap(find.byTooltip('Return'));
     await tester.pumpAndSettle();
@@ -8536,6 +8533,154 @@ void main() {
       expect(LocalNotificationService.alertVibrationPattern.length, greaterThanOrEqualTo(4));
       expect(LocalNotificationService.pendingQuestionsChannelId, endsWith('_v2'));
       expect(LocalNotificationService.gameEventsChannelId, endsWith('_v2'));
+
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'Matching preview renders Voronoi cell polygon for nearest landmark (no Measuring circles) and highlights matching-length station zones',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      const hospNear = GeoPoint(47.3750, 8.5350);
+      const hospFar = GeoPoint(47.3850, 8.5650);
+      const seekerPos = GeoPoint(47.3760, 8.5380);
+
+      final seededGame = JetLagGame.createDefault(
+        id: 'matching_voronoi_preview_test',
+        name: 'Matching Preview Test',
+        size: GameSize.medium,
+      ).copyWith(
+        phase: GamePhase.playing,
+        isSetupComplete: true,
+        role: PlayerRole.seeker,
+        showStationsOnMap: false,
+        showStationHidingZones: false,
+        stationSourceMode: StationSourceMode.custom,
+        customStations: const [
+          TrainStation(
+            id: 'st_zhb',
+            name: 'Zurich HB',
+            location: GeoPoint(47.3779, 8.5402),
+            source: StationSource.custom,
+          ),
+          TrainStation(
+            id: 'st_stad',
+            name: 'Stadelhof',
+            location: GeoPoint(47.3666, 8.5485),
+            source: StationSource.custom,
+          ),
+          TrainStation(
+            id: 'st_oerl',
+            name: 'Oerlikon',
+            location: GeoPoint(47.4115, 8.5441),
+            source: StationSource.custom,
+          ),
+        ],
+        gameAreaPoints: const [
+          GeoPoint(47.34, 8.50),
+          GeoPoint(47.43, 8.50),
+          GeoPoint(47.43, 8.60),
+          GeoPoint(47.34, 8.60),
+        ],
+        cachedLandmarks: {
+          MeasuringCategory.hospital.name: const [
+            LandmarkPin(name: 'Near Hospital', location: hospNear),
+            LandmarkPin(name: 'Far Hospital', location: hospFar),
+          ],
+        },
+      );
+      final storage = GameStorageService();
+      await storage.saveAll([seededGame], seededGame.id);
+
+      final controller = GameController(
+        storage: storage,
+        locationService: _FakeLocationService(),
+      );
+      await controller.initialize();
+      controller.setMockGpsLocation(seekerPos);
+
+      // 1. Voronoi geometry unit check: cell for hospNear contains hospNear, excludes hospFar
+      final voronoi = MapGeometryEngine.matchingVoronoiPreviewPolygons(
+        gameAreaPolygons: controller.activeGame.effectiveRegionPolygons,
+        landmarks: const [hospNear, hospFar],
+        targetIndex: 0,
+      );
+      expect(voronoi, isNotEmpty);
+      expect(
+        voronoi.any((p) => MapGeometryEngine.isPointInPolygon(hospNear, p)),
+        isTrue,
+      );
+      expect(
+        voronoi.any((p) => MapGeometryEngine.isPointInPolygon(hospFar, p)),
+        isFalse,
+      );
+
+      // 2. Matching (Landmarks) map preview shows Voronoi polygon + Match label and NO equal-distance circles
+      controller.setDraftMatchingContext(
+        mode: MatchingPreviewMode.landmarks,
+        landmarkCategory: MeasuringCategory.hospital,
+      );
+      controller.setPreviewLandmarkCategory(MeasuringCategory.hospital);
+      controller.setDraftMeasuringSeeker(seekerPos);
+      controller.startQuestionPreview(QuestionMapPreviewType.matching);
+
+      var capturedPolygons = <Polygon>[];
+      var capturedCircles = <CircleMarker>[];
+      var capturedMarkers = <Marker>[];
+      await tester.pumpWidget(
+        JetLagApp(
+          controller: controller,
+          startOnMainMenu: false,
+          mapBuilder: (
+            context, {
+            required mapController,
+            required initialCenter,
+            required polygons,
+            required polylines,
+            required circles,
+            required markers,
+            required onCameraCenterChanged,
+            required onTap,
+          }) {
+            capturedPolygons = polygons;
+            capturedCircles = circles;
+            capturedMarkers = markers;
+            return Stack(
+              children: [
+                for (final m in markers)
+                  SizedBox(width: m.width, height: m.height, child: m.child),
+              ],
+            );
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        capturedPolygons.any(
+          (p) => p.borderColor == Colors.teal.shade700 && p.points.length >= 3,
+        ),
+        isTrue,
+        reason: 'Matching landmark preview must render a Voronoi cell polygon',
+      );
+      expect(
+        capturedCircles,
+        isEmpty,
+        reason: 'Matching landmark preview must not render Measuring distance circles',
+      );
+      expect(find.text('Match: Near Hospital'), findsOneWidget);
+      expect(capturedMarkers, isNotEmpty);
+
+      // 3. Matching (Station Name Length) highlights the 2 stations matching length 9 (excludes 8-char Oerlikon)
+      controller.setDraftMatchingContext(
+        mode: MatchingPreviewMode.transitStationNameLength,
+      );
+      controller.setDraftMeasuringSeeker(const GeoPoint(47.3779, 8.5402));
+      await tester.pumpAndSettle();
+
+      expect(capturedCircles.length, 2);
+      expect(find.text('Zurich HB (9 • 2 stations)'), findsOneWidget);
 
       controller.dispose();
     },
