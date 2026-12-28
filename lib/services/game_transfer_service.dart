@@ -229,6 +229,7 @@ class GameTransferService {
       customStations: game.customStations,
       showStationsOnMap: game.showStationsOnMap,
       showStationHidingZones: game.showStationHidingZones,
+      showRailsOnMap: game.showRailsOnMap,
       stationsFetchedAt: game.stationsFetchedAt,
       districts: game.districts,
       cities: game.cities,

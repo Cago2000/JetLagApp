@@ -1,8 +1,11 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
+import 'package:dart_earcut/dart_earcut.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jetlag_app/geometry/map_geometry_engine.dart';
 import 'package:jetlag_app/models/geo_models.dart';
+import 'package:jetlag_app/models/lobby_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
 
 void main() {
@@ -876,6 +879,308 @@ void main() {
         ),
         isFalse,
       );
+    });
+
+    test(
+        'validPolygons outline never overlaps eliminatedPolygons or outsideMaskPolygons after complex Matching questions',
+        () {
+      const essen = GeoPoint(51.4556, 7.0116);
+      final city = <GeoPoint>[
+        for (var i = 0; i < 120; i++)
+          GeoMath.destinationPoint(
+            essen,
+            7500 +
+                1400 * math.sin(3 * (2 * math.pi * i) / 120) +
+                900 * math.cos(5 * (2 * math.pi * i) / 120) +
+                450 * math.sin(11 * (2 * math.pi * i) / 120) +
+                200 * math.cos(19 * (2 * math.pi * i) / 120),
+            (2 * math.pi * i) / 120,
+          ),
+      ];
+
+      // 1. Complex Measuring + Matching combo (previously triggered >180-vertex
+      // independent ring simplification, putting red eliminated area inside the
+      // black validPolygons outline).
+      final rng = math.Random(7);
+      final hospitals = [
+        for (var i = 0; i < 20; i++)
+          GeoMath.destinationPoint(
+            essen,
+            math.sqrt(rng.nextDouble()) * 7000,
+            rng.nextDouble() * 2 * math.pi,
+          ),
+      ];
+      final resCombo = MapGeometryEngine.analyze(
+        gameAreaOuter: city,
+        questions: [
+          MeasuringQuestion(
+            id: 'reg_meas_hosp',
+            createdAt: DateTime(2026),
+            isActive: true,
+            seekerPosition: const GeoPoint(51.45, 7.00),
+            landmarks: hospitals,
+            category: MeasuringCategory.hospital,
+            isCloser: false,
+          ),
+          MatchingQuestion(
+            id: 'reg_match_hosp',
+            createdAt: DateTime(2026),
+            isActive: true,
+            seekerPosition: const GeoPoint(51.46, 7.02),
+            landmarks: hospitals,
+            category: MeasuringCategory.hospital,
+            isSame: false,
+          ),
+        ],
+      );
+
+      // 2. Perimeter-biting Station Name Length Matching (24 stations biting the border)
+      final ringStations = <GeoPoint>[
+        for (var i = 0; i < 24; i++)
+          GeoMath.destinationPoint(essen, 7200, (2 * math.pi * i) / 24),
+        essen,
+      ];
+      final ringNames = <String>[
+        for (var i = 0; i < 24; i++) 'Essen Hbf',
+        'DifferentStationLength',
+      ];
+      final resSnl = MapGeometryEngine.analyze(
+        gameAreaOuter: city,
+        questions: [
+          MatchingQuestion(
+            id: 'reg_snl_perim',
+            createdAt: DateTime(2026),
+            isActive: true,
+            seekerPosition: ringStations.first,
+            landmarks: ringStations,
+            landmarkNames: ringNames,
+            category: MeasuringCategory.railStation,
+            isStationNameLength: true,
+            isSame: false,
+          ),
+        ],
+        hidingZoneRadiusMeters: 600,
+      );
+
+      for (final res in [resCombo, resSnl]) {
+        expect(res.validPolygons, isNotEmpty);
+        expect(res.eliminatedPolygons, isNotEmpty);
+        var overlapValidElim = 0;
+        var overlapValidOutside = 0;
+        var gapInsideCity = 0;
+        for (var r = 0; r < 100; r++) {
+          for (var c = 0; c < 100; c++) {
+            final p = GeoPoint(
+              51.37 + (r / 99.0) * 0.17,
+              6.88 + (c / 99.0) * 0.26,
+            );
+            final inCity = MapGeometryEngine.isPointInRing(p, city);
+            final inValid = MapGeometryEngine.isPointInValidRegion(p, res);
+            final inElim = res.eliminatedPolygons
+                .any((poly) => MapGeometryEngine.isPointInPolygon(p, poly));
+            final inOutside = res.outsideMaskPolygons
+                .any((poly) => MapGeometryEngine.isPointInPolygon(p, poly));
+            if (inValid && inElim) overlapValidElim++;
+            if (inValid && inOutside) overlapValidOutside++;
+            if (inCity && !inValid && !inElim) gapInsideCity++;
+          }
+        }
+        expect(overlapValidElim, 0);
+        expect(overlapValidOutside, 0);
+        expect(gapInsideCity, 0);
+      }
+
+      // 3. Matching previews clipped to validPolygons stay strictly outside eliminated areas
+      final clippedVoronoi = MapGeometryEngine.matchingVoronoiPreviewPolygons(
+        gameAreaPolygons: [city],
+        validPolygons: resCombo.validPolygons,
+        landmarks: hospitals,
+        targetIndex: 0,
+      );
+      for (var r = 0; r < 60; r++) {
+        for (var c = 0; c < 60; c++) {
+          final p = GeoPoint(
+            51.37 + (r / 59.0) * 0.17,
+            6.88 + (c / 59.0) * 0.26,
+          );
+          final inPreview = clippedVoronoi
+              .any((poly) => MapGeometryEngine.isPointInPolygon(p, poly));
+          if (!inPreview) continue;
+          final inElim = resCombo.eliminatedPolygons
+              .any((poly) => MapGeometryEngine.isPointInPolygon(p, poly));
+          expect(inElim, isFalse);
+        }
+      }
+    });
+
+    test(
+        'Matching Voronoi half-plane spans full city even for distant airports and nested districts pick smallest boundary',
+        () {
+      // Two distant airports ~250 km south-west and ~260 km north-east of Zurich
+      final airportWest = GeoMath.destinationPoint(center, 250000, 3 * math.pi / 2);
+      final airportEast = GeoMath.destinationPoint(center, 250000, math.pi / 2);
+      final seekerWest = GeoMath.destinationPoint(center, 1500, 3 * math.pi / 2);
+
+      final res = MapGeometryEngine.analyze(
+        gameAreaOuter: squareArea,
+        questions: [
+          MatchingQuestion(
+            id: 'far_airports_same',
+            createdAt: DateTime(2026),
+            isActive: true,
+            seekerPosition: seekerWest,
+            landmarks: [airportWest, airportEast],
+            category: MeasuringCategory.commercialAirport,
+            isSame: true,
+          ),
+        ],
+      );
+      expect(res.remainingPercent, closeTo(50.0, 2.0));
+      expect(
+        MapGeometryEngine.isPointInValidRegion(
+          GeoMath.destinationPoint(center, 3000, 3 * math.pi / 2),
+          res,
+        ),
+        isTrue,
+      );
+      expect(
+        MapGeometryEngine.isPointInValidRegion(
+          GeoMath.destinationPoint(center, 3000, math.pi / 2),
+          res,
+        ),
+        isFalse,
+      );
+
+      // Overlapping larger + smaller districts: evaluateMatchingDistrict must pick
+      // the smallest containing district for both Seeker and Hider.
+      final outerDistrict = DistrictBoundary(
+        id: 'outer_d',
+        name: 'Outer',
+        points: squareArea,
+      );
+      final innerDistrict = DistrictBoundary(
+        id: 'inner_d',
+        name: 'Inner',
+        points: [
+          GeoMath.destinationPoint(center, 1500, 0),
+          GeoMath.destinationPoint(center, 1500, math.pi / 2),
+          GeoMath.destinationPoint(center, 1500, math.pi),
+          GeoMath.destinationPoint(center, 1500, 3 * math.pi / 2),
+        ],
+      );
+      final eval = AutoAnswerEngine.evaluateMatchingDistrict(
+        seekerPosition: center,
+        hiderPosition: GeoMath.destinationPoint(center, 300, 0),
+        districts: [outerDistrict, innerDistrict],
+      );
+      expect(eval, isNotNull);
+      expect(eval!.seekerDistrict.id, 'inner_d');
+      expect(eval.hiderDistrict?.id, 'inner_d');
+      expect(eval.isSame, isTrue);
+    });
+
+    test(
+        'Matching Voronoi difference strips OverlayNG 180-degree hairpin spikes so Earcut never leaks eliminated fill into valid polygon (Essen Cinemaxx repro)',
+        () {
+      // Exact western Schönebeck/Frohnhausen border vertices of Essen + outer Essen loop
+      const essenBorder = <GeoPoint>[
+        GeoPoint(51.45033, 6.91519),
+        GeoPoint(51.45128, 6.93160),
+        GeoPoint(51.44734, 6.94315),
+        GeoPoint(51.44932, 6.95133),
+        GeoPoint(51.43947, 6.95954),
+        GeoPoint(51.43698, 6.95673),
+        GeoPoint(51.43326, 6.95782),
+        GeoPoint(51.43185, 6.95119),
+        GeoPoint(51.39000, 6.96000),
+        GeoPoint(51.38500, 7.04000),
+        GeoPoint(51.42000, 7.11000),
+        GeoPoint(51.47500, 7.12500),
+        GeoPoint(51.52500, 7.06500),
+        GeoPoint(51.53000, 6.98500),
+        GeoPoint(51.49500, 6.91500),
+        GeoPoint(51.47000, 6.90000),
+      ];
+      const cinemas = <GeoPoint>[
+        GeoPoint(51.43417, 7.00894), // Galerie Cinema
+        GeoPoint(51.44341, 7.00690), // film studio Glückauf Kino
+        GeoPoint(51.44984, 7.03281), // Eulenspiegel
+        GeoPoint(51.45314, 7.01446), // Astra-Kino
+        GeoPoint(51.45485, 7.01301), // Lichtburg
+        GeoPoint(51.45615, 7.00741), // Man Moviethek
+        GeoPoint(51.45792, 7.00326), // Cinemaxx (Berliner Platz)
+        GeoPoint(51.48659, 6.97167), // Autokino Essen
+      ];
+      const seekerAltendorf = GeoPoint(51.4570, 6.9780);
+
+      for (final isSame in [true, false]) {
+        final q = MatchingQuestion(
+          id: 'essen_cinemaxx_spike_$isSame',
+          createdAt: DateTime(2026),
+          isActive: true,
+          seekerPosition: seekerAltendorf,
+          landmarks: cinemas,
+          category: MeasuringCategory.movieTheater,
+          isSame: isSame,
+        );
+        final res = MapGeometryEngine.analyze(
+          gameAreaOuter: essenBorder,
+          questions: [q],
+        );
+        expect(res.validPolygons, isNotEmpty);
+        expect(res.eliminatedPolygons, isNotEmpty);
+
+        // 1. Neither validPolygons nor eliminatedPolygons may contain 180-deg hairpin spikes.
+        for (final poly in [...res.validPolygons, ...res.eliminatedPolygons]) {
+          final ring = poly.outer;
+          final cosLat = math.cos(GeoMath.toRadians(51.4556));
+          final xy = Float64List(ring.length * 2);
+          for (var i = 0; i < ring.length; i++) {
+            xy[i * 2] = ring[i].longitude * cosLat * 111320.0;
+            xy[i * 2 + 1] = ring[i].latitude * 111320.0;
+          }
+          for (var i = 0; i < ring.length; i++) {
+            final p = (i - 1 + ring.length) % ring.length;
+            final n = (i + 1) % ring.length;
+            final ax = xy[p * 2] - xy[i * 2];
+            final ay = xy[p * 2 + 1] - xy[i * 2 + 1];
+            final bx = xy[n * 2] - xy[i * 2];
+            final by = xy[n * 2 + 1] - xy[i * 2 + 1];
+            final dot = ax * bx + ay * by;
+            if (dot > 0) {
+              final la = math.sqrt(ax * ax + ay * ay);
+              final lb = math.sqrt(bx * bx + by * by);
+              final sinTheta = (ax * by - ay * bx).abs() / (la * lb);
+              expect(sinTheta, greaterThan(1e-4));
+            }
+          }
+
+          // 2. Earcut triangle area must match exact polygon area (no leaked bay triangles).
+          if (poly.holes.isEmpty) {
+            var polyArea = 0.0;
+            for (var i = 0; i < ring.length; i++) {
+              final j = (i + 1) % ring.length;
+              polyArea += xy[i * 2] * xy[j * 2 + 1] - xy[j * 2] * xy[i * 2 + 1];
+            }
+            polyArea = polyArea.abs() * 0.5;
+
+            final tris = Earcut.triangulateRaw(xy);
+            var triArea = 0.0;
+            for (var t = 0; t + 2 < tris.length; t += 3) {
+              final i0 = tris[t];
+              final i1 = tris[t + 1];
+              final i2 = tris[t + 2];
+              triArea += ((xy[i1 * 2] - xy[i0 * 2]) *
+                          (xy[i2 * 2 + 1] - xy[i0 * 2 + 1]) -
+                      (xy[i2 * 2] - xy[i0 * 2]) *
+                          (xy[i1 * 2 + 1] - xy[i0 * 2 + 1]))
+                  .abs() *
+                  0.5;
+            }
+            expect(triArea, closeTo(polyArea, 1.0));
+          }
+        }
+      }
     });
   });
 }

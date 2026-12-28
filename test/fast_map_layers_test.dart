@@ -331,5 +331,42 @@ void main() {
 
       mapController.dispose();
     });
+
+    test(
+        'FastRegionScene strips 180-degree hairpin spikes before Earcut triangulation',
+        () {
+      // Square with a 180-degree backtracking spike sticking inward along its top edge
+      const ringWithSpike = <GeoPoint>[
+        GeoPoint(51.40, 7.00),
+        GeoPoint(51.40, 7.10),
+        GeoPoint(51.50, 7.10),
+        GeoPoint(51.50, 7.05),
+        GeoPoint(51.50, 7.08), // 180° hairpin backtracking back along top edge!
+        GeoPoint(51.50, 7.00),
+      ];
+      final analysis = RegionAnalysis(
+        validPolygons: const [GeoPolygon(outer: ringWithSpike)],
+        eliminatedPolygons: const [],
+        outsideMaskPolygons: const [],
+        totalAreaSqKm: 1,
+        remainingAreaSqKm: 1,
+        eliminatedAreaSqKm: 0,
+      );
+      final scene = FastRegionScene.build(
+        crs: const Epsg3857(),
+        cityRegions: const [],
+        fallbackPolygons: const [ringWithSpike],
+        analysis: analysis,
+        isJetLagTheme: true,
+        multiCityFillAlpha: 0.08,
+        singleCityFillAlpha: 0.06,
+        singleCityBorderWidth: 3.0,
+      );
+      addTearDown(scene.dispose);
+
+      // Clean 4-corner square after collapsing spike -> exactly 2 triangles (or 3 if midpoint kept)
+      expect(scene.totalTriangles, lessThanOrEqualTo(3));
+      expect(scene.isEmpty, isFalse);
+    });
   });
 }

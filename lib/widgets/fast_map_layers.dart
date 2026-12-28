@@ -186,6 +186,74 @@ class FastRegionScene {
     return (refWx: (minX + maxX) * 0.5, refWy: (minY + maxY) * 0.5);
   }
 
+  static List<({double x, double y})> _projectCleanRing(
+    List<GeoPoint> ring,
+    Crs crs,
+    double refWx,
+    double refWy,
+  ) {
+    final len = _effectiveRingLength(ring);
+    if (len < 3) return const [];
+    final pts = <({double x, double y})>[];
+    for (var i = 0; i < len; i++) {
+      final p = ring[i];
+      final (wx, wy) = crs.latLngToXY(LatLng(p.latitude, p.longitude), 1.0);
+      final x = (wx - refWx) * refScale;
+      final y = (wy - refWy) * refScale;
+      if (pts.isEmpty ||
+          (x - pts.last.x).abs() > 1e-6 ||
+          (y - pts.last.y).abs() > 1e-6) {
+        pts.add((x: x, y: y));
+      }
+    }
+    while (pts.length > 1 &&
+        (pts.first.x - pts.last.x).abs() <= 1e-6 &&
+        (pts.first.y - pts.last.y).abs() <= 1e-6) {
+      pts.removeLast();
+    }
+    if (pts.length < 3) return const [];
+
+    // Collapse any 180° backtracking hairpin spikes so Earcut never emits
+    // stray triangles across concave bays.
+    var changed = true;
+    while (changed && pts.length >= 3) {
+      changed = false;
+      for (var i = 0; i < pts.length; i++) {
+        final n = pts.length;
+        if (n < 3) break;
+        final prev = pts[(i - 1 + n) % n];
+        final curr = pts[i];
+        final next = pts[(i + 1) % n];
+        final ax = prev.x - curr.x;
+        final ay = prev.y - curr.y;
+        final bx = next.x - curr.x;
+        final by = next.y - curr.y;
+        final laSq = ax * ax + ay * ay;
+        final lbSq = bx * bx + by * by;
+        if (laSq < 1e-12 || lbSq < 1e-12) {
+          pts.removeAt(i);
+          changed = true;
+          i = i > 0 ? i - 2 : -1;
+          continue;
+        }
+        final dot = ax * bx + ay * by;
+        if (dot > 0) {
+          final la = math.sqrt(laSq);
+          final lb = math.sqrt(lbSq);
+          final cross = (ax * by - ay * bx).abs();
+          final sinTheta = cross / (la * lb);
+          final perpPx = cross / math.max(la, lb);
+          if (sinTheta < 1e-4 && perpPx < 1e-3) {
+            pts.removeAt(i);
+            changed = true;
+            i = i > 0 ? i - 2 : -1;
+          }
+        }
+      }
+    }
+    return pts.length >= 3 ? pts : const [];
+  }
+
   static void _addPolygonToAccumulator(
     _VertexBatchAccumulator acc,
     List<GeoPoint> outer,
@@ -195,44 +263,37 @@ class FastRegionScene {
     double refWy,
     void Function(int triangles) onTriangles,
   ) {
-    final outerLen = _effectiveRingLength(outer);
-    if (outerLen < 3) return;
+    final cleanOuter = _projectCleanRing(outer, crs, refWx, refWy);
+    if (cleanOuter.length < 3) return;
 
-    final validHoleLens = <int>[];
-    var totalVerts = outerLen;
+    final cleanHoles = <List<({double x, double y})>>[];
+    var totalVerts = cleanOuter.length;
     for (final h in holes) {
-      final hLen = _effectiveRingLength(h);
-      if (hLen >= 3) {
-        validHoleLens.add(hLen);
-        totalVerts += hLen;
+      final cleanH = _projectCleanRing(h, crs, refWx, refWy);
+      if (cleanH.length >= 3) {
+        cleanHoles.add(cleanH);
+        totalVerts += cleanH.length;
       }
     }
 
     final coords = Float64List(totalVerts * 2);
     var offset = 0;
-    for (var i = 0; i < outerLen; i++) {
-      final p = outer[i];
-      final (wx, wy) = crs.latLngToXY(LatLng(p.latitude, p.longitude), 1.0);
-      coords[offset++] = (wx - refWx) * refScale;
-      coords[offset++] = (wy - refWy) * refScale;
+    for (final pt in cleanOuter) {
+      coords[offset++] = pt.x;
+      coords[offset++] = pt.y;
     }
 
     List<int>? holeIndices;
-    if (validHoleLens.isNotEmpty) {
-      holeIndices = List<int>.filled(validHoleLens.length, 0);
+    if (cleanHoles.isNotEmpty) {
+      holeIndices = List<int>.filled(cleanHoles.length, 0);
       var hIdx = 0;
-      var cursor = outerLen;
-      for (final h in holes) {
-        final hLen = _effectiveRingLength(h);
-        if (hLen < 3) continue;
+      var cursor = cleanOuter.length;
+      for (final h in cleanHoles) {
         holeIndices[hIdx++] = cursor;
-        cursor += hLen;
-        for (var i = 0; i < hLen; i++) {
-          final p = h[i];
-          final (wx, wy) =
-              crs.latLngToXY(LatLng(p.latitude, p.longitude), 1.0);
-          coords[offset++] = (wx - refWx) * refScale;
-          coords[offset++] = (wy - refWy) * refScale;
+        cursor += h.length;
+        for (final pt in h) {
+          coords[offset++] = pt.x;
+          coords[offset++] = pt.y;
         }
       }
     }

@@ -483,14 +483,30 @@ class AutoAnswerEngine {
     required List<DistrictBoundary> districts,
     DistrictBoundary? overrideSeekerDistrict,
   }) {
+    double approxRingAreaSqDeg(List<GeoPoint> ring) {
+      var sum = 0.0;
+      for (var i = 0; i < ring.length; i++) {
+        final a = ring[i];
+        final b = ring[(i + 1) % ring.length];
+        sum += a.longitude * b.latitude - b.longitude * a.latitude;
+      }
+      return sum.abs() * 0.5;
+    }
+
     DistrictBoundary? findFor(GeoPoint p) {
+      DistrictBoundary? best;
+      var bestArea = double.infinity;
       for (final d in districts) {
         if (d.points.length >= 3 &&
             MapGeometryEngine.isPointInRing(p, d.points)) {
-          return d;
+          final area = approxRingAreaSqDeg(d.points);
+          if (best == null || area < bestArea) {
+            best = d;
+            bestArea = area;
+          }
         }
       }
-      return null;
+      return best;
     }
 
     final seekerDistrict = overrideSeekerDistrict ?? findFor(seekerPosition);
