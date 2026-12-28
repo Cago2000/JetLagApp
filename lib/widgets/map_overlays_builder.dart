@@ -1618,24 +1618,52 @@ void _addDraftAndPreviewOverlays({
                   : null)
           : null);
   if (previewBoundary != null && previewBoundary.points.length >= 3) {
-    polygons.add(
-      Polygon(
-        points: previewBoundary.points.map(_toLatLng).toList(),
-        color: Colors.teal.withValues(alpha: 0.20),
-        borderColor: Colors.teal.shade700,
-        borderStrokeWidth: 2.5,
-      ),
+    final analysis = controller.analysis;
+    final clippedPreview = MapGeometryEngine.clipRingToRegion(
+      ring: previewBoundary.points,
+      validPolygons: analysis.eliminatedPolygons.isNotEmpty
+          ? analysis.validPolygons
+          : const [],
+      fallbackRegionPolygons: game.effectiveRegionPolygons,
     );
-    final ring = previewBoundary.points.map(_toLatLng).toList()
-      ..add(_toLatLng(previewBoundary.points.first));
-    polylines.add(
-      Polyline(
-        points: ring,
-        color: Colors.teal.shade700,
-        strokeWidth: 2.5,
-        pattern: StrokePattern.dashed(segments: const [8, 5]),
-      ),
-    );
+    final previewPolys = clippedPreview.isNotEmpty
+        ? clippedPreview
+        : [GeoPolygon(outer: previewBoundary.points)];
+    for (final poly in previewPolys) {
+      if (poly.outer.length < 3) continue;
+      final outerLatLng = poly.outer.map(_toLatLng).toList();
+      polygons.add(
+        Polygon(
+          points: outerLatLng,
+          holePointsList: poly.holes.isEmpty
+              ? null
+              : [for (final hole in poly.holes) hole.map(_toLatLng).toList()],
+          color: Colors.teal.withValues(alpha: 0.20),
+          borderColor: Colors.teal.shade700,
+          borderStrokeWidth: 2.5,
+        ),
+      );
+      polylines.add(
+        Polyline(
+          points: [...outerLatLng, outerLatLng.first],
+          color: Colors.teal.shade700,
+          strokeWidth: 2.5,
+          pattern: StrokePattern.dashed(segments: const [8, 5]),
+        ),
+      );
+      for (final hole in poly.holes) {
+        if (hole.length < 3) continue;
+        final holeLatLng = hole.map(_toLatLng).toList();
+        polylines.add(
+          Polyline(
+            points: [...holeLatLng, holeLatLng.first],
+            color: Colors.teal.shade700,
+            strokeWidth: 2.5,
+            pattern: StrokePattern.dashed(segments: const [8, 5]),
+          ),
+        );
+      }
+    }
     final labelLoc = effectiveSeeker ??
         GeoPoint(
           previewBoundary.points.map((p) => p.latitude).reduce((a, b) => a + b) /
@@ -1698,6 +1726,7 @@ void _addDraftAndPreviewOverlays({
         allPreviewLandmarks.isNotEmpty) {
       _addMatchingVoronoiPreview(
         game: game,
+        analysis: controller.analysis,
         seeker: effectiveSeeker,
         landmarks: allPreviewLandmarks,
         polygons: polygons,
@@ -2031,6 +2060,7 @@ void _addGpsAndTeamOverlays({
 
 void _addMatchingVoronoiPreview({
   required JetLagGame game,
+  required RegionAnalysis analysis,
   required GeoPoint seeker,
   required List<LandmarkCandidate> landmarks,
   required List<Polygon> polygons,
@@ -2049,6 +2079,9 @@ void _addMatchingVoronoiPreview({
   final matched = landmarks[targetIdx];
   final voronoiPolys = MapGeometryEngine.matchingVoronoiPreviewPolygons(
     gameAreaPolygons: game.effectiveRegionPolygons,
+    validPolygons: analysis.eliminatedPolygons.isNotEmpty
+        ? analysis.validPolygons
+        : const [],
     landmarks: [for (final lm in landmarks) lm.location],
     targetIndex: targetIdx,
   );
@@ -2074,6 +2107,18 @@ void _addMatchingVoronoiPreview({
         pattern: StrokePattern.dashed(segments: const [8, 5]),
       ),
     );
+    for (final hole in poly.holes) {
+      if (hole.length < 3) continue;
+      final holeLatLng = hole.map(_toLatLng).toList();
+      polylines.add(
+        Polyline(
+          points: [...holeLatLng, holeLatLng.first],
+          color: Colors.teal.shade700,
+          strokeWidth: 2.5,
+          pattern: StrokePattern.dashed(segments: const [8, 5]),
+        ),
+      );
+    }
   }
   polylines.add(
     Polyline(

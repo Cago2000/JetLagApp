@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jetlag_app/geometry/map_geometry_engine.dart';
+import 'package:jetlag_app/models/game_models.dart';
 import 'package:jetlag_app/models/geo_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
 import 'package:jetlag_app/models/station_models.dart';
@@ -960,7 +961,18 @@ void main() {
         includeRailLines: false,
       );
       expect(controller.activeGame.railTracks, isEmpty);
+      expect(controller.activeGame.showRailsOnMap, isTrue);
+      expect(controller.activeGame.showStationHidingZones, isTrue);
+      expect(controller.activeGame.showStationsOnMap, isTrue);
+      expect(controller.showQuestionLines, isTrue);
+      expect(controller.showQuestionIcons, isTrue);
+      expect(controller.showLandmarkPreviewsOnMap, isFalse);
+
+      // Verify turning Rail Lines off persists across JSON serialization
+      await controller.setShowRailsOnMap(false);
       expect(controller.activeGame.showRailsOnMap, isFalse);
+      final roundTrippedGame = JetLagGame.fromJson(controller.activeGame.toJson());
+      expect(roundTrippedGame.showRailsOnMap, isFalse);
 
       final callsBeforeToggle = railApiCalls;
       await controller.setShowRailsOnMap(true);

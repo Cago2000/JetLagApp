@@ -114,8 +114,11 @@ class MapGeometryEngine {
             m.category,
             m.seekerPosition,
             m.isSame,
+            m.isCityMatch,
+            m.isStationNameLength,
             m.districtPolygon.length,
             m.landmarks.length,
+            m.seekerNearestLandmarkIndex,
             m.targetStationNameLength,
             m.isStationNameLength ? hidingZoneRadiusMeters : 0.0,
           ),
@@ -354,11 +357,7 @@ class MapGeometryEngine {
       }
     }
 
-    final validPolygons = _extractPolygons(
-      validGeom,
-      origin,
-      simplifyLargeRings: true,
-    );
+    final validPolygons = _extractPolygons(validGeom, origin);
 
     dts.Geometry? eliminatedGeom;
     if (validGeom.isEmpty()) {
@@ -368,11 +367,7 @@ class MapGeometryEngine {
     }
     final eliminatedPolygons = eliminatedGeom == null
         ? const <GeoPolygon>[]
-        : _extractPolygons(
-            _ensureValid(eliminatedGeom),
-            origin,
-            simplifyLargeRings: true,
-          );
+        : _extractPolygons(_ensureValid(eliminatedGeom), origin);
 
     final remainingAreaSqKm =
         validGeom.isEmpty() ? 0.0 : (validGeom.getArea() / 1e6);
@@ -857,9 +852,21 @@ class MapGeometryEngine {
     final uy = dy / len;
     final dirSign = keepCloserToB ? 1.0 : -1.0;
     final env = gameGeom.getEnvelopeInternal();
+    final midX = (a.x + b.x) * 0.5;
+    final midY = (a.y + b.y) * 0.5;
+    final distToEnvX = math.max(
+      (midX - env.minX).abs(),
+      (midX - env.maxX).abs(),
+    );
+    final distToEnvY = math.max(
+      (midY - env.minY).abs(),
+      (midY - env.maxY).abs(),
+    );
+    final distToEnv = math.sqrt(distToEnvX * distToEnvX + distToEnvY * distToEnvY);
     final span = math.min(
-      math.max(env.width, env.height) * 4.0 + 100000.0,
-      2000000.0,
+      math.max(math.max(env.width, env.height) * 4.0, distToEnv * 2.5) +
+          100000.0,
+      4000000.0,
     );
 
     final bisectorGeo = _sphericalBisectorPoints(
@@ -908,12 +915,75 @@ class MapGeometryEngine {
   static int? _lastVoronoiPreviewKey;
   static List<GeoPolygon> _lastVoronoiPreviewResult = const [];
 
+  static int _geoPolygonsHash(List<GeoPolygon> polys) => Object.hashAll(
+        polys.map(
+          (p) => Object.hash(
+            Object.hashAll(p.outer),
+            Object.hashAll(p.holes.map(Object.hashAll)),
+          ),
+        ),
+      );
+
+  static dts.Geometry? _geoPolygonsToUnionDts(
+    List<GeoPolygon> polys,
+    GeoPoint origin,
+  ) {
+    final parts = <dts.Geometry>[];
+    for (final p in polys) {
+      final dtsPoly = _geoPolygonToDtsPolygon(p, origin);
+      if (dtsPoly != null && !dtsPoly.isEmpty()) {
+        parts.add(_ensureValid(dtsPoly));
+      }
+    }
+    final merged = _unionAll(parts);
+    return (merged == null || merged.isEmpty()) ? null : _ensureValid(merged);
+  }
+
+  /// Clips a single boundary [ring] (e.g. a District or City matching preview)
+  /// to [validPolygons] when provided (or [fallbackRegionPolygons] otherwise).
+  static List<GeoPolygon> clipRingToRegion({
+    required List<GeoPoint> ring,
+    List<GeoPolygon> validPolygons = const [],
+    List<List<GeoPoint>> fallbackRegionPolygons = const [],
+  }) {
+    if (ring.length < 3) return const [];
+    late final GeoPoint targetOrigin;
+    late final dts.Geometry clipGeom;
+    if (validPolygons.isNotEmpty) {
+      final allPts = [for (final p in validPolygons) ...p.outer];
+      if (allPts.length < 3) return const [];
+      targetOrigin = _computeCentroid(allPts);
+      final unionValid = _geoPolygonsToUnionDts(validPolygons, targetOrigin);
+      if (unionValid == null || unionValid.isEmpty()) return const [];
+      clipGeom = unionValid;
+    } else {
+      final rawRings =
+          fallbackRegionPolygons.where((r) => r.length >= 3).toList();
+      if (rawRings.isEmpty) {
+        return [GeoPolygon(outer: ring)];
+      }
+      final base = _getOrBuildBaseRegion(rawRings);
+      if (base == null || base.gameGeom.isEmpty()) return const [];
+      targetOrigin = base.origin;
+      clipGeom = base.gameGeom;
+    }
+
+    final raw = _ringToDtsPolygon(ring, targetOrigin);
+    if (raw == null) return const [];
+    final clipped = _safeIntersection(clipGeom, _ensureValid(raw));
+    if (clipped == null || clipped.isEmpty()) return const [];
+    return List<GeoPolygon>.unmodifiable(
+      _extractPolygons(_ensureValid(clipped), targetOrigin),
+    );
+  }
+
   /// Computes the Voronoi cell polygons for [landmarks][targetIndex] clipped to
-  /// [gameAreaPolygons] (or a generous bounding box around [landmarks] when no
-  /// game area is configured). Matches the exact region kept/eliminated by a
-  /// landmark [MatchingQuestion].
+  /// [validPolygons] (when non-empty), [gameAreaPolygons], or a generous
+  /// bounding box around [landmarks] when no game area is configured. Matches
+  /// the exact region kept/eliminated by a landmark [MatchingQuestion].
   static List<GeoPolygon> matchingVoronoiPreviewPolygons({
     required List<List<GeoPoint>> gameAreaPolygons,
+    List<GeoPolygon> validPolygons = const [],
     required List<GeoPoint> landmarks,
     required int targetIndex,
   }) {
@@ -927,6 +997,7 @@ class MapGeometryEngine {
       targetIndex,
       landmarks.length,
       landmarks[targetIndex],
+      validPolygons.isEmpty ? 0 : _geoPolygonsHash(validPolygons),
       rawRings.isEmpty ? 0 : _ringsHash(rawRings),
       Object.hashAll(landmarks),
     );
@@ -936,7 +1007,14 @@ class MapGeometryEngine {
 
     late final GeoPoint origin;
     late final dts.Geometry clipGeom;
-    if (rawRings.isNotEmpty) {
+    if (validPolygons.isNotEmpty) {
+      final allPts = [for (final p in validPolygons) ...p.outer];
+      if (allPts.length < 3) return const [];
+      origin = _computeCentroid(allPts);
+      final unionValid = _geoPolygonsToUnionDts(validPolygons, origin);
+      if (unionValid == null) return const [];
+      clipGeom = unionValid;
+    } else if (rawRings.isNotEmpty) {
       final base = _getOrBuildBaseRegion(rawRings);
       if (base == null) return const [];
       origin = base.origin;
@@ -1018,7 +1096,7 @@ class MapGeometryEngine {
         (targetLocal.y - env.maxY).abs(),
       );
       final maxRadius = math.sqrt(maxDx * maxDx + maxDy * maxDy);
-      if (entry.dist > 2.0 * maxRadius + 1.0) {
+      if (entry.dist > 2.05 * maxRadius + 500.0) {
         break;
       }
       final halfPlane = _halfPlaneBetween(
@@ -1938,27 +2016,157 @@ class MapGeometryEngine {
     dts.Geometry b,
     dts.Geometry? Function(dts.Geometry a, dts.Geometry b) op,
   ) {
+    dts.Geometry? raw;
     try {
-      return op(a, b);
+      raw = op(a, b);
     } catch (_) {
       try {
-        return op(_ensureValid(a), _ensureValid(b));
+        raw = op(_ensureValid(a), _ensureValid(b));
       } catch (_) {
-        for (final scale in [1.0, 0.1]) {
+        for (final scale in [100.0, 10.0, 1.0, 0.1]) {
           try {
             final pm = dts.PrecisionModel.fixed(scale);
             final ra = dts.GeometryPrecisionReducer.reduce2(_ensureValid(a), pm);
             final rb = dts.GeometryPrecisionReducer.reduce2(_ensureValid(b), pm);
             if (ra != null && rb != null) {
-              return op(_ensureValid(ra), _ensureValid(rb));
+              raw = op(_ensureValid(ra), _ensureValid(rb));
+              break;
             }
           } catch (_) {
             // Try coarser snap tolerance
           }
         }
-        return null;
       }
     }
+    return raw == null ? null : _cleanDtsSpikes(raw);
+  }
+
+  /// Removes consecutive duplicate vertices and 180° zero-width backtracking
+  /// hairpin spikes (`prev -> curr -> next` doubling back along the same line)
+  /// that `dts` `OverlayNG` can emit along shared clipped boundaries.
+  static List<dts.Coordinate> _stripHairpinSpikesLocal(
+    List<dts.Coordinate> raw,
+  ) {
+    if (raw.length < 3) return raw;
+    final pts = <dts.Coordinate>[];
+    for (final c in raw) {
+      if (pts.isEmpty ||
+          (c.x - pts.last.x).abs() > 1e-4 ||
+          (c.y - pts.last.y).abs() > 1e-4) {
+        pts.add(c);
+      }
+    }
+    while (pts.length > 1 &&
+        (pts.first.x - pts.last.x).abs() <= 1e-4 &&
+        (pts.first.y - pts.last.y).abs() <= 1e-4) {
+      pts.removeLast();
+    }
+    if (pts.length < 3) return pts;
+
+    var changed = true;
+    while (changed && pts.length >= 3) {
+      changed = false;
+      for (var i = 0; i < pts.length; i++) {
+        final n = pts.length;
+        if (n < 3) break;
+        final prev = pts[(i - 1 + n) % n];
+        final curr = pts[i];
+        final next = pts[(i + 1) % n];
+        final ax = prev.x - curr.x;
+        final ay = prev.y - curr.y;
+        final bx = next.x - curr.x;
+        final by = next.y - curr.y;
+        final laSq = ax * ax + ay * ay;
+        final lbSq = bx * bx + by * by;
+        if (laSq < 1e-8 || lbSq < 1e-8) {
+          pts.removeAt(i);
+          changed = true;
+          i = i > 0 ? i - 2 : -1;
+          continue;
+        }
+        final dot = ax * bx + ay * by;
+        if (dot > 0) {
+          final la = math.sqrt(laSq);
+          final lb = math.sqrt(lbSq);
+          final cross = (ax * by - ay * bx).abs();
+          final sinTheta = cross / (la * lb);
+          final perpMeters = cross / math.max(la, lb);
+          if (sinTheta < 1e-4 && perpMeters < 0.05) {
+            pts.removeAt(i);
+            changed = true;
+            i = i > 0 ? i - 2 : -1;
+          }
+        }
+      }
+    }
+    return pts;
+  }
+
+  static List<dts.Coordinate> _openRingCoords(dts.LinearRing ring) {
+    final coords = ring.getCoordinates();
+    if (coords.length <= 1) return const [];
+    final limit =
+        coords.first == coords.last ? coords.length - 1 : coords.length;
+    return [for (var i = 0; i < limit; i++) coords[i]];
+  }
+
+  static dts.Geometry _cleanDtsSpikes(dts.Geometry geom) {
+    if (geom.isEmpty()) return geom;
+    if (geom is! dts.Polygon && geom is! dts.GeometryCollection) return geom;
+
+    final polys = <dts.Polygon>[];
+    var anyChanged = false;
+    var sawNonPolygonal = false;
+
+    void collect(dts.Geometry g) {
+      if (g.isEmpty()) return;
+      if (g is dts.Polygon) {
+        final rawOuter = _openRingCoords(g.getExteriorRing());
+        final cleanOuter = _stripHairpinSpikesLocal(rawOuter);
+        final outerChanged = cleanOuter.length != rawOuter.length;
+        if (cleanOuter.length < 3) {
+          anyChanged = true;
+          return;
+        }
+
+        final numHoles = g.getNumInteriorRing();
+        final cleanHoles = <dts.LinearRing>[];
+        var holesChanged = false;
+        for (var i = 0; i < numHoles; i++) {
+          final rawHole = _openRingCoords(g.getInteriorRingN(i));
+          final cleanHole = _stripHairpinSpikesLocal(rawHole);
+          final holeChanged = cleanHole.length != rawHole.length;
+          if (holeChanged) holesChanged = true;
+          if (cleanHole.length >= 3) {
+            cleanHoles.add(
+              holeChanged
+                  ? _gf.createLinearRings([...cleanHole, cleanHole.first])
+                  : g.getInteriorRingN(i),
+            );
+          }
+        }
+
+        if (!outerChanged && !holesChanged) {
+          polys.add(g);
+        } else {
+          anyChanged = true;
+          final extRing =
+              _gf.createLinearRings([...cleanOuter, cleanOuter.first]);
+          polys.add(_gf.createPolygon(extRing, cleanHoles));
+        }
+      } else if (g is dts.GeometryCollection) {
+        for (var i = 0; i < g.getNumGeometries(); i++) {
+          collect(g.getGeometryN(i));
+        }
+      } else {
+        sawNonPolygonal = true;
+      }
+    }
+
+    collect(geom);
+    if (!anyChanged || sawNonPolygonal) return geom;
+    if (polys.isEmpty) return _gf.createPolygon();
+    return polys.length == 1 ? polys.first : _gf.createMultiPolygon(polys);
   }
 
   static dts.Geometry _removeTinySliverHoles(
@@ -2011,6 +2219,19 @@ class MapGeometryEngine {
       if (geom.isValid()) return geom;
       return dts.GeometryFixer.fix(geom);
     } catch (_) {
+      for (final scale in [100.0, 10.0]) {
+        try {
+          final reduced = dts.GeometryPrecisionReducer.reduce2(
+            geom,
+            dts.PrecisionModel.fixed(scale),
+          );
+          if (reduced != null && !reduced.isEmpty()) {
+            return reduced.isValid() ? reduced : dts.GeometryFixer.fix(reduced);
+          }
+        } catch (_) {
+          // Try coarser snap tolerance
+        }
+      }
       return geom;
     }
   }
@@ -2027,28 +2248,19 @@ class MapGeometryEngine {
 
   static List<GeoPolygon> _extractPolygons(
     dts.Geometry geom,
-    GeoPoint origin, {
-    bool simplifyLargeRings = false,
-  }) {
+    GeoPoint origin,
+  ) {
     final result = <GeoPolygon>[];
 
     void collect(dts.Geometry g) {
       if (g.isEmpty()) return;
       if (g is dts.Polygon) {
         if (g.getArea() < 1.0) return; // Skip slivers < 1 m^2
-        final outer = _ringToGeo(
-          g.getExteriorRing(),
-          origin,
-          simplifyIfLarge: simplifyLargeRings,
-        );
+        final outer = _ringToGeo(g.getExteriorRing(), origin);
         if (outer.length < 3) return;
         final holes = <List<GeoPoint>>[];
         for (var i = 0; i < g.getNumInteriorRing(); i++) {
-          final hole = _ringToGeo(
-            g.getInteriorRingN(i),
-            origin,
-            simplifyIfLarge: simplifyLargeRings,
-          );
+          final hole = _ringToGeo(g.getInteriorRingN(i), origin);
           if (hole.length >= 3) {
             holes.add(hole);
           }
@@ -2067,31 +2279,23 @@ class MapGeometryEngine {
 
   static List<GeoPoint> _ringToGeo(
     dts.LinearRing ring,
-    GeoPoint origin, {
-    bool simplifyIfLarge = false,
-  }) {
-    final coords = ring.getCoordinates();
-    if (coords.length <= 1) return const [];
-    // Drop closing duplicate coordinate for cleaner polygon lists
-    final limit =
-        coords.first == coords.last ? coords.length - 1 : coords.length;
-    if (simplifyIfLarge && limit > 180) {
-      final raw = [for (var i = 0; i < limit; i++) coords[i]];
-      final simplified = _simplifyClosedLocal(
-        raw,
-        toleranceMeters: 6.0,
-        maxPoints: 240,
-      );
-      if (simplified.length >= 3) {
-        return [
-          for (final c in simplified) _toGeo(c.x, c.y, origin),
-        ];
+    GeoPoint origin,
+  ) {
+    final open = _openRingCoords(ring);
+    if (open.length < 3) return const [];
+    final cleaned = _stripHairpinSpikesLocal(open);
+    if (cleaned.length < 3) return const [];
+    final pts = <GeoPoint>[];
+    for (final c in cleaned) {
+      final gp = _toGeo(c.x, c.y, origin);
+      if (pts.isEmpty || pts.last != gp) {
+        pts.add(gp);
       }
     }
-    return [
-      for (var i = 0; i < limit; i++)
-        _toGeo(coords[i].x, coords[i].y, origin),
-    ];
+    if (pts.length > 1 && pts.first == pts.last) {
+      pts.removeLast();
+    }
+    return pts;
   }
 
   static GeoPoint _computeCentroid(List<GeoPoint> points) =>

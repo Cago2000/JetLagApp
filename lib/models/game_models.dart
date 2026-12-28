@@ -279,8 +279,8 @@ class JetLagGame {
     this.apiStations = const [],
     this.customStations = const [],
     this.showStationsOnMap = true,
-    this.showStationHidingZones = false,
-    this.showRailsOnMap = false,
+    this.showStationHidingZones = true,
+    this.showRailsOnMap = true,
     this.stationsFetchedAt,
     this.isSetupComplete = false,
     this.phase = GamePhase.setup,
@@ -967,7 +967,7 @@ class JetLagGame {
         'customStations': customStations.map((s) => s.toJson()).toList(),
         'showStationsOnMap': showStationsOnMap,
         'showStationHidingZones': showStationHidingZones,
-        if (showRailsOnMap) 'showRailsOnMap': true,
+        'showRailsOnMap': showRailsOnMap,
         'stationsFetchedAt': stationsFetchedAt?.toIso8601String(),
         'isSetupComplete': isSetupComplete,
         'phase': phase.name,
@@ -1100,8 +1100,8 @@ class JetLagGame {
           .map((e) => TrainStation.fromJson(e as Map<String, dynamic>))
           .toList(),
       showStationsOnMap: json['showStationsOnMap'] as bool? ?? true,
-      showStationHidingZones: json['showStationHidingZones'] as bool? ?? false,
-      showRailsOnMap: json['showRailsOnMap'] as bool? ?? false,
+      showStationHidingZones: json['showStationHidingZones'] as bool? ?? true,
+      showRailsOnMap: json['showRailsOnMap'] as bool? ?? true,
       stationsFetchedAt: json['stationsFetchedAt'] != null
           ? DateTime.tryParse(json['stationsFetchedAt'] as String)
           : null,
