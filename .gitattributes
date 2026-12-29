@@ -1,0 +1,3 @@
+# Keep GitHub's auto-generated Source code (zip/tar.gz) archives focused on
+# source files instead of duplicating the prebuilt APK in releases/.
+releases/ export-ignore

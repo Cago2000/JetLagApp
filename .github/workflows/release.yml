@@ -1,0 +1,341 @@
+name: Release on Main Merge
+
+on:
+  pull_request:
+    types: [opened, reopened, closed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: 'Release size: full (minor bump), patch (small bump), or major'
+        required: true
+        default: 'patch'
+        type: choice
+        options:
+          - full
+          - patch
+          - major
+      tag_override:
+        description: 'Optional explicit tag override (e.g. v1.7 or v1.7.1)'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  ensure-labels:
+    name: Ensure release PR labels exist
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action != 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Create or update release labels
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh label create "release:full" \
+            --color "0e8a16" \
+            --description "Full minor release on merge to main (e.g. v1.6 -> v1.7)" \
+            --force
+          gh label create "release:patch" \
+            --color "1d76db" \
+            --description "Small patch release on merge to main (e.g. v1.7 -> v1.7.1)" \
+            --force
+          gh label create "release:major" \
+            --color "b60205" \
+            --description "Major release on merge to main (e.g. v1.7 -> v2.0)" \
+            --force
+
+  release:
+    name: Build APK & Publish Release
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       github.event.action == 'closed' &&
+       github.event.pull_request.merged == true &&
+       github.event.pull_request.head.ref == 'dev')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.merge_commit_sha || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Determine release version
+        id: version
+        env:
+          PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+          INPUT_RELEASE_TYPE: ${{ inputs.release_type || '' }}
+          INPUT_TAG_OVERRIDE: ${{ inputs.tag_override || '' }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          event_name = os.environ["GITHUB_EVENT_NAME"]
+          pr_number = os.environ.get("PR_NUMBER", "").strip()
+          output_path = os.environ["GITHUB_OUTPUT"]
+          summary_path = os.environ["GITHUB_STEP_SUMMARY"]
+
+          release_type = ""
+          tag_override = ""
+
+          if event_name == "workflow_dispatch":
+              release_type = os.environ.get("INPUT_RELEASE_TYPE", "").strip().lower()
+              tag_override = os.environ.get("INPUT_TAG_OVERRIDE", "").strip()
+          else:
+              labels = json.loads(os.environ.get("PR_LABELS_JSON") or "[]") or []
+              label_set = {str(label).strip().lower() for label in labels}
+              matched = []
+              if "release:major" in label_set:
+                  matched.append("major")
+              if "release:full" in label_set or "release:minor" in label_set:
+                  matched.append("full")
+              if "release:small" in label_set or "release:patch" in label_set:
+                  matched.append("patch")
+
+              if len(matched) > 1:
+                  print(
+                      f"::error::PR #{pr_number} has conflicting release labels ({', '.join(matched)}). "
+                      "Apply only one of release:full, release:patch, or release:major.",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              release_type = matched[0] if matched else ""
+
+          raw_tags = subprocess.check_output(["git", "tag", "-l", "v*"], text=True).splitlines()
+          existing_tags = {t.strip() for t in raw_tags if t.strip()}
+          parsed_tags = []
+          for tag in existing_tags:
+              match = re.fullmatch(r"v(\d+)\.(\d+)(?:\.(\d+))?", tag)
+              if match:
+                  parsed_tags.append((
+                      (int(match.group(1)), int(match.group(2)), int(match.group(3) or 0)),
+                      tag,
+                  ))
+          parsed_tags.sort(key=lambda item: item[0])
+          prev_ver, prev_tag = parsed_tags[-1] if parsed_tags else ((0, 0, 0), "")
+
+          def write_output(values):
+              with open(output_path, "a", encoding="utf-8") as fh:
+                  for key, value in values.items():
+                      fh.write(f"{key}={value}\n")
+
+          if not release_type and not tag_override:
+              write_output({"should_release": "false"})
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write(
+                      f"### Release skipped\n\n"
+                      f"PR #{pr_number} was merged into `main` without a release label "
+                      f"(`release:full`, `release:patch`, or `release:major`).\n"
+                  )
+              print("No release label found; skipping release.")
+              sys.exit(0)
+
+          if tag_override:
+              match = re.fullmatch(r"v(\d+)\.(\d+)(?:\.(\d+))?", tag_override)
+              if not match:
+                  print(
+                      f"::error::Invalid tag_override '{tag_override}'. Expected format like v1.7 or v1.7.1.",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              major = int(match.group(1))
+              minor = int(match.group(2))
+              patch = int(match.group(3) or 0)
+              next_tag = tag_override
+          else:
+              major, minor, patch = prev_ver
+              if release_type == "major":
+                  major, minor, patch = major + 1, 0, 0
+                  next_tag = f"v{major}.0"
+              elif release_type == "full":
+                  minor, patch = minor + 1, 0
+                  next_tag = f"v{major}.{minor}"
+              elif release_type in ("patch", "small"):
+                  patch += 1
+                  next_tag = f"v{major}.{minor}.{patch}"
+              else:
+                  print(f"::error::Unsupported release_type '{release_type}'.", file=sys.stderr)
+                  sys.exit(1)
+
+          if next_tag in existing_tags:
+              print(f"::error::Tag '{next_tag}' already exists.", file=sys.stderr)
+              sys.exit(1)
+
+          target_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          build_name = f"{major}.{minor}.{patch}"
+          build_number = major * 10000 + minor * 100 + patch
+
+          write_output({
+              "should_release": "true",
+              "release_type": release_type or "custom",
+              "prev_tag": prev_tag,
+              "next_tag": next_tag,
+              "build_name": build_name,
+              "build_number": str(build_number),
+              "target_sha": target_sha,
+          })
+          print(
+              f"Resolved release: type={release_type or 'custom'} prev={prev_tag or 'none'} "
+              f"next={next_tag} build={build_name}+{build_number} sha={target_sha}"
+          )
+          PY
+
+      - name: Set up Java 17
+        if: steps.version.outputs.should_release == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Configure Android SDK licenses and Gradle memory
+        if: steps.version.outputs.should_release == 'true'
+        run: |
+          SDKMANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+          fi
+          mkdir -p "$HOME/.gradle"
+          cat > "$HOME/.gradle/gradle.properties" <<'EOF'
+          org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=1G -XX:ReservedCodeCacheSize=512m -XX:+HeapDumpOnOutOfMemoryError
+          EOF
+
+      - name: Set up Flutter
+        if: steps.version.outputs.should_release == 'true'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Configure optional Android signing and Firebase files
+        if: steps.version.outputs.should_release == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
+            cat > android/key.properties <<EOF
+          storePassword=${ANDROID_KEYSTORE_PASSWORD}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          storeFile=upload-keystore.jks
+          EOF
+            echo "Configured Android release keystore from repository secrets."
+          else
+            echo "No Android keystore secrets configured; falling back to debug signing."
+          fi
+
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > android/app/google-services.json
+            echo "Configured android/app/google-services.json from repository secrets."
+          fi
+
+      - name: Install dependencies, analyze, and test
+        if: steps.version.outputs.should_release == 'true'
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+      - name: Build release APK
+        if: steps.version.outputs.should_release == 'true'
+        env:
+          NEXT_TAG: ${{ steps.version.outputs.next_tag }}
+          BUILD_NAME: ${{ steps.version.outputs.build_name }}
+          BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
+          FIREBASE_INVITE_HOST: ${{ vars.FIREBASE_INVITE_HOST || secrets.FIREBASE_INVITE_HOST }}
+          FIREBASE_INVITE_ALT_HOST: ${{ vars.FIREBASE_INVITE_ALT_HOST || secrets.FIREBASE_INVITE_ALT_HOST }}
+        run: |
+          BUILD_ARGS=(
+            build apk --release
+            --build-name="$BUILD_NAME"
+            --build-number="$BUILD_NUMBER"
+            --dart-define="APP_VERSION=$NEXT_TAG"
+          )
+          if [ -n "$FIREBASE_INVITE_HOST" ]; then
+            BUILD_ARGS+=(--dart-define="FIREBASE_INVITE_HOST=$FIREBASE_INVITE_HOST")
+          fi
+          if [ -n "$FIREBASE_INVITE_ALT_HOST" ]; then
+            BUILD_ARGS+=(--dart-define="FIREBASE_INVITE_ALT_HOST=$FIREBASE_INVITE_ALT_HOST")
+          fi
+
+          flutter "${BUILD_ARGS[@]}"
+
+          mkdir -p release_assets
+          cp build/app/outputs/flutter-apk/app-release.apk "release_assets/jetlag-app-${NEXT_TAG}.apk"
+          ls -lh "release_assets/jetlag-app-${NEXT_TAG}.apk"
+
+      - name: Publish GitHub Release
+        if: steps.version.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEXT_TAG: ${{ steps.version.outputs.next_tag }}
+          PREV_TAG: ${{ steps.version.outputs.prev_tag }}
+          TARGET_SHA: ${{ steps.version.outputs.target_sha }}
+          RELEASE_TYPE: ${{ steps.version.outputs.release_type }}
+          PR_BODY: ${{ github.event.pull_request.body || '' }}
+        run: |
+          GEN_ARGS=(-f "tag_name=${NEXT_TAG}" -f "target_commitish=${TARGET_SHA}")
+          if [ -n "$PREV_TAG" ]; then
+            GEN_ARGS+=(-f "previous_tag_name=${PREV_TAG}")
+          fi
+
+          gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" "${GEN_ARGS[@]}" --jq .body > generated_notes.md || true
+
+          : > release_notes.md
+          if [ -n "$(printf '%s' "$PR_BODY" | tr -d '[:space:]')" ]; then
+            printf '%s\n\n---\n\n' "$PR_BODY" >> release_notes.md
+          fi
+          if [ -s generated_notes.md ]; then
+            cat generated_notes.md >> release_notes.md
+          fi
+
+          RELEASE_ARGS=(
+            release create "$NEXT_TAG"
+            "release_assets/jetlag-app-${NEXT_TAG}.apk"
+            "README.md"
+            "firebase_setup.md"
+            "LICENSE"
+            --target "$TARGET_SHA"
+            --title "Jet Lag App ${NEXT_TAG}"
+            --latest
+          )
+          if [ -s release_notes.md ]; then
+            RELEASE_ARGS+=(--notes-file release_notes.md)
+          else
+            RELEASE_ARGS+=(--generate-notes)
+          fi
+
+          gh "${RELEASE_ARGS[@]}"
+
+          {
+            echo "### Published Release \`${NEXT_TAG}\`"
+            echo ""
+            echo "- **Type:** \`${RELEASE_TYPE}\`"
+            echo "- **Commit:** \`${TARGET_SHA}\`"
+            echo "- **Assets:** \`jetlag-app-${NEXT_TAG}.apk\`, \`README.md\`, \`firebase_setup.md\`, \`LICENSE\`, plus GitHub's \`Source code (zip)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
