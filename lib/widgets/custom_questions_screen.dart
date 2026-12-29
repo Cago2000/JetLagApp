@@ -248,6 +248,46 @@ class _CustomQuestionsScreenState extends State<CustomQuestionsScreen> {
           ),
         );
       }
+      final photoSpec = item.photoCategory?.specification;
+      final Widget? itemSubtitle = photoSpec != null
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  photoSpec,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: isDark
+                        ? const Color(0xFFE5E7EB)
+                        : theme.colorScheme.onSurfaceVariant,
+                    height: 1.3,
+                  ),
+                ),
+                if (item.sizeAvailabilityLabel != 'All Games')
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      item.sizeAvailabilityLabel,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: isDark
+                            ? const Color(0xFFFF8A65)
+                            : theme.colorScheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+              ],
+            )
+          : (item.sizeAvailabilityLabel != 'All Games'
+              ? Text(
+                  item.sizeAvailabilityLabel,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: isDark
+                        ? const Color(0xFFD1D5DB)
+                        : theme.colorScheme.onSurfaceVariant,
+                  ),
+                )
+              : null);
       itemWidgets.add(
         SwitchListTile(
           dense: true,
@@ -258,16 +298,7 @@ class _CustomQuestionsScreenState extends State<CustomQuestionsScreen> {
               color: isDark ? Colors.white : null,
             ),
           ),
-          subtitle: item.sizeAvailabilityLabel != 'All Games'
-              ? Text(
-                  item.sizeAvailabilityLabel,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: isDark
-                        ? const Color(0xFFD1D5DB)
-                        : theme.colorScheme.onSurfaceVariant,
-                  ),
-                )
-              : null,
+          subtitle: itemSubtitle,
           value: game.isQuestionKeyEnabled(item.key),
           onChanged: (val) {
             setState(() => _selectedPresetId = null);

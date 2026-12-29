@@ -49,3 +49,16 @@ flutter analyze
 flutter test
 flutter run
 ```
+
+## Credits
+
+- **Jet Lag: The Game** — Created the Hide + Seek game concept and rules that inspired this unofficial fan-made companion app.
+- **OpenStreetMap Contributors** — Map data, transit stations, districts, and landmarks (`© OpenStreetMap contributors`, ODbL), along with Nominatim, Overpass API, and AWS Open Elevation Tiles (Terrarium).
+- **Testers** — Marlon and Tim.
+- **Developer** — [Cago2000](https://github.com/Cago2000/JetLagApp).
+
+## License
+
+Copyright (C) 2026 Cago2000.
+
+This project is licensed under the **GNU General Public License v3.0** — see the [LICENSE](LICENSE) file for details.

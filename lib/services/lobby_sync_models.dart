@@ -45,6 +45,9 @@ class LobbyControlEvent {
     this.senderId = '',
     this.players,
     this.hidingStation,
+    this.endgameStation,
+    this.endgameStationName,
+    this.endgameBeforeQuestionIds,
     this.hidingEndsAtEpochMs,
     this.roundStartedAtEpochMs,
     this.roundHistory,
@@ -62,6 +65,9 @@ class LobbyControlEvent {
   final String senderId;
   final List<LobbyPlayer>? players;
   final GeoPoint? hidingStation;
+  final GeoPoint? endgameStation;
+  final String? endgameStationName;
+  final Set<String>? endgameBeforeQuestionIds;
   final int? hidingEndsAtEpochMs;
   final int? roundStartedAtEpochMs;
   final List<RoundRecord>? roundHistory;
@@ -84,6 +90,11 @@ class LobbyControlEvent {
         if (players != null)
           'players': players!.map((p) => p.toJson()).toList(),
         if (hidingStation != null) 'hidingStation': hidingStation!.toJson(),
+        if (endgameStation != null) 'endgameStation': endgameStation!.toJson(),
+        if (endgameStationName != null && endgameStationName!.isNotEmpty)
+          'endgameStationName': endgameStationName,
+        if (endgameBeforeQuestionIds != null)
+          'endgameBeforeQuestionIds': endgameBeforeQuestionIds!.toList(),
         if (hidingEndsAtEpochMs != null)
           'hidingEndsAtEpochMs': hidingEndsAtEpochMs,
         if (roundStartedAtEpochMs != null)
@@ -123,6 +134,15 @@ class LobbyControlEvent {
     final hidingStation = rawStation is Map<String, dynamic>
         ? GeoPoint.fromJson(rawStation)
         : null;
+    final rawEndgameStation = json['endgameStation'];
+    final endgameStation = rawEndgameStation is Map<String, dynamic>
+        ? GeoPoint.fromJson(rawEndgameStation)
+        : null;
+    final endgameStationName = json['endgameStationName'] as String?;
+    final rawEndgameBeforeIds = json['endgameBeforeQuestionIds'];
+    final endgameBeforeQuestionIds = rawEndgameBeforeIds is List<dynamic>
+        ? rawEndgameBeforeIds.map((e) => e.toString()).toSet()
+        : null;
     final roundNum = (json['roundNumber'] as num?)?.toInt() ?? 1;
     final hidingEndsAt = (json['hidingEndsAtEpochMs'] as num?)?.toInt();
     final roundStartedAt = (json['roundStartedAtEpochMs'] as num?)?.toInt();
@@ -143,6 +163,9 @@ class LobbyControlEvent {
       senderId: json['senderId'] as String? ?? '',
       players: players,
       hidingStation: hidingStation,
+      endgameStation: endgameStation,
+      endgameStationName: endgameStationName,
+      endgameBeforeQuestionIds: endgameBeforeQuestionIds,
       hidingEndsAtEpochMs: hidingEndsAt,
       roundStartedAtEpochMs: roundStartedAt,
       roundHistory: roundHistory,

@@ -910,6 +910,26 @@ Future<void> showCurseExpiredPopup(
           : 'The timer for "${curse.name}" has expired. You are no longer afflicted by this curse.',
     );
 
+/// Shows an in-app popup to Hiders when Seekers start or end the Endgame.
+Future<void> showEndgameStatusPopup(
+  BuildContext context,
+  EndgameAlert alert,
+) {
+  final accent = Theme.of(context).brightness == Brightness.dark
+      ? Colors.deepOrange.shade300
+      : Colors.deepOrange.shade700;
+  return _showCursePopup(
+    context,
+    icon: alert.isStarted ? Icons.flag_circle : Icons.flag_outlined,
+    iconColor: accent,
+    title: alert.isStarted ? 'Endgame Started' : 'Endgame Ended',
+    curseName: '',
+    detailText: alert.isStarted
+        ? 'Endgame was started at: ${alert.stationName}'
+        : 'Endgame was aborted at: ${alert.stationName}',
+  );
+}
+
 Future<void> _showCursePopup(
   BuildContext context, {
   GameController? controller,
@@ -980,14 +1000,15 @@ Future<void> _showCursePopup(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  curseName,
-                  style: Theme.of(dialogCtx).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                ),
+                if (curseName.isNotEmpty)
+                  Text(
+                    curseName,
+                    style: Theme.of(dialogCtx).textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
                 if (detailText.isNotEmpty) ...[
-                  const SizedBox(height: 8),
+                  if (curseName.isNotEmpty) const SizedBox(height: 8),
                   Text(
                     detailText,
                     key: const Key('curse_popup_description'),

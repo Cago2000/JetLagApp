@@ -1241,6 +1241,69 @@ class LobbySyncService {
     }
   }
 
+  /// Checks whether the Firebase RTDB room node `/rooms/<topic>.json` still
+  /// exists using `?shallow=true` (tiny payload regardless of cached geo data).
+  ///
+  /// Returns:
+  /// - `true` when Firebase confirms the room exists,
+  /// - `false` when Firebase confirms the room was deleted (`null`, `{}`,
+  ///   orphan GPS-only ghost, or HTTP 404),
+  /// - `null` when indeterminate (non-Firebase URL, offline, timeout, rate
+  ///   limit, or server/auth error) so callers never discard local lobbies while
+  ///   offline.
+  Future<bool?> checkFirebaseRoomExists({
+    required String roomCode,
+    required String relayBaseUrl,
+  }) async {
+    final normalizedRoom = normalizeRoomCode(roomCode);
+    if (normalizedRoom.isEmpty || !isFirebaseUrl(relayBaseUrl)) {
+      return null;
+    }
+    try {
+      final baseUri = await _authenticatedFirebaseUri(
+        relayBaseUrl,
+        normalizedRoom,
+      );
+      final shallowUri = baseUri.replace(
+        queryParameters: {
+          ...baseUri.queryParameters,
+          'shallow': 'true',
+        },
+      );
+      final res = await _client
+          .get(shallowUri, headers: await _firebaseHeaders())
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode == 404) {
+        return false;
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        return null;
+      }
+      final body = utf8.decode(res.bodyBytes, allowMalformed: true).trim();
+      if (body.isEmpty || body == 'null' || body == '{}') {
+        return false;
+      }
+      final decoded = jsonDecode(body);
+      if (decoded == null) return false;
+      if (decoded is Map) {
+        if (decoded.isEmpty) return false;
+        const liveRoomKeys = {
+          'setup',
+          'players',
+          'controls',
+          'questions',
+          'cards',
+          'members',
+          'hostUid',
+        };
+        return decoded.keys.any((k) => liveRoomKeys.contains(k));
+      }
+      return true;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Deletes the entire `/rooms/<topic>.json` node from Firebase Realtime
   /// Database once a hosted game has ended.
   Future<LobbyPublishResult> deleteFirebaseRoom({

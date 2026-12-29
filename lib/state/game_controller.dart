@@ -99,6 +99,12 @@ typedef RandomizedQuestionAlert = ({
   TrackedQuestion replacement,
 });
 
+typedef EndgameAlert = ({
+  String eventId,
+  bool isStarted,
+  String stationName,
+});
+
 abstract class _GameControllerBase extends ChangeNotifier {
   _GameControllerBase({
     GameStorageService? storage,
@@ -206,8 +212,11 @@ abstract class _GameControllerBase extends ChangeNotifier {
   final String _lobbyClientId = _uuid.v4();
   int _lobbySessionEpoch = 0;
   String _defaultRelayBaseUrl = GameLobbyState.defaultRelayBaseUrl;
+  String _defaultPlayerName = '';
   bool _draftRelayExplicitlySet = false;
   bool _isSyncingLobby = false;
+  bool _isSyncingActiveLobbies = false;
+  Future<int>? _inFlightActiveLobbiesSync;
   int _manualLobbySyncDepth = 0;
   StreamSubscription<FirebaseRoomStreamEvent>? _firebaseStreamSub;
   String? _firebaseStreamKey;
@@ -297,6 +306,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
   final List<TrackedQuestion> _pendingSeekerVetoAlerts = <TrackedQuestion>[];
   final List<RandomizedQuestionAlert> _pendingSeekerRandomizedAlerts =
       <RandomizedQuestionAlert>[];
+  final List<EndgameAlert> _pendingEndgameAlerts = <EndgameAlert>[];
+  final Set<String> _notifiedEndgameEventIds = <String>{};
+  bool _showEndgameAreaMarking = true;
   final Set<String> _notifiedHiderQuestionIds = <String>{};
   final Set<String> _notifiedSeekerPendingQuestionIds = <String>{};
   final Set<String> _notifiedHeldGpsQuestionIds = <String>{};
@@ -442,6 +454,14 @@ abstract class _GameControllerBase extends ChangeNotifier {
       List.unmodifiable(_pendingSeekerVetoAlerts);
   List<RandomizedQuestionAlert> get pendingSeekerRandomizedAlerts =>
       List.unmodifiable(_pendingSeekerRandomizedAlerts);
+  List<EndgameAlert> get pendingEndgameAlerts =>
+      List.unmodifiable(_pendingEndgameAlerts);
+  bool get isInEndgame => _activeGame.endgameStation != null;
+  bool get showEndgameAreaMarking => _showEndgameAreaMarking;
+  GeoPoint? get effectiveEndgameStationForMap =>
+      _showEndgameAreaMarking ? _activeGame.endgameStation : null;
+  String get endgameStationDisplayName =>
+      _stationNameForEndgame(_activeGame.endgameStation);
   int get vetoTokens => _activeGame.vetoTokens;
   int get randomizeTokens => _activeGame.randomizeTokens;
 
@@ -503,6 +523,19 @@ abstract class _GameControllerBase extends ChangeNotifier {
         ),
       );
       return true;
+    }
+    if (payload.startsWith('endgame:') &&
+        actionId == LocalNotificationService.dismissVetoActionId) {
+      final parsed = GameController.parseEndgameNotificationPayload(payload);
+      if (parsed != null) {
+        dismissEndgameAlert(parsed.eventId);
+        unawaited(
+          _notificationService.cancel(
+            GameController.endgameNotificationId(parsed.eventId),
+          ),
+        );
+        return true;
+      }
     }
     if (!payload.startsWith('pending:')) {
       return false;
@@ -581,6 +614,80 @@ abstract class _GameControllerBase extends ChangeNotifier {
   void dismissSeekerRandomizedAlert(String replacementId) {
     _pendingSeekerRandomizedAlerts
         .removeWhere((a) => a.replacement.id == replacementId);
+  }
+
+  void dismissEndgameAlert(String eventId) {
+    final added = _notifiedEndgameEventIds.add(eventId);
+    _pendingEndgameAlerts.removeWhere((a) => a.eventId == eventId);
+    if (added) {
+      _persistSeenEndgameEventIds();
+    }
+  }
+
+  /// Locally toggles whether the active Endgame hiding-zone clipping is applied
+  /// on the map, letting players inspect the remaining pre-endgame area without
+  /// exiting Endgame.
+  void toggleEndgameAreaMarking([bool? value]) {
+    if (_activeGame.endgameStation == null) return;
+    final next = value ?? !_showEndgameAreaMarking;
+    if (next == _showEndgameAreaMarking) return;
+    _showEndgameAreaMarking = next;
+    _recomputeRegion();
+    _mapOverlayRevision++;
+    notifyListeners();
+  }
+
+  String _stationNameForEndgame(
+    GeoPoint? location, {
+    String? fallbackName,
+  }) {
+    if (location != null) {
+      for (final station in _activeGame.activeStations) {
+        if (GeoMath.haversineMeters(station.location, location) < 1.0) {
+          final trimmed = station.name.trim();
+          if (trimmed.isNotEmpty) return trimmed;
+        }
+      }
+    }
+    final fallback = fallbackName?.trim() ?? '';
+    if (fallback.isNotEmpty) return fallback;
+    return 'Selected Station';
+  }
+
+  bool _emitEndgameAlert({
+    required String eventId,
+    required bool isStarted,
+    required String stationName,
+  }) {
+    if (!_notifiedEndgameEventIds.add(eventId)) return false;
+    _persistSeenEndgameEventIds();
+    final cleanName =
+        stationName.trim().isEmpty ? 'Selected Station' : stationName.trim();
+    if (!_pendingEndgameAlerts.any((a) => a.eventId == eventId)) {
+      _pendingEndgameAlerts.add((
+        eventId: eventId,
+        isStarted: isStarted,
+        stationName: cleanName,
+      ));
+    }
+    unawaited(
+      _notificationService.showPush(
+        id: GameController.endgameNotificationId(eventId),
+        title: isStarted ? 'Endgame Started' : 'Endgame Ended',
+        body: isStarted
+            ? 'Endgame was started at: $cleanName'
+            : 'Endgame was aborted at: $cleanName',
+        ongoing: false,
+        autoCancel: true,
+        includeDismissAction: true,
+        payload: GameController.buildEndgameNotificationPayload(
+          eventId: eventId,
+          isStarted: isStarted,
+          stationName: cleanName,
+        ),
+      ),
+    );
+    return true;
   }
 
   void dismissClearedCurseAlert(String curseId);
@@ -1052,11 +1159,29 @@ abstract class _GameControllerBase extends ChangeNotifier {
       _activeGame.phase == GamePhase.lobby &&
       _activeGame.lobby.hiderPlayers.isNotEmpty;
   bool get isSyncingLobby => _isSyncingLobby;
+  bool get isSyncingActiveLobbies => _isSyncingActiveLobbies;
   bool get isManualSyncingLobby => _manualLobbySyncDepth > 0;
   bool get isFirebaseSecurityActive => _firebaseSecurityService.isAuthenticated;
   FirebaseSecurityService get firebaseSecurityService =>
       _firebaseSecurityService;
   String get defaultRelayBaseUrl => _defaultRelayBaseUrl;
+  String get defaultPlayerName => _defaultPlayerName;
+
+  static bool _isPlaceholderPlayerName(String name) {
+    final clean = name.trim();
+    return clean.isEmpty || clean == 'Player' || clean == 'Host';
+  }
+
+  String get _initialLobbyPlayerName =>
+      _defaultPlayerName.isNotEmpty ? _defaultPlayerName : 'Player';
+
+  String _resolvedDefaultPlayerName(String currentName) {
+    if (_defaultPlayerName.isNotEmpty &&
+        _isPlaceholderPlayerName(currentName)) {
+      return _defaultPlayerName;
+    }
+    return currentName;
+  }
   bool get hasConfiguredRelayUrl =>
       _defaultRelayBaseUrl.trim().isNotEmpty ||
       _activeGame.lobby.relayBaseUrl.trim().isNotEmpty;
@@ -1202,7 +1327,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   Set<String> _ensureValidStationIds() {
     final stations = activeStations;
     final radiusMeters = _activeGame.effectiveHidingZoneRadiusMeters;
-    final endgame = _activeGame.endgameStation;
+    final endgame = effectiveEndgameStationForMap;
     if (_cachedValidStationIds != null &&
         identical(_cachedValidStationAnalysis, _analysis) &&
         identical(_cachedValidStationList, stations) &&
@@ -1241,7 +1366,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     final validIds = _ensureValidStationIds();
     if (validIds.contains(station.id)) return true;
     if (_cachedActiveStationIds?.contains(station.id) ?? false) return false;
-    final endgame = _activeGame.endgameStation;
+    final endgame = effectiveEndgameStationForMap;
     if (endgame != null &&
         GeoMath.haversineMeters(station.location, endgame) >= 1.0) {
       return false;
@@ -1295,12 +1420,19 @@ abstract class _GameControllerBase extends ChangeNotifier {
         _acknowledgedClearedCurseIds.addAll(
           await _storage.loadSeenClearedCurseIds(),
         );
+        _notifiedEndgameEventIds.addAll(
+          await _storage.loadSeenEndgameEventIds(),
+        );
       } catch (_) {
         // Ignore seen-curse cache load errors cleanly.
       }
       final savedRelay = await _storage.loadDefaultRelayUrl();
       if (savedRelay != null && savedRelay.isNotEmpty) {
         _defaultRelayBaseUrl = savedRelay;
+      }
+      final savedDefaultName = await _storage.loadDefaultPlayerName();
+      if (savedDefaultName != null && savedDefaultName.isNotEmpty) {
+        _defaultPlayerName = savedDefaultName;
       }
       try {
         _cachedRegions = List<CachedRegionData>.from(
@@ -1319,7 +1451,10 @@ abstract class _GameControllerBase extends ChangeNotifier {
           name: 'Game 1',
           size: GameSize.medium,
         ).copyWith(
-          lobby: GameLobbyState(relayBaseUrl: _defaultRelayBaseUrl),
+          lobby: GameLobbyState(
+            relayBaseUrl: _defaultRelayBaseUrl,
+            playerName: _initialLobbyPlayerName,
+          ),
         );
         _games = [starter];
         _activeGame = starter;
@@ -1661,8 +1796,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
   Future<void> createGame({
     required String name,
     required GameSize size,
-    int customHidingPeriodMinutes = 60,
-    double customHidingZoneRadiusMeters = 500,
+    int? customHidingPeriodMinutes,
+    double? customHidingZoneRadiusMeters,
   });
   Future<void> deleteGame(String gameId);
   Future<ElevationGrid?> ensureElevationGridLoaded();
@@ -1745,8 +1880,10 @@ abstract class _GameControllerBase extends ChangeNotifier {
         questions: effectiveQuestionsForMap,
         elevationGrid: _activeGame.elevationGrid,
         hidingZoneRadiusMeters: _activeGame.effectiveHidingZoneRadiusMeters,
-        endgameStation: _activeGame.endgameStation,
-        endgameBeforeQuestionIds: _activeGame.endgameBeforeQuestionIds,
+        endgameStation: effectiveEndgameStationForMap,
+        endgameBeforeQuestionIds: effectiveEndgameStationForMap != null
+            ? _activeGame.endgameBeforeQuestionIds
+            : const {},
       );
     } catch (e) {
       debugPrint('Region recompute fallback after geometry error: $e');
@@ -1895,6 +2032,10 @@ abstract class _GameControllerBase extends ChangeNotifier {
   void _persistSeenCurseIds() {
     unawaited(_storage.saveSeenSeekerCurseIds(_notifiedSeekerCurseIds));
     unawaited(_storage.saveSeenClearedCurseIds(_acknowledgedClearedCurseIds));
+  }
+
+  void _persistSeenEndgameEventIds() {
+    unawaited(_storage.saveSeenEndgameEventIds(_notifiedEndgameEventIds));
   }
 
   void _syncForegroundLobbyService(GameLobbyState l, bool needsLobbyPoll) {
@@ -2072,6 +2213,36 @@ class GameController extends _GameControllerBase
 
   static int curseReceivedNotificationId(String curseId) =>
       (curseId.hashCode ^ 0x5A5A) & 0x7fffffff;
+
+  static int endgameNotificationId(String eventId) =>
+      (eventId.hashCode ^ 0x6E64) & 0x7fffffff;
+
+  static String buildEndgameNotificationPayload({
+    required String eventId,
+    required bool isStarted,
+    required String stationName,
+  }) =>
+      'endgame:${isStarted ? 'start' : 'end'}|$eventId|$stationName';
+
+  static EndgameAlert? parseEndgameNotificationPayload(String payload) {
+    if (!payload.startsWith('endgame:')) return null;
+    final raw = payload.substring('endgame:'.length);
+    final firstSep = raw.indexOf('|');
+    if (firstSep < 0) return null;
+    final kind = raw.substring(0, firstSep);
+    final rest = raw.substring(firstSep + 1);
+    final secondSep = rest.indexOf('|');
+    if (secondSep < 0) return null;
+    final eventId = rest.substring(0, secondSep);
+    final stationName = rest.substring(secondSep + 1);
+    if (eventId.isEmpty) return null;
+    return (
+      eventId: eventId,
+      isStarted: kind == 'start',
+      stationName:
+          stationName.trim().isEmpty ? 'Selected Station' : stationName.trim(),
+    );
+  }
 
   static String normalizeRelayUrlInput(String rawUrl) =>
       _GameControllerLobby.normalizeRelayUrlInput(rawUrl);

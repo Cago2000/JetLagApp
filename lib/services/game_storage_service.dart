@@ -10,6 +10,7 @@ class GameStorageService {
   static const String _gamesKey = 'jetlag_saved_games_v1';
   static const String _activeGameIdKey = 'jetlag_active_game_id_v1';
   static const String _defaultRelayUrlKey = 'jetlag_default_relay_url_v1';
+  static const String _defaultPlayerNameKey = 'jetlag_default_player_name_v1';
   static const String _themeModeKey = 'jetlag_theme_mode_v1';
   static const String _recentRegionSearchesKey =
       'jetlag_recent_region_searches_v1';
@@ -17,6 +18,8 @@ class GameStorageService {
       'jetlag_seen_seeker_curse_ids_v1';
   static const String _seenClearedCurseIdsKey =
       'jetlag_seen_cleared_curse_ids_v1';
+  static const String _seenEndgameEventIdsKey =
+      'jetlag_seen_endgame_event_ids_v1';
   static const String _cachedRegionsKey = 'jetlag_cached_regions_v1';
   static const String _backgroundGpsEnabledKey =
       'jetlag_background_gps_enabled_v1';
@@ -48,6 +51,12 @@ class GameStorageService {
 
   Future<void> saveSeenClearedCurseIds(Set<String> ids) =>
       _saveIdSet(_seenClearedCurseIdsKey, ids);
+
+  Future<Set<String>> loadSeenEndgameEventIds() =>
+      _loadIdSet(_seenEndgameEventIdsKey);
+
+  Future<void> saveSeenEndgameEventIds(Set<String> ids) =>
+      _saveIdSet(_seenEndgameEventIdsKey, ids);
 
   Future<List<String>> loadRecentRegionSearches() async {
     final prefs = await SharedPreferences.getInstance();
@@ -177,6 +186,23 @@ class GameStorageService {
       await prefs.remove(_defaultRelayUrlKey);
     } else {
       await prefs.setString(_defaultRelayUrlKey, clean);
+    }
+  }
+
+  Future<String?> loadDefaultPlayerName() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_defaultPlayerNameKey)?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    return raw;
+  }
+
+  Future<void> saveDefaultPlayerName(String name) async {
+    final prefs = await SharedPreferences.getInstance();
+    final clean = name.trim();
+    if (clean.isEmpty) {
+      await prefs.remove(_defaultPlayerNameKey);
+    } else {
+      await prefs.setString(_defaultPlayerNameKey, clean);
     }
   }
 

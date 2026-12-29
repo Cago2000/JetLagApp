@@ -36,18 +36,6 @@ Future<void> showLobbySheet(BuildContext context, GameController controller) {
                 SheetHeaderRow(
                   icon: Icons.groups,
                   title: 'Lobby',
-                  titleTrailing: IconButton(
-                    key: const Key('lobby_game_info_btn'),
-                    tooltip: 'Game Information',
-                    visualDensity: VisualDensity.compact,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 30,
-                      height: 30,
-                    ),
-                    padding: EdgeInsets.zero,
-                    onPressed: () => showGameInfoPopup(context, controller),
-                    icon: const Icon(Icons.info_outline, size: 19),
-                  ),
                   onClose: () => Navigator.of(ctx).pop(),
                 ),
                 const SizedBox(height: 8),
@@ -65,16 +53,96 @@ Future<void> showLobbySheet(BuildContext context, GameController controller) {
   );
 }
 
+class LobbyGameInfoButton extends StatelessWidget {
+  const LobbyGameInfoButton({
+    super.key,
+    required this.controller,
+  });
+
+  final GameController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: OutlinedButton(
+        key: const Key('lobby_game_info_btn'),
+        style: OutlinedButton.styleFrom(
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          foregroundColor:
+              isDark ? Colors.white : Theme.of(context).colorScheme.primary,
+          side: BorderSide(
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.28)
+                : Theme.of(context).colorScheme.outline,
+          ),
+        ),
+        onPressed: () => showGameInfoPopup(context, controller),
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Game Info',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+            SizedBox(width: 6),
+            Icon(Icons.info_outline, size: 17),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Separate game-related panel grouping Team Select and Leaderboard together
+/// on their own card, distinct from Lobby connection settings.
+class LobbyTeamsAndLeaderboardCard extends StatelessWidget {
+  const LobbyTeamsAndLeaderboardCard({
+    super.key,
+    required this.controller,
+  });
+
+  final GameController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      key: const Key('lobby_teams_leaderboard_panel'),
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            LobbyTeamRosterSection(
+              controller: controller,
+              allowRoleSwitch: !controller.isTeamsLocked,
+            ),
+            const SizedBox(height: 12),
+            LobbyRoundHistorySection(controller: controller),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class LobbyPanel extends StatefulWidget {
   const LobbyPanel({
     super.key,
     required this.controller,
     this.embedInCard = true,
+    this.showGameInfoButton = true,
+    this.includeGamePanel = true,
     this.onLeftLobby,
   });
 
   final GameController controller;
   final bool embedInCard;
+  final bool showGameInfoButton;
+  final bool includeGamePanel;
   final VoidCallback? onLeftLobby;
 
   @override
@@ -226,27 +294,6 @@ class _LobbyPanelState extends State<LobbyPanel> {
     );
   }
 
-  Future<void> _confirmEndGame(BuildContext context) async {
-    final rounds = widget.controller.roundHistory.length;
-    final detail = rounds == 0
-        ? 'No completed rounds have been recorded yet. Ending the game will close the lobby.'
-        : 'All players will see the Top ${rounds >= 3 ? 3 : rounds} podium and the lobby will be closed.';
-    final nav = Navigator.of(context);
-    final confirmed = await showConfirmDialog(
-      context: context,
-      icon: Icons.warning_amber_rounded,
-      title: 'End Game?',
-      message: detail,
-      confirmLabel: 'End Game',
-      isDestructive: true,
-    );
-    if (!confirmed || !mounted) return;
-    if (!widget.embedInCard && nav.canPop()) {
-      nav.pop();
-    }
-    await widget.controller.endGameAndDeleteFromRelay();
-  }
-
   Future<void> _confirmEndRound(BuildContext context) async {
     final controller = widget.controller;
     final roundNum = controller.roundNumber;
@@ -367,6 +414,10 @@ class _LobbyPanelState extends State<LobbyPanel> {
     final content = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (widget.showGameInfoButton) ...[
+              LobbyGameInfoButton(controller: controller),
+              const SizedBox(height: 10),
+            ],
             if (isHostMode) ...[
                 Row(
                   children: [
@@ -588,13 +639,6 @@ class _LobbyPanelState extends State<LobbyPanel> {
                       }
                     : null,
               ),
-              const SizedBox(height: 12),
-              LobbyTeamRosterSection(
-                controller: controller,
-                allowRoleSwitch: !controller.isTeamsLocked,
-              ),
-              const SizedBox(height: 12),
-              LobbyRoundHistorySection(controller: controller),
               if (controller.lobbySyncError != null) ...[
                 const SizedBox(height: 8),
                 Text(
@@ -605,30 +649,16 @@ class _LobbyPanelState extends State<LobbyPanel> {
                   ),
                 ),
               ],
-              if (controller.phase == GamePhase.playing) ...[
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: Colors.red.shade700,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 12,
-                      ),
-                    ),
-                    onPressed: () => _confirmEndRound(context),
-                    icon: const Icon(Icons.flag, size: 18),
-                    label: const Text('End round'),
-                  ),
-                ),
-              ],
-              if (lobby.enabled) ...[
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
+          ],
+        );
+
+    final bottomActions = (lobby.enabled || controller.phase == GamePhase.playing)
+        ? Row(
+            children: [
+              if (lobby.enabled)
+                Expanded(
                   child: OutlinedButton.icon(
+                    key: const Key('lobby_leave_btn'),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: isDark
                           ? Colors.orange.shade200
@@ -639,99 +669,128 @@ class _LobbyPanelState extends State<LobbyPanel> {
                             : Colors.orange.shade700.withValues(alpha: 0.6),
                       ),
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
+                        horizontal: 12,
                         vertical: 12,
                       ),
                     ),
                     onPressed: () => _confirmLeaveLobby(context),
                     icon: const Icon(Icons.logout, size: 18),
-                    label: const Text('Leave Lobby'),
-                  ),
-                ),
-              ],
-              if ((isHostMode || !lobby.enabled) &&
-                  controller.phase == GamePhase.lobby &&
-                  (controller.activeGame.roundHistory.isNotEmpty ||
-                      controller.activeGame.roundNumber > 1)) ...[
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context)
-                        .colorScheme
-                        .surfaceContainerHighest
-                        .withValues(alpha: 0.45),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: Theme.of(context).colorScheme.outlineVariant,
+                    label: const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        'Leave Lobby',
+                        maxLines: 1,
+                        softWrap: false,
+                      ),
                     ),
                   ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.flag_outlined,
-                        color: isDark
-                            ? Colors.red.shade300
-                            : Colors.red.shade700,
-                        size: 20,
+                ),
+              if (lobby.enabled && controller.phase == GamePhase.playing)
+                const SizedBox(width: 10),
+              if (controller.phase == GamePhase.playing)
+                Expanded(
+                  child: FilledButton.icon(
+                    key: const Key('lobby_end_round_btn'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.red.shade700,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 12,
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Game Session',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13,
-                                color: Theme.of(context).colorScheme.onSurface,
-                              ),
-                            ),
-                            Text(
-                              'Finish game & show top 3 runs',
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                          ],
-                        ),
+                    ),
+                    onPressed: () => _confirmEndRound(context),
+                    icon: const Icon(Icons.flag, size: 18),
+                    label: const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        'End round',
+                        maxLines: 1,
+                        softWrap: false,
                       ),
-                      const SizedBox(width: 8),
-                      FilledButton(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: Colors.red.shade700,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 10,
-                          ),
-                        ),
-                        onPressed: () => _confirmEndGame(context),
-                        child: const Text('End Game'),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
-              ],
-          ],
-        );
+            ],
+          )
+        : null;
 
     if (!widget.embedInCard) {
       return Padding(
         padding: const EdgeInsets.only(top: 4),
-        child: content,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            content,
+            if (widget.includeGamePanel) ...[
+              const SizedBox(height: 12),
+              Container(
+                key: const Key('lobby_teams_leaderboard_panel'),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? JetLagPalette.navy.withValues(alpha: 0.6)
+                      : Theme.of(context)
+                          .colorScheme
+                          .surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.14)
+                        : Theme.of(context).colorScheme.outlineVariant,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    LobbyTeamRosterSection(
+                      controller: controller,
+                      allowRoleSwitch: !controller.isTeamsLocked,
+                    ),
+                    const SizedBox(height: 12),
+                    LobbyRoundHistorySection(controller: controller),
+                  ],
+                ),
+              ),
+            ],
+            if (bottomActions != null) ...[
+              const SizedBox(height: 12),
+              bottomActions,
+            ],
+          ],
+        ),
       );
     }
 
-    return Card(
+    final lobbyCard = Card(
+      key: const Key('lobby_settings_panel'),
       margin: EdgeInsets.zero,
       child: Padding(
         padding: const EdgeInsets.all(14),
-        child: content,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            content,
+            if (bottomActions != null) ...[
+              const SizedBox(height: 12),
+              bottomActions,
+            ],
+          ],
+        ),
       ),
+    );
+
+    if (!widget.includeGamePanel) {
+      return lobbyCard;
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        lobbyCard,
+        const SizedBox(height: 12),
+        LobbyTeamsAndLeaderboardCard(controller: controller),
+      ],
     );
   }
 }

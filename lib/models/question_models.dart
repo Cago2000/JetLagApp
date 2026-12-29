@@ -96,6 +96,14 @@ enum GameSize {
   final double hidingZoneRadiusMeters;
   final List<double> radarPresetsMeters;
   final List<double> thermometerPresetsMeters;
+
+  /// The three standard scales exposed in Game Setup, each acting as a
+  /// customizable preset (auto-filling hiding time, zone radius & questions).
+  static const List<GameSize> selectablePresets = [
+    GameSize.small,
+    GameSize.medium,
+    GameSize.large,
+  ];
 }
 
 /// Standard landmark categories from the Investigation Book.
@@ -393,6 +401,7 @@ class QuestionCatalogItem {
     required this.minGameSize,
     this.distanceMeters,
     this.measuringCategory,
+    this.photoCategory,
   });
 
   final String key;
@@ -402,6 +411,7 @@ class QuestionCatalogItem {
   final GameSize minGameSize;
   final double? distanceMeters;
   final MeasuringCategory? measuringCategory;
+  final PhotoCategory? photoCategory;
 
   /// Human-readable size availability tag matching lifack.ch rules.
   String get sizeAvailabilityLabel => switch (minGameSize) {
@@ -659,6 +669,7 @@ class QuestionCatalog {
           GameSize.custom => 'Custom',
         },
         minGameSize: p.minGameSize,
+        photoCategory: p,
       ),
   ]);
 

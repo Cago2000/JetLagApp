@@ -256,6 +256,21 @@ class QuestionHistoryTab extends StatelessWidget {
                   },
                 ),
               ],
+              if (controller.isInEndgame)
+                _EndgameFixedSection(
+                  stationName: controller.endgameStationDisplayName,
+                  radiusLabel: GeoMath.formatMeters(
+                    controller.activeGame.effectiveHidingZoneRadiusMeters,
+                  ),
+                  isAreaMarkingVisible: controller.showEndgameAreaMarking,
+                  onToggleAreaMarking: (val) =>
+                      controller.toggleEndgameAreaMarking(val),
+                  onLocateOnMap: onLocateOnMap != null &&
+                          controller.activeGame.endgameStation != null
+                      ? () =>
+                          onLocateOnMap!(controller.activeGame.endgameStation!)
+                      : null,
+                ),
               Expanded(
                 child: questions.isEmpty
                     ? Center(
@@ -315,6 +330,124 @@ class QuestionHistoryTab extends StatelessWidget {
               )
             : buildContent(context);
       },
+    );
+  }
+}
+
+class _EndgameFixedSection extends StatelessWidget {
+  const _EndgameFixedSection({
+    required this.stationName,
+    required this.radiusLabel,
+    required this.isAreaMarkingVisible,
+    required this.onToggleAreaMarking,
+    this.onLocateOnMap,
+  });
+
+  final String stationName;
+  final String radiusLabel;
+  final bool isAreaMarkingVisible;
+  final ValueChanged<bool> onToggleAreaMarking;
+  final VoidCallback? onLocateOnMap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final accent =
+        isDark ? Colors.deepOrange.shade300 : Colors.deepOrange.shade700;
+    final contentOpacity = isAreaMarkingVisible ? 1.0 : 0.52;
+    return Padding(
+      key: const Key('questions_endgame_fixed_section'),
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: Card(
+        margin: EdgeInsets.zero,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(
+            color: isAreaMarkingVisible
+                ? accent.withValues(alpha: isDark ? 0.52 : 0.38)
+                : theme.colorScheme.outlineVariant,
+          ),
+        ),
+        child: IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                width: 4,
+                color: accent.withValues(alpha: contentOpacity),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
+                  child: Row(
+                    children: [
+                      Opacity(
+                        opacity: contentOpacity,
+                        child: CircleAvatar(
+                          radius: 18,
+                          backgroundColor: accent.withValues(alpha: 0.16),
+                          foregroundColor: accent,
+                          child: const Icon(Icons.flag_circle, size: 20),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Opacity(
+                          opacity: contentOpacity,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Endgame',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              const SizedBox(height: 1),
+                              Text(
+                                '$stationName  •  $radiusLabel',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (onLocateOnMap != null)
+                        IconButton(
+                          key: const Key('questions_endgame_locate_btn'),
+                          tooltip: 'Locate Endgame station on map',
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 34,
+                            height: 34,
+                          ),
+                          padding: EdgeInsets.zero,
+                          onPressed: onLocateOnMap,
+                          icon: const Icon(Icons.my_location, size: 18),
+                        ),
+                      Switch(
+                        key: const Key('questions_endgame_area_switch'),
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        value: isAreaMarkingVisible,
+                        onChanged: onToggleAreaMarking,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

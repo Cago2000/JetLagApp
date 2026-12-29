@@ -936,26 +936,57 @@ mixin _GameControllerRegions on _GameControllerBase {
 
   /// Starts Seeker endgame at [stationLocation], de-eliminating all area
   /// inside that station's hiding zone circle while keeping subsequent
-  /// endgame questions able to narrow the circle down.
+  /// endgame questions able to narrow the circle down. Syncs to both teams
+  /// and emits a popup + push notification.
   Future<void> startEndgameAtStation(GeoPoint stationLocation) async {
     if (_activeGame.role != PlayerRole.seeker) return;
+    final stationName = _stationNameForEndgame(stationLocation);
+    final beforeQuestionIds = {
+      for (final q in _activeGame.questions) q.id,
+    };
+    final ts = _nextMonotonicControlTs();
+    final eventId = _uuid.v4();
+    _showEndgameAreaMarking = true;
+    if (_notifiedEndgameEventIds.add(eventId)) {
+      _persistSeenEndgameEventIds();
+    }
     await _updateActiveGame(
       _activeGame.copyWith(
         endgameStation: stationLocation,
-        endgameBeforeQuestionIds: {
-          for (final q in _activeGame.questions) q.id,
-        },
+        endgameBeforeQuestionIds: beforeQuestionIds,
       ),
       recompute: true,
     );
     notifyListeners();
+    await _publishOrQueueControlEvent(
+      LobbyControlEvent(
+        action: 'endgame_started',
+        phase: _activeGame.phase,
+        roundNumber: _activeGame.roundNumber,
+        ts: ts,
+        eventId: eventId,
+        senderId: localPlayerId,
+        endgameStation: stationLocation,
+        endgameStationName: stationName,
+        endgameBeforeQuestionIds: beforeQuestionIds,
+      ),
+    );
   }
 
   /// Exits active endgame mode and re-applies full question history.
+  /// Syncs to both teams and emits a popup + push notification.
   Future<void> clearEndgame() async {
+    if (_activeGame.role != PlayerRole.seeker) return;
     if (_activeGame.endgameStation == null &&
         _activeGame.endgameBeforeQuestionIds.isEmpty) {
       return;
+    }
+    final prevStationName = _stationNameForEndgame(_activeGame.endgameStation);
+    final ts = _nextMonotonicControlTs();
+    final eventId = _uuid.v4();
+    _showEndgameAreaMarking = true;
+    if (_notifiedEndgameEventIds.add(eventId)) {
+      _persistSeenEndgameEventIds();
     }
     await _updateActiveGame(
       _activeGame.copyWith(
@@ -965,6 +996,17 @@ mixin _GameControllerRegions on _GameControllerBase {
       recompute: true,
     );
     notifyListeners();
+    await _publishOrQueueControlEvent(
+      LobbyControlEvent(
+        action: 'endgame_cleared',
+        phase: _activeGame.phase,
+        roundNumber: _activeGame.roundNumber,
+        ts: ts,
+        eventId: eventId,
+        senderId: localPlayerId,
+        endgameStationName: prevStationName,
+      ),
+    );
   }
 
   /// Clears any unsubmitted Radar center/radius preview from the map.

@@ -258,7 +258,7 @@ class CountdownTimerState {
 }
 
 class JetLagGame {
-  const JetLagGame({
+  JetLagGame({
     required this.id,
     required this.name,
     required this.updatedAt,
@@ -292,10 +292,10 @@ class JetLagGame {
     this.railTracks = const [],
     this.elevationGrid,
     this.cachedLandmarks = const {},
-      this.lobby = const GameLobbyState(),
-    this.customHidingPeriodMinutes = 60,
-    this.customHidingZoneRadiusMeters = 500,
-    this.disabledQuestionKeys = const {},
+    this.lobby = const GameLobbyState(),
+    int? customHidingPeriodMinutes,
+    double? customHidingZoneRadiusMeters,
+    Set<String>? disabledQuestionKeys,
     this.customQuestionCosts = const {},
     this.expertModeEnabled = false,
     this.undoQuestionHistory = const [],
@@ -305,7 +305,12 @@ class JetLagGame {
     this.roundHistory = const [],
     this.vetoTokens = 0,
     this.randomizeTokens = 0,
-  });
+  })  : customHidingPeriodMinutes =
+            customHidingPeriodMinutes ?? size.hidingPeriodMinutes,
+        customHidingZoneRadiusMeters =
+            customHidingZoneRadiusMeters ?? size.hidingZoneRadiusMeters,
+        disabledQuestionKeys = disabledQuestionKeys ??
+            QuestionCatalog.disabledKeysForPreset(size);
 
   final String id;
   final String name;
@@ -354,16 +359,13 @@ class JetLagGame {
   final Map<String, List<LandmarkPin>> cachedLandmarks;
   final GameLobbyState lobby;
 
-  int get effectiveHidingPeriodMinutes => size == GameSize.custom
-      ? (customHidingPeriodMinutes < 1 ? 1 : customHidingPeriodMinutes)
-      : size.hidingPeriodMinutes;
+  int get effectiveHidingPeriodMinutes =>
+      customHidingPeriodMinutes < 1 ? 1 : customHidingPeriodMinutes;
 
-  double get effectiveHidingZoneRadiusMeters => size == GameSize.custom
-      ? (customHidingZoneRadiusMeters < 50 ? 50 : customHidingZoneRadiusMeters)
-      : size.hidingZoneRadiusMeters;
+  double get effectiveHidingZoneRadiusMeters =>
+      customHidingZoneRadiusMeters < 50 ? 50 : customHidingZoneRadiusMeters;
 
   int effectiveBaseDrawCount(QuestionType type) {
-    if (size != GameSize.custom) return type.baseDrawCount;
     final custom = customQuestionCosts[type.name];
     if (custom == null) return type.baseDrawCount;
     return custom.drawCount.clamp(1, 50);
@@ -371,7 +373,6 @@ class JetLagGame {
 
   int effectiveBaseKeepCount(QuestionType type) {
     final draw = effectiveBaseDrawCount(type);
-    if (size != GameSize.custom) return type.baseKeepCount;
     final custom = customQuestionCosts[type.name];
     if (custom == null) return type.baseKeepCount;
     return custom.keepCount.clamp(0, draw);
@@ -484,11 +485,7 @@ class JetLagGame {
         key == TrackedQuestion.cityMatchingCostKey()) {
       return false;
     }
-    return QuestionCatalog.isKeyEnabledForSize(
-      key,
-      size,
-      disabledKeys: disabledQuestionKeys,
-    );
+    return !disabledQuestionKeys.contains(key);
   }
 
   List<double> get enabledRadarPresetsMeters => [
@@ -638,24 +635,25 @@ class JetLagGame {
     required String id,
     String name = 'New Hide & Seek Game',
     GameSize size = GameSize.medium,
-    int customHidingPeriodMinutes = 60,
-    double customHidingZoneRadiusMeters = 500,
+    int? customHidingPeriodMinutes,
+    double? customHidingZoneRadiusMeters,
+    Set<String>? disabledQuestionKeys,
   }) {
-    final safeCustomMinutes =
-        customHidingPeriodMinutes < 1 ? 1 : customHidingPeriodMinutes;
-    final safeCustomRadius =
-        customHidingZoneRadiusMeters < 50 ? 50.0 : customHidingZoneRadiusMeters;
-    final effectiveMinutes = size == GameSize.custom
-        ? safeCustomMinutes
-        : size.hidingPeriodMinutes;
-    final hidingSeconds = effectiveMinutes * 60;
+    final safeMinutes =
+        (customHidingPeriodMinutes ?? size.hidingPeriodMinutes).clamp(1, 10080);
+    final safeRadius =
+        (customHidingZoneRadiusMeters ?? size.hidingZoneRadiusMeters)
+            .clamp(50.0, 50000.0);
+    final hidingSeconds = safeMinutes * 60;
     return JetLagGame(
       id: id,
       name: name,
       updatedAt: DateTime.now(),
       size: size,
-      customHidingPeriodMinutes: safeCustomMinutes,
-      customHidingZoneRadiusMeters: safeCustomRadius,
+      customHidingPeriodMinutes: safeMinutes,
+      customHidingZoneRadiusMeters: safeRadius,
+      disabledQuestionKeys:
+          disabledQuestionKeys ?? QuestionCatalog.disabledKeysForPreset(size),
       role: PlayerRole.seeker,
       gameAreaPoints: const [],
       questions: const [],
@@ -920,10 +918,10 @@ class JetLagGame {
         'name': name,
         'updatedAt': updatedAt.toIso8601String(),
         'size': size.name,
+        'unifiedScalePresets': true,
         'customHidingPeriodMinutes': customHidingPeriodMinutes,
         'customHidingZoneRadiusMeters': customHidingZoneRadiusMeters,
-        if (disabledQuestionKeys.isNotEmpty)
-          'disabledQuestionKeys': disabledQuestionKeys.toList(),
+        'disabledQuestionKeys': disabledQuestionKeys.toList(),
         if (customQuestionCosts.isNotEmpty)
           'customQuestionCosts': customQuestionCosts.map(
             (k, v) => MapEntry(k, v.toJson()),
@@ -1014,24 +1012,35 @@ class JetLagGame {
           )
         : (setupComplete ? GamePhase.playing : GamePhase.setup);
     final rawRound = json['roundNumber'] as int? ?? 1;
+    final parsedSize = GameSize.values.firstWhere(
+      (s) => s.name == json['size'],
+      orElse: () => GameSize.medium,
+    );
+    final hasUnifiedPresets =
+        json['unifiedScalePresets'] == true || parsedSize == GameSize.custom;
+    final parsedHidingMinutes = hasUnifiedPresets
+        ? ((json['customHidingPeriodMinutes'] as num?)?.toInt() ??
+                parsedSize.hidingPeriodMinutes)
+            .clamp(1, 10080)
+        : parsedSize.hidingPeriodMinutes;
+    final parsedHidingRadius = hasUnifiedPresets
+        ? ((json['customHidingZoneRadiusMeters'] as num?)?.toDouble() ??
+                parsedSize.hidingZoneRadiusMeters)
+            .clamp(50.0, 50000.0)
+        : parsedSize.hidingZoneRadiusMeters;
+    final parsedDisabledKeys = hasUnifiedPresets
+        ? (json['disabledQuestionKeys'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString())
+            .toSet()
+        : QuestionCatalog.disabledKeysForPreset(parsedSize);
     return JetLagGame(
       id: json['id'] as String,
       name: json['name'] as String,
       updatedAt: DateTime.parse(json['updatedAt'] as String),
-      size: GameSize.values.firstWhere(
-        (s) => s.name == json['size'],
-        orElse: () => GameSize.medium,
-      ),
-      customHidingPeriodMinutes:
-          ((json['customHidingPeriodMinutes'] as num?)?.toInt() ?? 60)
-              .clamp(1, 10080),
-      customHidingZoneRadiusMeters:
-          ((json['customHidingZoneRadiusMeters'] as num?)?.toDouble() ?? 500.0)
-              .clamp(50.0, 50000.0),
-      disabledQuestionKeys:
-          (json['disabledQuestionKeys'] as List<dynamic>? ?? const [])
-              .map((e) => e.toString())
-              .toSet(),
+      size: parsedSize,
+      customHidingPeriodMinutes: parsedHidingMinutes,
+      customHidingZoneRadiusMeters: parsedHidingRadius,
+      disabledQuestionKeys: parsedDisabledKeys,
       customQuestionCosts: _parseCustomQuestionCosts(
         json['customQuestionCosts'],
       ),

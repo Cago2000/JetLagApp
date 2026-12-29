@@ -139,21 +139,19 @@ void main() {
     expect(find.text('Polygon'), findsNothing);
     expectSingleLineText(tester, find.text('Find'));
 
-    // Scroll to Step 2 (Game Scale) and verify all 4 GameSize segments stay single-line
+    // Scroll to Step 2 (Game Scale) and verify Small/Medium/Large segments stay single-line (no Custom scale)
     await tester.scrollUntilVisible(
-      find.text('Custom'),
+      find.text('Large'),
       200,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
-    for (final s in GameSize.values) {
+    expect(find.text('Custom'), findsNothing);
+    for (final s in GameSize.selectablePresets) {
       expectSingleLineText(tester, find.text(s.label));
     }
 
-    // Switch to Custom size and verify button stays single-line
-    await tester.tap(find.text('Custom'));
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
+    // Configure Questions button is visible for every scale and stays single-line
     await tester.scrollUntilVisible(
       find.textContaining('Configure Questions'),
       200,
@@ -762,9 +760,10 @@ void main() {
         matching: find.byType(Scrollable),
       ),
     );
-    customScrollable.position.jumpTo(customScrollable.position.maxScrollExtent);
-    await tester.pump();
-    customScrollable.position.jumpTo(customScrollable.position.maxScrollExtent);
+    for (var i = 0; i < 4; i++) {
+      customScrollable.position.jumpTo(customScrollable.position.maxScrollExtent);
+      await tester.pump();
+    }
     await tester.pumpAndSettle();
     final lastCustomCard = find
         .descendant(
