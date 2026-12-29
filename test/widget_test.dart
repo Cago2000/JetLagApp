@@ -572,9 +572,23 @@ void main() {
     // Lock setup -> Lobby -> assign Hider -> Start Game -> Hiding Timer -> Select train station Hiding Zone -> switch to Seeker via debug
     await tester.tap(find.text('Open Lobby'));
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Join Hiders'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Join Hiders'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Start Game'));
+    await tester.pumpAndSettle();
+    expect(find.text('Start Game?'), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Start Game'),
+      ),
+    );
     await tester.pump();
     expect(controller.phase, GamePhase.hiding);
     await controller.completeHidingTimerNow();
@@ -1826,29 +1840,37 @@ void main() {
     expect(controller.lobby.enabled, isTrue);
     expect(controller.lobby.isHost, isTrue);
 
-    // Custom Game Size reveals Hiding Time (min) and Hiding Zone Radius (m) right below it
+    // Hiding Time (min) and Hiding Zone Radius (m) appear for every scale,
+    // auto-inserting preset values when switching Small/Medium/Large (no Custom scale).
     await tester.scrollUntilVisible(
-      find.text('Custom'),
+      find.text('Large'),
       200,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
-    expect(find.text('Hiding Time'), findsNothing);
-    expect(find.text('Hiding Zone Radius'), findsNothing);
-    await tester.tap(find.text('Custom'));
-    await tester.pumpAndSettle();
+    expect(find.text('Custom'), findsNothing);
     expect(find.text('Hiding Time'), findsOneWidget);
     expect(find.text('Hiding Zone Radius'), findsOneWidget);
+    await tester.tap(find.text('Large'));
+    await tester.pumpAndSettle();
+    expect(controller.activeGame.size, GameSize.large);
+    expect(controller.activeGame.effectiveHidingPeriodMinutes, 180);
+    expect(controller.activeGame.effectiveHidingZoneRadiusMeters, 1000);
+    await tester.tap(find.text('Small'));
+    await tester.pumpAndSettle();
+    expect(controller.activeGame.size, GameSize.small);
+    expect(controller.activeGame.effectiveHidingPeriodMinutes, 30);
+    expect(controller.activeGame.effectiveHidingZoneRadiusMeters, 500);
     await tester.enterText(
-      find.widgetWithText(TextField, 'Hiding Time'),
+      find.byKey(const Key('setup_hiding_time_field')),
       '45',
     );
     await tester.enterText(
-      find.widgetWithText(TextField, 'Hiding Zone Radius'),
+      find.byKey(const Key('setup_hiding_zone_radius_field')),
       '750',
     );
     await tester.pumpAndSettle();
-    expect(controller.activeGame.size, GameSize.custom);
+    expect(controller.activeGame.size, GameSize.small);
     expect(controller.activeGame.effectiveHidingPeriodMinutes, 45);
     expect(controller.activeGame.effectiveHidingZoneRadiusMeters, 750);
 
@@ -1884,12 +1906,18 @@ void main() {
     expect(find.byIcon(Icons.qr_code_2), findsOneWidget);
     expect(find.text('Multiplayer Lobby & 2-Group GPS'), findsNothing);
     expect(find.text('Host & Publish'), findsNothing);
-    expect(find.text('Hider Team (0)'), findsOneWidget);
-    expect(find.text('Seeker Team (1)'), findsOneWidget);
     expect(find.byTooltip('Generate New Room Code'), findsOneWidget);
     expect(find.text('Start Game'), findsOneWidget);
 
-    // Pick Hider so at least 1 Hider is in the roster, then Start Game
+    // Pick Hider inside the separate Teams & Leaderboard panel, then Start Game
+    await tester.scrollUntilVisible(
+      find.text('Join Hiders'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Hider Team (0)'), findsOneWidget);
+    expect(find.text('Seeker Team (1)'), findsOneWidget);
     await tester.tap(find.text('Join Hiders'));
     await tester.pumpAndSettle();
     expect(find.text('Hider Team (1)'), findsOneWidget);
@@ -1907,6 +1935,20 @@ void main() {
       Colors.red.shade700,
     );
     await tester.tap(find.text('Start Game'));
+    await tester.pumpAndSettle();
+    expect(find.text('Start Game?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(controller.phase, GamePhase.lobby);
+
+    await tester.tap(find.text('Start Game'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Start Game'),
+      ),
+    );
     await tester.pump();
     expect(controller.phase, GamePhase.hiding);
     expect(controller.isTeamsLocked, isTrue);
@@ -2070,12 +2112,13 @@ void main() {
     expect(find.text('Round Over'), findsNothing);
     expect(find.text('End round'), findsNothing);
 
-    // Seekers and Hiders both see End round inside the Lobby sheet during active play
+    // Seekers and Hiders both see side-by-side Leave Lobby (left) and End round (right) stretching to the middle
     await controller.setRole(PlayerRole.seeker, forceDebug: true);
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Lobby & Group GPS'));
     await tester.pumpAndSettle();
-    final endRoundBtn = find.text('End round');
+    final endRoundBtn = find.byKey(const Key('lobby_end_round_btn'));
+    final leaveBtn = find.byKey(const Key('lobby_leave_btn'));
     await tester.scrollUntilVisible(
       endRoundBtn,
       200,
@@ -2083,6 +2126,14 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(endRoundBtn, findsOneWidget);
+    expect(leaveBtn, findsOneWidget);
+    expect(find.text('End round'), findsOneWidget);
+    expect(find.text('Leave Lobby'), findsOneWidget);
+    final leaveRect = tester.getRect(leaveBtn);
+    final endRoundRect = tester.getRect(endRoundBtn);
+    expect(leaveRect.left, lessThan(endRoundRect.left));
+    expect((leaveRect.width - endRoundRect.width).abs(), lessThan(2));
+    expect((leaveRect.center.dy - endRoundRect.center.dy).abs(), lessThan(4));
 
     // Switch to Hider -> still sees End round, Cancel stays in Round 1, Confirm opens Add time bonus
     await controller.setRole(PlayerRole.hider, forceDebug: true);
@@ -2456,25 +2507,14 @@ void main() {
     await tester.tap(find.text('Host Lobby'));
     await tester.pumpAndSettle();
 
-    // Small / Medium / Large do NOT show Configure Questions button on Game Setup
-    expect(find.textContaining('Configure Questions'), findsNothing);
-    expect(find.text('80.0 km (50 mi)'), findsNothing);
-
-    // Select Custom -> Configure Questions button appears, but question toggles stay off main page
-    await tester.scrollUntilVisible(
-      find.text('Custom'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Custom'));
-    await tester.pumpAndSettle();
+    // Configure Questions button is shown for every scale (Small/Medium/Large), no Custom scale
     await tester.scrollUntilVisible(
       find.textContaining('Configure Questions'),
       200,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
+    expect(find.text('Custom'), findsNothing);
     expect(find.textContaining('Configure Questions'), findsOneWidget);
     expect(find.text('80.0 km (50 mi)'), findsNothing);
 
@@ -2490,6 +2530,15 @@ void main() {
     await tester.tap(find.text('Small Preset'));
     await tester.pumpAndSettle();
     expect(controller.activeGame.enabledThermometerPresetsMeters, [800, 5000]);
+
+    // Verify Photo question requirements are explained in Configure Questions
+    await tester.scrollUntilVisible(
+      find.text(PhotoCategory.aTree.label),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(PhotoCategory.aTree.specification), findsOneWidget);
 
     // Disable Measuring category entirely via its master switch
     await controller.setCustomQuestionTypeEnabled(QuestionType.measuring, false);
@@ -4452,18 +4501,100 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // End Game panel appears in Lobby between rounds with updated description (and no GPS control in Lobby)
+    // Between rounds: End Game (with distinct stop icon) and Start Round X sit side-by-side
+    // stretching evenly to the middle, while Leave Lobby remains available in Lobby.
+    final endGameBtn = find.byKey(const Key('lobby_end_game_btn'));
+    final startRoundBtn = find.byKey(const Key('lobby_start_round_btn'));
     final endGameFinder = find.text('End Game');
+    expect(find.text('GPS'), findsNothing);
+    expect(endGameBtn, findsOneWidget);
+    expect(startRoundBtn, findsOneWidget);
+    expect(endGameFinder, findsOneWidget);
+    expect(
+      find.descendant(
+        of: endGameBtn,
+        matching: find.byIcon(Icons.stop_circle_outlined),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: endGameBtn,
+        matching: find.byIcon(Icons.flag),
+      ),
+      findsNothing,
+    );
+    final endGameRect = tester.getRect(endGameBtn);
+    final startRoundRect = tester.getRect(startRoundBtn);
+    expect(endGameRect.left, lessThan(startRoundRect.left));
+    expect((endGameRect.width - startRoundRect.width).abs(), lessThan(2));
+    expect(
+      (endGameRect.center.dy - startRoundRect.center.dy).abs(),
+      lessThan(4),
+    );
+    // Top Game Info panel shows "Round X" (not "RX") plus HIDING TIME, ZONE RADIUS (under AREA), and EXPERT (under STATIONS)
+    expect(find.text('Round ${controller.roundNumber}'), findsOneWidget);
+    expect(find.text('R${controller.roundNumber}'), findsNothing);
+    expect(find.text('HIDING TIME'), findsOneWidget);
+    expect(find.text('ZONE RADIUS'), findsOneWidget);
+    expect(find.text('EXPERT'), findsOneWidget);
+    expect(
+      (tester.getCenter(find.text('ZONE RADIUS')).dx -
+              tester.getCenter(find.text('AREA')).dx)
+          .abs(),
+      lessThan(20),
+    );
+    expect(
+      tester.getCenter(find.text('ZONE RADIUS')).dx,
+      lessThan(tester.getCenter(find.text('EXPERT')).dx),
+    );
+
+    // Lobby settings panel sits separate from Team Select & Leaderboard panel
+    final lobbySettingsPanel = find.byKey(const Key('lobby_settings_panel'));
+    expect(lobbySettingsPanel, findsOneWidget);
+    final leaveBetweenRounds = find.byKey(const Key('lobby_leave_btn'));
     await tester.scrollUntilVisible(
-      endGameFinder,
+      leaveBetweenRounds,
       200,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
-    expect(find.text('GPS'), findsNothing);
-    expect(find.text('Game Session'), findsOneWidget);
-    expect(find.text('Finish game & show top 3 runs'), findsOneWidget);
-    expect(endGameFinder, findsOneWidget);
+    expect(leaveBetweenRounds, findsOneWidget);
+    expect(
+      find.descendant(
+        of: lobbySettingsPanel,
+        matching: leaveBetweenRounds,
+      ),
+      findsOneWidget,
+    );
+
+    // Team Select and Leaderboard sit together on their own panel separate from Lobby settings
+    final gamePanel = find.byKey(const Key('lobby_teams_leaderboard_panel'));
+    await tester.scrollUntilVisible(
+      gamePanel,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(gamePanel, findsOneWidget);
+    expect(
+      find.descendant(
+        of: gamePanel,
+        matching: find.byType(LobbyTeamRosterSection),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: gamePanel,
+        matching: find.byType(LobbyRoundHistorySection),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: gamePanel, matching: find.text('Room Code')),
+      findsNothing,
+    );
 
     // Tapping End Game shows safety confirmation dialog without mentioning Firebase; Cancel stays in Lobby
     await tester.tap(endGameFinder);
@@ -4548,16 +4679,7 @@ void main() {
     await tester.tap(find.text('Host Lobby'));
     await tester.pumpAndSettle();
 
-    // Switch to Custom Game and toggle Expert Mode ON
-    await tester.scrollUntilVisible(
-      find.text('Custom'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Custom'));
-    await tester.pumpAndSettle();
-
+    // Toggle Expert Mode ON directly on Medium scale (no Custom scale needed)
     final expertSwitch = find.byKey(const Key('expert_mode_switch'));
     await tester.scrollUntilVisible(
       expertSwitch,
@@ -5464,7 +5586,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final leaveFinder = find.text('Leave Lobby');
+    final leaveFinder = find.byKey(const Key('lobby_leave_btn'));
     await tester.scrollUntilVisible(
       leaveFinder,
       200,
@@ -5472,6 +5594,7 @@ void main() {
     );
     await tester.ensureVisible(leaveFinder);
     await tester.pumpAndSettle();
+    expect(find.text('Leave Lobby'), findsOneWidget);
     await tester.tap(leaveFinder);
     await tester.pumpAndSettle();
     expect(find.text('Leave Lobby?'), findsOneWidget);
@@ -5489,7 +5612,7 @@ void main() {
     expect(find.textContaining('Resume:'), findsNothing);
     guestCtrl.dispose();
 
-    // Host also sees Leave Lobby button alongside End Game in Lobby room
+    // Host also sees icon-only Leave Lobby button at bottom-left in Lobby room
     SharedPreferences.setMockInitialValues({});
     final hostCtrl = GameController(locationService: _FakeLocationService());
     await hostCtrl.initialize();
@@ -5521,7 +5644,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final hostLeaveBtn = find.text('Leave Lobby');
+    final hostLeaveBtn = find.byKey(const Key('lobby_leave_btn'));
     await tester.scrollUntilVisible(
       hostLeaveBtn,
       200,
@@ -5529,17 +5652,13 @@ void main() {
     );
     await tester.ensureVisible(hostLeaveBtn);
     await tester.pumpAndSettle();
-    // Host sees wider Leave Lobby button without "Current Lobby" text, and End Game is hidden before Round 1 starts
+    // Host sees expanded Leave Lobby button with text, and End Game is hidden before Round 1 starts
     expect(hostLeaveBtn, findsOneWidget);
+    expect(find.text('Leave Lobby'), findsOneWidget);
     expect(find.text('Current Lobby'), findsNothing);
     expect(find.text('Leave while keeping this room active.'), findsNothing);
     expect(find.text('End Game'), findsNothing);
-    expect(
-      tester.getSize(
-        find.ancestor(of: hostLeaveBtn, matching: find.byType(OutlinedButton)),
-      ).width,
-      greaterThan(220),
-    );
+    expect(tester.getSize(hostLeaveBtn).width, greaterThan(220));
 
     await tester.tap(hostLeaveBtn);
     await tester.pumpAndSettle();
@@ -5720,6 +5839,7 @@ void main() {
     await tester.tap(find.text('Start endgame'));
     await tester.pumpAndSettle();
 
+    expect(find.text('Endgame Started!'), findsNothing);
     expect(controller.activeGame.endgameStation, stationLoc);
     // Everything outside the 500m endgame circle is eliminated, all other stations invalid,
     // and previously eliminated area inside the endgame circle is restored.
@@ -5837,6 +5957,7 @@ void main() {
     );
     await tester.tap(find.text('Exit endgame'));
     await tester.pumpAndSettle();
+    expect(find.text('Endgame Ended'), findsNothing);
     expect(controller.activeGame.endgameStation, isNull);
 
     controller.dispose();
@@ -7350,6 +7471,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Default Sync Server'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       expect(find.text('Default Sync Server'), findsOneWidget);
       expect(find.text('Sync Server'), findsNothing);
 
@@ -8381,7 +8508,7 @@ void main() {
       final controller = GameController(locationService: _FakeLocationService());
       await controller.initialize();
 
-      // 1. Main Menu bottom-left displays version v1.6
+      // 1. Main Menu bottom-left displays current version v1.7
       await tester.pumpWidget(
         JetLagApp(
           controller: controller,
@@ -8391,7 +8518,7 @@ void main() {
       await tester.pumpAndSettle();
       final versionFinder = find.byKey(const Key('main_menu_version_label'));
       expect(versionFinder, findsOneWidget);
-      expect(find.text('v1.6'), findsOneWidget);
+      expect(find.text('v1.7'), findsOneWidget);
       final menuSize = tester.getSize(find.byType(Scaffold).first);
       final versionRect = tester.getRect(versionFinder);
       expect(versionRect.left, lessThan(menuSize.width * 0.25));
@@ -8420,15 +8547,41 @@ void main() {
       await tester.pumpAndSettle();
       final gameInfoBtn = find.byKey(const Key('lobby_game_info_btn'));
       expect(gameInfoBtn, findsOneWidget);
-      final lobbyTitleRect = tester.getRect(find.text('Lobby').first);
-      final infoIconRect = tester.getRect(gameInfoBtn);
-      expect(infoIconRect.left, greaterThanOrEqualTo(lobbyTitleRect.right));
+      expect(
+        find.descendant(of: gameInfoBtn, matching: find.text('Game Info')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: gameInfoBtn,
+          matching: find.byIcon(Icons.info_outline),
+        ),
+        findsOneWidget,
+      );
+      final gameNameRect = tester.getRect(find.text(controller.activeGame.name).first);
+      final infoBtnRect = tester.getRect(gameInfoBtn);
+      final scaleLabelRect = tester.getRect(find.text('SCALE').first);
+      expect(infoBtnRect.top, greaterThanOrEqualTo(gameNameRect.bottom));
+      expect(infoBtnRect.bottom, lessThanOrEqualTo(scaleLabelRect.top));
       await tester.tap(gameInfoBtn);
       await tester.pumpAndSettle();
       final infoSheet = find.byKey(const Key('game_info_popup_sheet'));
       expect(infoSheet, findsOneWidget);
       expect(find.descendant(of: infoSheet, matching: find.text('Game Information')), findsOneWidget);
       expect(find.descendant(of: infoSheet, matching: find.text('1 station')), findsOneWidget);
+      expect(find.descendant(of: infoSheet, matching: find.text('Enabled Questions')), findsOneWidget);
+      // Expand Photo category inside Game Information and verify photo requirements are explained
+      final photoTile = find.byKey(const Key('game_info_questions_photo'));
+      await tester.ensureVisible(photoTile);
+      await tester.tap(photoTile);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: infoSheet,
+          matching: find.text(PhotoCategory.aTree.specification),
+        ),
+        findsOneWidget,
+      );
       await tester.tap(find.byTooltip('Close'));
       await tester.pumpAndSettle();
 

@@ -317,6 +317,9 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
       _controller.onAppPaused();
     } else if (state == AppLifecycleState.resumed) {
       _controller.onAppResumed();
+      if (_showingHome) {
+        unawaited(_controller.syncActiveLobbiesWithFirebase());
+      }
       unawaited(() async {
         final fromLobbyNotif =
             await BackgroundLobbyService.consumeLaunchedFromLobbyNotification();
@@ -500,11 +503,32 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
       return;
     }
     if (actionId == LocalNotificationService.dismissVetoActionId &&
-        (payload.startsWith('vetoed:') || payload.startsWith('cleared:'))) {
+        (payload.startsWith('vetoed:') ||
+            payload.startsWith('cleared:') ||
+            payload.startsWith('endgame:'))) {
       await _controller.handleNotificationAction(
         payload: payload,
         actionId: actionId,
       );
+      return;
+    }
+    if (payload.startsWith('endgame:')) {
+      final parsed = GameController.parseEndgameNotificationPayload(payload);
+      if (parsed != null && !_showingAlertPopup) {
+        if (_showingHome) {
+          setState(() => _showingHome = false);
+        }
+        _selectTab(0);
+        _controller.dismissEndgameAlert(parsed.eventId);
+        _scheduleAlertPopup(
+          (navCtx) => showEndgameStatusPopup(navCtx, parsed),
+        );
+        return;
+      }
+      _selectTab(0);
+      if (_showingHome) {
+        setState(() => _showingHome = false);
+      }
       return;
     }
     if (payload.startsWith('cleared:')) {
@@ -635,8 +659,18 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
     if (!mounted ||
         !_controller.isInitialized ||
         _showingHome ||
-        _controller.activeGame.phase != GamePhase.playing ||
         _showingAlertPopup) {
+      return;
+    }
+    final endgameAlert = _controller.pendingEndgameAlerts.firstOrNull;
+    if (endgameAlert != null) {
+      _controller.dismissEndgameAlert(endgameAlert.eventId);
+      _scheduleAlertPopup(
+        (ctx) => showEndgameStatusPopup(ctx, endgameAlert),
+      );
+      return;
+    }
+    if (_controller.activeGame.phase != GamePhase.playing) {
       return;
     }
     if (_controller.activeGame.role == PlayerRole.seeker) {

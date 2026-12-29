@@ -410,6 +410,42 @@ mixin _GameControllerLobby on _GameControllerBase {
     return res;
   }
 
+  /// Persists the user's default player name in Settings so hosting or joining
+  /// lobbies autofills to it without overwriting locked or active rounds.
+  Future<void> setDefaultPlayerName(String rawName) async {
+    final trimmed = rawName.trim();
+    final cleaned = trimmed.length > 32 ? trimmed.substring(0, 32) : trimmed;
+    if (cleaned == _defaultPlayerName) return;
+    final previous = _defaultPlayerName;
+    _defaultPlayerName = cleaned;
+    await _storage.saveDefaultPlayerName(cleaned);
+    final nextSlotName = _initialLobbyPlayerName;
+    bool shouldUpdateSlot(JetLagGame g) =>
+        g.phase == GamePhase.setup &&
+        !g.isSetupComplete &&
+        (_GameControllerBase._isPlaceholderPlayerName(g.lobby.playerName) ||
+            (previous.isNotEmpty && g.lobby.playerName.trim() == previous));
+    _games = _games.map((g) {
+      if (shouldUpdateSlot(g)) {
+        return g.copyWith(
+          lobby: g.lobby.copyWith(playerName: nextSlotName),
+        );
+      }
+      return g;
+    }).toList();
+    if (shouldUpdateSlot(_activeGame)) {
+      await _updateActiveGame(
+        _activeGame.copyWith(
+          lobby: _activeGame.lobby.copyWith(playerName: nextSlotName),
+        ),
+        recompute: false,
+      );
+    } else {
+      await _persist();
+    }
+    notifyListeners();
+  }
+
   /// Persists the user's default Firebase Database URL in Settings so newly
   /// created lobbies autofill to it. Never overwrites already-opened, joined,
   /// or in-progress lobbies.
@@ -470,6 +506,7 @@ mixin _GameControllerLobby on _GameControllerBase {
       enabled: true,
       isHost: true,
       roomCode: code,
+      playerName: _resolvedDefaultPlayerName(_activeGame.lobby.playerName),
       relayBaseUrl: effectiveRelay,
       liveSyncEnabled: true,
     );
@@ -593,6 +630,11 @@ mixin _GameControllerLobby on _GameControllerBase {
     if (hadRunningGame && cleanCode.isNotEmpty) {
       _stashedRunningGameId = previousGameId;
       final cleanName = playerName?.trim();
+      final effectiveName = (cleanName != null && cleanName.isNotEmpty)
+          ? cleanName
+          : (_defaultPlayerName.isNotEmpty
+              ? _defaultPlayerName
+              : _activeGame.lobby.playerName);
       final temp = JetLagGame.createDefault(
         id: _uuid.v4(),
         name: 'Joined Hide & Seek Game',
@@ -602,9 +644,7 @@ mixin _GameControllerLobby on _GameControllerBase {
         lobby: GameLobbyState(
           enabled: true,
           isHost: false,
-          playerName: (cleanName != null && cleanName.isNotEmpty)
-              ? cleanName
-              : _activeGame.lobby.playerName,
+          playerName: effectiveName,
           relayBaseUrl: effectiveRelay?.trim().isNotEmpty == true
               ? LobbySyncService.normalizeRelayUrl(effectiveRelay!)
               : _defaultRelayBaseUrl,
@@ -620,10 +660,14 @@ mixin _GameControllerLobby on _GameControllerBase {
       _syncLobbyTicker();
       notifyListeners();
     } else {
+      final cleanName = playerName?.trim();
+      final effectiveName = (cleanName != null && cleanName.isNotEmpty)
+          ? cleanName
+          : _resolvedDefaultPlayerName(_activeGame.lobby.playerName);
       await updateLobbyConfig(
         enabled: true,
         isHost: false,
-        playerName: playerName,
+        playerName: effectiveName,
         relayBaseUrl: effectiveRelay,
       );
     }
@@ -789,6 +833,149 @@ mixin _GameControllerLobby on _GameControllerBase {
         );
   }
 
+  /// Verifies all Firebase-backed active lobbies cached on this device against
+  /// Firebase Realtime Database and prunes any rooms that were deleted remotely
+  /// (for instance via Firebase Console, room eviction, or host End Game).
+  ///
+  /// Never removes lobbies when offline or when a request fails; only removes
+  /// lobbies Firebase affirmatively confirms no longer exist, and never writes
+  /// `player_left` back into deleted rooms.
+  Future<int> syncActiveLobbiesWithFirebase() {
+    final existing = _inFlightActiveLobbiesSync;
+    if (existing != null) return existing;
+    final future = _performSyncActiveLobbiesWithFirebase();
+    _inFlightActiveLobbiesSync = future;
+    future.whenComplete(() {
+      if (identical(_inFlightActiveLobbiesSync, future)) {
+        _inFlightActiveLobbiesSync = null;
+      }
+    });
+    return future;
+  }
+
+  Future<int> _performSyncActiveLobbiesWithFirebase() async {
+    final candidates = activeLobbyGames.where((g) {
+      final l = g.lobby;
+      return l.liveSyncEnabled &&
+          LobbySyncService.normalizeRoomCode(l.roomCode).isNotEmpty &&
+          LobbySyncService.isFirebaseUrl(l.relayBaseUrl);
+    }).toList();
+    if (candidates.isEmpty) return 0;
+
+    _isSyncingActiveLobbies = true;
+    notifyListeners();
+    try {
+      final results = await Future.wait(
+        candidates.map(
+          (g) => _lobbySyncService
+              .checkFirebaseRoomExists(
+                roomCode: g.lobby.roomCode,
+                relayBaseUrl: g.lobby.relayBaseUrl,
+              )
+              .then((exists) => (gameId: g.id, exists: exists)),
+        ),
+      );
+      if (_isDisposed) return 0;
+
+      final deletedIds = <String>{
+        for (final r in results)
+          if (r.exists == false) r.gameId,
+      };
+      if (deletedIds.isEmpty) return 0;
+
+      // Only remove games that are still present in _games.
+      final actualDeletedIds = <String>{
+        for (final g in _games)
+          if (deletedIds.contains(g.id)) g.id,
+      };
+      if (actualDeletedIds.isEmpty) return 0;
+
+      if (actualDeletedIds.contains(_activeGame.id)) {
+        _lobbySessionEpoch++;
+        final leavingGame = _activeGame;
+        await _stopBackgroundLocationTracking();
+        _resetLobbySyncStateForNewSession();
+        _hasPendingSetupPublish = false;
+        _hasPendingPresencePublish = false;
+        _hiderPreviewPendingQuestionIds.clear();
+        for (final c in _activeGame.activeCurses) {
+          if (c.hasTimer) {
+            unawaited(
+              _notificationService.cancel(
+                GameController.curseReceivedNotificationId(c.id),
+              ),
+            );
+          }
+        }
+        _pendingClearedCurseAlerts.clear();
+        _pendingExpiredCurseAlerts.clear();
+        _pendingSeekerCurseAlerts.clear();
+        _pendingSeekerAnswerAlerts.clear();
+        _pendingHiderAnswerAlerts.clear();
+        _pendingSeekerVetoAlerts.clear();
+        _notifiedSeekerVetoIds.clear();
+        _dismissedVetoPopupIds.clear();
+        _pendingSeekerRandomizedAlerts.clear();
+        _notifiedSeekerRandomizedIds.clear();
+        _pendingEndgameAlerts.clear();
+        _showEndgameAreaMarking = true;
+        _armedPushActionByQuestion.clear();
+        for (final id in _activePendingNotificationIds.keys.toList()) {
+          _cancelPendingQuestionNotification(id);
+        }
+        unawaited(_notificationService.cancelAll());
+        unawaited(BackgroundLobbyService.stop());
+
+        final clean = JetLagGame.createDefault(
+          id: _uuid.v4(),
+          name: 'Game 1',
+          size: leavingGame.size,
+          customHidingPeriodMinutes: leavingGame.customHidingPeriodMinutes,
+          customHidingZoneRadiusMeters:
+              leavingGame.customHidingZoneRadiusMeters,
+        ).copyWith(
+          lobby: GameLobbyState(
+          relayBaseUrl: _defaultRelayBaseUrl,
+          playerName: _initialLobbyPlayerName,
+        ),
+        );
+        _stashedRunningGameId = null;
+        _draftHostGameId = null;
+        _draftJoinGameId = null;
+        _games = [
+          clean,
+          for (final g in _games)
+            if (!actualDeletedIds.contains(g.id)) g,
+        ];
+        _activeGame = clean;
+        clearQuestionDrafts();
+        _recomputeRegion();
+        _lastForegroundSyncSignature = null;
+        _syncTicker();
+        _syncLobbyTicker();
+      } else {
+        _games =
+            _games.where((g) => !actualDeletedIds.contains(g.id)).toList();
+        if (_stashedRunningGameId != null &&
+            actualDeletedIds.contains(_stashedRunningGameId)) {
+          _stashedRunningGameId = null;
+        }
+        _syncLobbyTicker();
+        if (!_shouldRunBackgroundLocationTracking) {
+          await _stopBackgroundLocationTracking();
+        }
+      }
+      if (_isDisposed) return actualDeletedIds.length;
+      await _persist();
+      return actualDeletedIds.length;
+    } finally {
+      _isSyncingActiveLobbies = false;
+      if (!_isDisposed) {
+        notifyListeners();
+      }
+    }
+  }
+
   /// Leaves any active lobby stored on this device by its [gameId].
   /// If [gameId] is the currently open game, delegates to [leaveLobby];
   /// otherwise notifies the room (removing presence and transferring host if
@@ -845,6 +1032,8 @@ mixin _GameControllerLobby on _GameControllerBase {
     _dismissedVetoPopupIds.clear();
     _pendingSeekerRandomizedAlerts.clear();
     _notifiedSeekerRandomizedIds.clear();
+    _pendingEndgameAlerts.clear();
+    _showEndgameAreaMarking = true;
     _armedPushActionByQuestion.clear();
     for (final id in _activePendingNotificationIds.keys.toList()) {
       _cancelPendingQuestionNotification(id);
@@ -1664,6 +1853,13 @@ mixin _GameControllerLobby on _GameControllerBase {
     var nextSetupComplete = _activeGame.isSetupComplete;
     var nextHidingStation = _activeGame.hidingStation;
     var clearHidingStation = false;
+    final prevEndgameStation = _activeGame.endgameStation;
+    var nextEndgameStation = _activeGame.endgameStation;
+    var clearEndgame = false;
+    Set<String>? nextEndgameBeforeQuestionIds;
+    var endgameChanged = false;
+    final pendingRemoteEndgameAlerts = <EndgameAlert>[];
+    final batchEndgameEventIds = <String>{};
     var resetRoundLocalCollections = false;
     var nextRoundHistory = _activeGame.roundHistory;
     var nextQuestions = _activeGame.questions;
@@ -1741,6 +1937,54 @@ mixin _GameControllerLobby on _GameControllerBase {
         }
         continue;
       }
+      if (control.action == 'endgame_started' ||
+          control.action == 'endgame_cleared') {
+        batchEndgameEventIds.add(control.effectiveEventId);
+        if (nextPhase != GamePhase.gameOver &&
+            control.roundNumber == nextRoundNumber) {
+          if (control.action == 'endgame_started' &&
+              control.endgameStation != null) {
+            nextEndgameStation = control.endgameStation;
+            clearEndgame = false;
+            nextEndgameBeforeQuestionIds = control.endgameBeforeQuestionIds ??
+                {for (final q in nextQuestions) q.id};
+            _showEndgameAreaMarking = true;
+            endgameChanged = true;
+            if (!suppressHistoricalResolvedNotifications &&
+                !forceReplayOwnControls &&
+                !_notifiedEndgameEventIds.contains(control.effectiveEventId)) {
+              pendingRemoteEndgameAlerts.add((
+                eventId: control.effectiveEventId,
+                isStarted: true,
+                stationName: _stationNameForEndgame(
+                  control.endgameStation,
+                  fallbackName: control.endgameStationName,
+                ),
+              ));
+            }
+          } else if (control.action == 'endgame_cleared') {
+            final clearedName = _stationNameForEndgame(
+              nextEndgameStation,
+              fallbackName: control.endgameStationName,
+            );
+            nextEndgameStation = null;
+            clearEndgame = true;
+            nextEndgameBeforeQuestionIds = const {};
+            _showEndgameAreaMarking = true;
+            endgameChanged = true;
+            if (!suppressHistoricalResolvedNotifications &&
+                !forceReplayOwnControls &&
+                !_notifiedEndgameEventIds.contains(control.effectiveEventId)) {
+              pendingRemoteEndgameAlerts.add((
+                eventId: control.effectiveEventId,
+                isStarted: false,
+                stationName: clearedName,
+              ));
+            }
+          }
+        }
+        continue;
+      }
       // Never allow historical events from earlier rounds/phases (e.g. a
       // previous round's round_over from another device when this device's own
       // newer start_game/zone_selected events were skipped after app restart)
@@ -1811,6 +2055,10 @@ mixin _GameControllerLobby on _GameControllerBase {
         }
         nextHidingStation = null;
         clearHidingStation = true;
+        nextEndgameStation = null;
+        clearEndgame = true;
+        nextEndgameBeforeQuestionIds = const {};
+        pendingRemoteEndgameAlerts.clear();
         resetRoundLocalCollections = true;
         nextQuestions = const <TrackedQuestion>[];
         nextCards = const <HiderCard>[];
@@ -1974,6 +2222,10 @@ mixin _GameControllerLobby on _GameControllerBase {
         _hasPendingCardsPublish = false;
         _cardsRetryTimer?.cancel();
         _pendingControlEvent = null;
+        nextEndgameStation = null;
+        clearEndgame = true;
+        nextEndgameBeforeQuestionIds = const {};
+        pendingRemoteEndgameAlerts.clear();
         _resetLocalRoundStateForSync(control.ts);
       } else {
         nextPhase = control.phase;
@@ -2028,6 +2280,8 @@ mixin _GameControllerLobby on _GameControllerBase {
           roundNumber: _activeGame.roundNumber,
           roundHistory: _activeGame.roundHistory,
           hidingStation: _activeGame.hidingStation,
+          endgameStation: _activeGame.endgameStation,
+          endgameBeforeQuestionIds: _activeGame.endgameBeforeQuestionIds,
           hidingTimer: _activeGame.hidingTimer,
           questionTimer: _activeGame.questionTimer,
           runElapsedSeconds: _activeGame.runElapsedSeconds,
@@ -2138,6 +2392,7 @@ mixin _GameControllerLobby on _GameControllerBase {
         nextSetupComplete != _activeGame.isSetupComplete ||
         questionsChanged ||
         cardsChanged ||
+        endgameChanged ||
         forceRecompute ||
         resetRoundLocalCollections ||
         clearHidingStation ||
@@ -2164,9 +2419,12 @@ mixin _GameControllerLobby on _GameControllerBase {
         roundNumber: nextRoundNumber,
         hidingStation: nextHidingStation,
         clearHidingStation: clearHidingStation,
-        clearEndgame: resetRoundLocalCollections,
-        endgameBeforeQuestionIds:
-            resetRoundLocalCollections ? const {} : null,
+        endgameStation:
+            (resetRoundLocalCollections || clearEndgame) ? null : nextEndgameStation,
+        clearEndgame: resetRoundLocalCollections || clearEndgame,
+        endgameBeforeQuestionIds: resetRoundLocalCollections
+            ? const {}
+            : nextEndgameBeforeQuestionIds,
         lobby: nextLobby,
         questions: nextQuestions,
         undoQuestionHistory: resetRoundLocalCollections ? const [] : null,
@@ -2184,9 +2442,56 @@ mixin _GameControllerLobby on _GameControllerBase {
         randomizeTokens: resetRoundLocalCollections ? 0 : null,
         roundHistory: nextRoundHistory,
       ),
-      recompute: forceRecompute || questionsChanged || shouldRecomputeForPreview,
+      recompute: forceRecompute ||
+          questionsChanged ||
+          endgameChanged ||
+          shouldRecomputeForPreview,
       persist: shouldPersistPoll,
     );
+    var emittedEndgameAlert = false;
+    var seenEndgameIdsChanged = false;
+    final finalEndgameStation = (resetRoundLocalCollections || clearEndgame)
+        ? null
+        : nextEndgameStation;
+    final endgameStateActuallyChanged = switch ((
+      prevEndgameStation,
+      finalEndgameStation,
+    )) {
+      (null, null) => false,
+      (final GeoPoint a, final GeoPoint b) =>
+        GeoMath.haversineMeters(a, b) >= 1.0,
+      _ => true,
+    };
+    final latestEndgameAlert = pendingRemoteEndgameAlerts.isNotEmpty
+        ? pendingRemoteEndgameAlerts.last
+        : null;
+    for (final id in batchEndgameEventIds) {
+      if (latestEndgameAlert != null && id == latestEndgameAlert.eventId) {
+        continue;
+      }
+      if (_notifiedEndgameEventIds.add(id)) {
+        seenEndgameIdsChanged = true;
+      }
+    }
+    if (latestEndgameAlert != null) {
+      if (nextRole == PlayerRole.hider && endgameStateActuallyChanged) {
+        if (_emitEndgameAlert(
+          eventId: latestEndgameAlert.eventId,
+          isStarted: latestEndgameAlert.isStarted,
+          stationName: latestEndgameAlert.stationName,
+        )) {
+          emittedEndgameAlert = true;
+        }
+      } else if (_notifiedEndgameEventIds.add(latestEndgameAlert.eventId)) {
+        seenEndgameIdsChanged = true;
+      }
+    }
+    if (seenEndgameIdsChanged) {
+      _persistSeenEndgameEventIds();
+    }
+    if (emittedEndgameAlert) {
+      notifyListeners();
+    }
     if (questionsChanged) {
       if (suppressHistoricalResolvedNotifications) {
         for (final q in nextQuestions) {
@@ -2353,6 +2658,8 @@ mixin _GameControllerLobby on _GameControllerBase {
     _dismissedVetoPopupIds.clear();
     _pendingSeekerRandomizedAlerts.clear();
     _notifiedSeekerRandomizedIds.clear();
+    _pendingEndgameAlerts.clear();
+    _showEndgameAreaMarking = true;
     _armedPushActionByQuestion.clear();
     _resetDraftToolsForSync();
   }

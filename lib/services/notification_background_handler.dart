@@ -79,7 +79,9 @@ Future<void> jetLagNotificationTapBackground(
               LocalNotificationService.confirmRandomizeQuestionActionId ||
           actionId == LocalNotificationService.cancelPowerupActionId);
   final isVetoDismissAction = payload != null &&
-      (payload.startsWith('vetoed:') || payload.startsWith('cleared:')) &&
+      (payload.startsWith('vetoed:') ||
+          payload.startsWith('cleared:') ||
+          payload.startsWith('endgame:')) &&
       actionId == LocalNotificationService.dismissVetoActionId;
   if ((!isPendingAction && !isVetoDismissAction) || actionId == null) {
     return;
@@ -125,6 +127,13 @@ Future<void> jetLagNotificationTapBackground(
         await notifService.cancel(
           GameController.curseReceivedNotificationId('cleared:$cId'),
         );
+      } else if (payload.startsWith('endgame:')) {
+        final parsed = GameController.parseEndgameNotificationPayload(payload);
+        if (parsed != null) {
+          await notifService.cancel(
+            GameController.endgameNotificationId(parsed.eventId),
+          );
+        }
       } else {
         final qId = payload.substring('vetoed:'.length);
         await notifService.cancel(

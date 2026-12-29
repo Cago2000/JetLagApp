@@ -106,6 +106,36 @@ Future<void> showStationDetailSheet(
               ),
               const SizedBox(height: 14),
               if (controller.activeGame.role == PlayerRole.hider) ...[
+                if (isEndgameHere)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.flag_circle,
+                          size: 18,
+                          color: Colors.deepOrange.shade600,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Active Endgame Zone ($radiusLabel)',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(sheetCtx)
+                                .textTheme
+                                .labelLarge
+                                ?.copyWith(
+                                  color: Theme.of(sheetCtx).brightness ==
+                                          Brightness.dark
+                                      ? Colors.deepOrange.shade200
+                                      : Colors.deepOrange.shade800,
+                                ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 if (controller.phase == GamePhase.playing) ...[
                   if (controller.activeGame.hidingStation == station.location)
                     Padding(

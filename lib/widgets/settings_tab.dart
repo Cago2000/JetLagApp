@@ -44,6 +44,8 @@ class SettingsTab extends StatelessWidget {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
               children: [
+              DefaultNameSettingsCard(controller: controller),
+              const SizedBox(height: 12),
               AppearanceSettingsCard(controller: controller),
               if (!designOnly) ...[
                 const SizedBox(height: 12),
@@ -578,6 +580,127 @@ class _SyncServerSettingsCardState extends State<SyncServerSettingsCard> {
                   icon: const Icon(Icons.save_outlined, size: 18),
                   label: const Text('Save URL'),
                 ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return isJetLag
+        ? Theme(
+            data: jetLagDarkBlueTheme(context),
+            child: Builder(builder: buildCard),
+          )
+        : buildCard(context);
+  }
+}
+
+/// Default player name card placed at the top of Settings so hosting or
+/// joining lobbies automatically prefills the user's preferred name.
+class DefaultNameSettingsCard extends StatefulWidget {
+  const DefaultNameSettingsCard({super.key, required this.controller});
+
+  final GameController controller;
+
+  @override
+  State<DefaultNameSettingsCard> createState() =>
+      _DefaultNameSettingsCardState();
+}
+
+class _DefaultNameSettingsCardState extends State<DefaultNameSettingsCard> {
+  late final TextEditingController _nameController;
+  late final FocusNode _focusNode;
+  String _lastSyncedName = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _lastSyncedName = widget.controller.defaultPlayerName;
+    _nameController = TextEditingController(text: _lastSyncedName);
+    _focusNode = FocusNode();
+  }
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveName(String raw) async {
+    await widget.controller.setDefaultPlayerName(raw);
+    if (!mounted) return;
+    _lastSyncedName = widget.controller.defaultPlayerName;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = widget.controller;
+    final currentSaved = controller.defaultPlayerName;
+    if (currentSaved != _lastSyncedName && !_focusNode.hasFocus) {
+      _lastSyncedName = currentSaved;
+      _nameController.text = currentSaved;
+    }
+
+    final isJetLag = controller.themeMode == AppThemeMode.jetLag;
+    Widget buildCard(BuildContext panelCtx) {
+      final theme = Theme.of(panelCtx);
+      final accent = isJetLag ? Colors.white : theme.colorScheme.primary;
+      return Card(
+        color: isJetLag ? jetLagNavyColor : null,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.person_outline, color: accent),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Default Name',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: isJetLag ? Colors.white : null,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                key: const Key('settings_default_name_field'),
+                controller: _nameController,
+                focusNode: _focusNode,
+                maxLength: 32,
+                style: isJetLag ? const TextStyle(color: Colors.white) : null,
+                decoration: InputDecoration(
+                  labelText: 'Player Name',
+                  hintText: 'e.g. Alex (used when hosting or joining)',
+                  counterText: '',
+                  border: const OutlineInputBorder(),
+                  isDense: true,
+                  suffixIcon: _nameController.text.isNotEmpty
+                      ? IconButton(
+                          tooltip: 'Clear name',
+                          icon: const Icon(Icons.clear, size: 18),
+                          onPressed: () {
+                            _nameController.clear();
+                            _saveName('');
+                            setState(() {});
+                          },
+                        )
+                      : null,
+                ),
+                onChanged: (val) {
+                  setState(() {});
+                  _saveName(val);
+                },
+                onSubmitted: _saveName,
               ),
             ],
           ),

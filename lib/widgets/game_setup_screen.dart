@@ -135,6 +135,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
   final MapController _previewMapController = MapController();
 
   String _trackedGameId = '';
+  GameSize _trackedGameSize = GameSize.medium;
   String _lastSyncedDefaultRelay = '';
   String? _relayUrlError;
   bool _previewMapReady = false;
@@ -176,11 +177,12 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
     _relayUrlController = TextEditingController(text: initialRelay);
     _relayFieldHasText = initialRelay.isNotEmpty;
     _trackedGameId = widget.controller.activeGame.id;
+    _trackedGameSize = widget.controller.activeGame.size;
     _customHidingMinController = TextEditingController(
-      text: '${widget.controller.activeGame.customHidingPeriodMinutes}',
+      text: '${widget.controller.activeGame.effectiveHidingPeriodMinutes}',
     );
     _customZoneRadiusMetersController = TextEditingController(
-      text: widget.controller.activeGame.customHidingZoneRadiusMeters
+      text: widget.controller.activeGame.effectiveHidingZoneRadiusMeters
           .toStringAsFixed(0),
     );
     widget.controller.addListener(_onControllerChanged);
@@ -202,6 +204,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
     final currentDefault = widget.controller.defaultRelayBaseUrl;
     if (game.id != _trackedGameId) {
       _trackedGameId = game.id;
+      _trackedGameSize = game.size;
       _nameController.text = game.name;
       final nextRelay = game.lobby.relayBaseUrl.trim().isNotEmpty
           ? game.lobby.relayBaseUrl.trim()
@@ -209,15 +212,23 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
       _relayUrlController.text = nextRelay;
       _lastSyncedDefaultRelay = currentDefault;
       _relayUrlError = null;
-      _customHidingMinController.text = '${game.customHidingPeriodMinutes}';
+      _customHidingMinController.text = '${game.effectiveHidingPeriodMinutes}';
       _customZoneRadiusMetersController.text =
-          game.customHidingZoneRadiusMeters.toStringAsFixed(0);
+          game.effectiveHidingZoneRadiusMeters.toStringAsFixed(0);
       _loadTrainStations = true;
-    } else if (currentDefault != _lastSyncedDefaultRelay &&
-        _relayUrlController.text.trim() == _lastSyncedDefaultRelay) {
-      _lastSyncedDefaultRelay = currentDefault;
-      _relayUrlController.text = currentDefault;
-      _relayUrlError = null;
+    } else {
+      if (game.size != _trackedGameSize) {
+        _trackedGameSize = game.size;
+        _customHidingMinController.text = '${game.effectiveHidingPeriodMinutes}';
+        _customZoneRadiusMetersController.text =
+            game.effectiveHidingZoneRadiusMeters.toStringAsFixed(0);
+      }
+      if (currentDefault != _lastSyncedDefaultRelay &&
+          _relayUrlController.text.trim() == _lastSyncedDefaultRelay) {
+        _lastSyncedDefaultRelay = currentDefault;
+        _relayUrlController.text = currentDefault;
+        _relayUrlError = null;
+      }
     }
     _fitPreviewIfReady();
   }
@@ -638,7 +649,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                       showSelectedIcon: false,
                       style: _segmentedButtonStyle(cs, isDark: isDark),
                       segments: [
-                        for (final s in GameSize.values)
+                        for (final s in GameSize.selectablePresets)
                           ButtonSegment(
                             value: s,
                             label: FittedBox(
@@ -651,113 +662,125 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                             ),
                           ),
                       ],
-                      selected: {game.size},
-                      onSelectionChanged: (sel) =>
-                          widget.controller.setGameSize(sel.first),
+                      selected: {
+                        game.size == GameSize.custom
+                            ? GameSize.medium
+                            : game.size,
+                      },
+                      onSelectionChanged: (sel) async {
+                        final chosen = sel.first;
+                        await widget.controller.setGameSize(chosen);
+                        if (!mounted) return;
+                        _trackedGameSize = chosen;
+                        _customHidingMinController.text =
+                            '${chosen.hidingPeriodMinutes}';
+                        _customZoneRadiusMetersController.text =
+                            chosen.hidingZoneRadiusMeters.toStringAsFixed(0);
+                      },
                     ),
-                    if (game.size == GameSize.custom) ...[
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            flex: 2,
-                            child: TextField(
-                              controller: _customHidingMinController,
-                              keyboardType: TextInputType.number,
-                              style: fieldStyle,
-                              decoration: InputDecoration(
-                                labelText: 'Hiding Time',
-                                suffixText: 'min',
-                                suffixStyle: isDark
-                                    ? const TextStyle(color: Color(0xFFD1D5DB))
-                                    : null,
-                                filled: isDark,
-                                fillColor: fieldFill,
-                                border: const OutlineInputBorder(),
-                                isDense: true,
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 12,
-                                ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 2,
+                          child: TextField(
+                            key: const Key('setup_hiding_time_field'),
+                            controller: _customHidingMinController,
+                            keyboardType: TextInputType.number,
+                            style: fieldStyle,
+                            decoration: InputDecoration(
+                              labelText: 'Hiding Time',
+                              suffixText: 'min',
+                              suffixStyle: isDark
+                                  ? const TextStyle(color: Color(0xFFD1D5DB))
+                                  : null,
+                              filled: isDark,
+                              fillColor: fieldFill,
+                              border: const OutlineInputBorder(),
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 12,
                               ),
-                              onChanged: (val) {
-                                final parsed = int.tryParse(val.trim());
-                                if (parsed != null && parsed >= 1) {
-                                  widget.controller.setCustomGameSizeSettings(
-                                    hidingMinutes: parsed,
-                                  );
-                                }
-                              },
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            flex: 3,
-                            child: TextField(
-                              controller: _customZoneRadiusMetersController,
-                              keyboardType: TextInputType.number,
-                              style: fieldStyle,
-                              decoration: InputDecoration(
-                                labelText: 'Hiding Zone Radius',
-                                suffixText: 'm',
-                                suffixStyle: isDark
-                                    ? const TextStyle(color: Color(0xFFD1D5DB))
-                                    : null,
-                                filled: isDark,
-                                fillColor: fieldFill,
-                                border: const OutlineInputBorder(),
-                                isDense: true,
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 12,
-                                ),
-                              ),
-                              onChanged: (val) {
-                                final parsed = double.tryParse(
-                                  val.trim().replaceAll(',', '.'),
+                            onChanged: (val) {
+                              final parsed = int.tryParse(val.trim());
+                              if (parsed != null && parsed >= 1) {
+                                widget.controller.setCustomGameSizeSettings(
+                                  hidingMinutes: parsed,
                                 );
-                                if (parsed != null && parsed >= 50) {
-                                  widget.controller.setCustomGameSizeSettings(
-                                    hidingZoneRadiusMeters: parsed,
-                                  );
-                                }
-                              },
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: isDark ? Colors.white : cs.primary,
-                          backgroundColor:
-                              isDark ? jetLagLightBlueTagColor : null,
-                          side: BorderSide(
-                            color: isDark
-                                ? const Color(0xFF4E6D92)
-                                : cs.primary,
+                              }
+                            },
                           ),
                         ),
-                        onPressed: () {
-                          Navigator.of(pageCtx).push<void>(
-                            MaterialPageRoute(
-                              builder: (_) => CustomQuestionsScreen(
-                                controller: widget.controller,
+                        const SizedBox(width: 8),
+                        Expanded(
+                          flex: 3,
+                          child: TextField(
+                            key: const Key('setup_hiding_zone_radius_field'),
+                            controller: _customZoneRadiusMetersController,
+                            keyboardType: TextInputType.number,
+                            style: fieldStyle,
+                            decoration: InputDecoration(
+                              labelText: 'Hiding Zone Radius',
+                              suffixText: 'm',
+                              suffixStyle: isDark
+                                  ? const TextStyle(color: Color(0xFFD1D5DB))
+                                  : null,
+                              filled: isDark,
+                              fillColor: fieldFill,
+                              border: const OutlineInputBorder(),
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 12,
                               ),
                             ),
-                          );
-                        },
-                        icon: const Icon(Icons.checklist, size: 18),
-                        label: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            'Configure Questions (${game.enabledQuestionCount}/${game.availableCatalogItems.length} enabled)',
-                            maxLines: 1,
-                            softWrap: false,
+                            onChanged: (val) {
+                              final parsed = double.tryParse(
+                                val.trim().replaceAll(',', '.'),
+                              );
+                              if (parsed != null && parsed >= 50) {
+                                widget.controller.setCustomGameSizeSettings(
+                                  hidingZoneRadiusMeters: parsed,
+                                );
+                              }
+                            },
                           ),
                         ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: isDark ? Colors.white : cs.primary,
+                        backgroundColor:
+                            isDark ? jetLagLightBlueTagColor : null,
+                        side: BorderSide(
+                          color: isDark
+                              ? const Color(0xFF4E6D92)
+                              : cs.primary,
+                        ),
                       ),
-                    ],
+                      onPressed: () {
+                        Navigator.of(pageCtx).push<void>(
+                          MaterialPageRoute(
+                            builder: (_) => CustomQuestionsScreen(
+                              controller: widget.controller,
+                            ),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.checklist, size: 18),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          'Configure Questions (${game.enabledQuestionCount}/${game.availableCatalogItems.length} enabled)',
+                          maxLines: 1,
+                          softWrap: false,
+                        ),
+                      ),
+                    ),
                     const SizedBox(height: 6),
                     Text(
                       '${game.size.scopeDescription} • ${game.effectiveHidingPeriodMinutes} min hiding period • $radiusLabel station zone',

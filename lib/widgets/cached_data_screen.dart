@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../models/cached_region_models.dart';
@@ -22,10 +24,26 @@ Future<void> openCachedDataPage(
 
 /// Lists all offline cached regions/cities grouped by category so the user
 /// can inspect, edit, or delete individual items, regions, or all cached data.
-class CachedDataScreen extends StatelessWidget {
+class CachedDataScreen extends StatefulWidget {
   const CachedDataScreen({super.key, required this.controller});
 
   final GameController controller;
+
+  @override
+  State<CachedDataScreen> createState() => _CachedDataScreenState();
+}
+
+class _CachedDataScreenState extends State<CachedDataScreen> {
+  GameController get controller => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(controller.syncActiveLobbiesWithFirebase());
+    });
+  }
 
   Future<bool> _confirmAction(
     BuildContext context, {
@@ -199,6 +217,32 @@ class _ActiveLobbiesCard extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (controller.isSyncingActiveLobbies)
+                  Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: accent,
+                      ),
+                    ),
+                  )
+                else if (activeLobbies.isNotEmpty)
+                  IconButton(
+                    key: const Key('active_lobbies_sync_button'),
+                    tooltip: 'Sync active lobbies with Firebase',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 32,
+                      height: 32,
+                    ),
+                    padding: EdgeInsets.zero,
+                    onPressed: () =>
+                        controller.syncActiveLobbiesWithFirebase(),
+                    icon: Icon(Icons.refresh, size: 19, color: accent),
+                  ),
               ],
             ),
             const SizedBox(height: 6),

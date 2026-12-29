@@ -7,13 +7,17 @@ mixin _GameControllerSession on _GameControllerBase {
 
   Future<void> setGameSize(GameSize size) async {
     if (isSetupLocked) return;
-    final effectiveMinutes = size == GameSize.custom
-        ? _activeGame.customHidingPeriodMinutes
-        : size.hidingPeriodMinutes;
-    final hidingSeconds = effectiveMinutes * 60;
+    final presetMinutes = size.hidingPeriodMinutes;
+    final presetRadius = size.hidingZoneRadiusMeters;
+    final presetDisabled = QuestionCatalog.disabledKeysForPreset(size);
+    final hidingSeconds = presetMinutes * 60;
     await _updateActiveGame(
       _activeGame.copyWith(
         size: size,
+        customHidingPeriodMinutes: presetMinutes,
+        customHidingZoneRadiusMeters: presetRadius,
+        disabledQuestionKeys: presetDisabled,
+        customQuestionCosts: const {},
         hidingTimer: CountdownTimerState(
           totalSeconds: hidingSeconds,
           remainingSeconds: hidingSeconds,
@@ -257,11 +261,14 @@ mixin _GameControllerSession on _GameControllerBase {
         : (existingCode.isNotEmpty
             ? existingCode
             : LobbySyncService.generateRoomCode());
+    final effectivePlayerName =
+        _resolvedDefaultPlayerName(_activeGame.lobby.playerName);
     final nextLobby = _withLocalPlayerUpserted(
       _activeGame.lobby.copyWith(
         enabled: true,
         isHost: true,
         roomCode: chosenCode,
+        playerName: effectivePlayerName,
         relayBaseUrl: effectiveRelay,
         liveSyncEnabled: hasRemoteRelay,
       ),
@@ -668,6 +675,8 @@ mixin _GameControllerSession on _GameControllerBase {
     _dismissedVetoPopupIds.clear();
     _pendingSeekerRandomizedAlerts.clear();
     _notifiedSeekerRandomizedIds.clear();
+    _pendingEndgameAlerts.clear();
+    _showEndgameAreaMarking = true;
     _armedPushActionByQuestion.clear();
     for (final id in _activePendingNotificationIds.keys.toList()) {
       _cancelPendingQuestionNotification(id);
@@ -906,6 +915,7 @@ mixin _GameControllerSession on _GameControllerBase {
         lobby: GameLobbyState(
           enabled: true,
           isHost: true,
+          playerName: _initialLobbyPlayerName,
           relayBaseUrl: _defaultRelayBaseUrl,
         ),
       );
@@ -923,6 +933,7 @@ mixin _GameControllerSession on _GameControllerBase {
     await updateLobbyConfig(
       enabled: true,
       isHost: true,
+      playerName: _resolvedDefaultPlayerName(_activeGame.lobby.playerName),
       relayBaseUrl: _activeGame.lobby.relayBaseUrl.trim().isEmpty &&
               _defaultRelayBaseUrl.trim().isNotEmpty
           ? _defaultRelayBaseUrl
@@ -960,8 +971,8 @@ mixin _GameControllerSession on _GameControllerBase {
   Future<void> createGame({
     required String name,
     required GameSize size,
-    int customHidingPeriodMinutes = 60,
-    double customHidingZoneRadiusMeters = 500,
+    int? customHidingPeriodMinutes,
+    double? customHidingZoneRadiusMeters,
   }) async {
     _lobbySessionEpoch++;
     _draftRelayExplicitlySet = false;
@@ -972,7 +983,10 @@ mixin _GameControllerSession on _GameControllerBase {
       customHidingPeriodMinutes: customHidingPeriodMinutes,
       customHidingZoneRadiusMeters: customHidingZoneRadiusMeters,
     ).copyWith(
-      lobby: GameLobbyState(relayBaseUrl: _defaultRelayBaseUrl),
+      lobby: GameLobbyState(
+        relayBaseUrl: _defaultRelayBaseUrl,
+        playerName: _initialLobbyPlayerName,
+      ),
     );
     _games = [created, ..._games];
     _activeGame = created;

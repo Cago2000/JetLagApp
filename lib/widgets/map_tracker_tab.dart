@@ -417,8 +417,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
             widget.controller.debugRevealHiderToSeeker)
         ? game.hidingStation
         : null;
-    final endgameStation =
-        game.role == PlayerRole.seeker ? game.endgameStation : null;
+    final endgameStation = widget.controller.effectiveEndgameStationForMap;
     final radius = game.effectiveHidingZoneRadiusMeters;
     final hasArea = game.hasGameArea;
 

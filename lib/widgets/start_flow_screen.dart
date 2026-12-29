@@ -1,13 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/game_models.dart';
+import '../models/geo_models.dart';
 import '../models/lobby_invite.dart';
 import '../services/background_lobby_service.dart';
 import '../state/game_controller.dart';
 import 'cached_data_screen.dart';
+import 'credits_screen.dart';
 import 'debug_menu_sheet.dart';
-import 'game_info_popup.dart';
 import 'game_setup_screen.dart';
 import 'lobby_sheet.dart';
 import 'ui_kit.dart';
@@ -62,9 +65,17 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
       text: widget.controller.lobby.roomCode,
     );
     _joinNameController = TextEditingController(
-      text: widget.controller.lobby.playerName,
+      text: widget.controller.defaultPlayerName.trim().isNotEmpty
+          ? widget.controller.defaultPlayerName
+          : widget.controller.lobby.playerName,
     );
     _joinRole = widget.controller.activeGame.role;
+    if (_step == StartFlowStep.lobbyRoleChoice) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(widget.controller.syncActiveLobbiesWithFirebase());
+      });
+    }
   }
 
   @override
@@ -72,6 +83,12 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
     super.didUpdateWidget(oldWidget);
     if (widget.initialStep != oldWidget.initialStep) {
       _step = widget.initialStep;
+      if (_step == StartFlowStep.lobbyRoleChoice) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          unawaited(widget.controller.syncActiveLobbiesWithFirebase());
+        });
+      }
     }
   }
 
@@ -98,7 +115,10 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
     final lobby = widget.controller.lobby;
     _joinCodeController.text =
         !lobby.isHost || !widget.controller.isSetupLocked ? lobby.roomCode : '';
-    _joinNameController.text = lobby.playerName;
+    _joinNameController.text =
+        widget.controller.defaultPlayerName.trim().isNotEmpty
+            ? widget.controller.defaultPlayerName
+            : lobby.playerName;
     _joinRole = widget.controller.activeGame.role;
     setState(() => _step = StartFlowStep.lobbyJoin);
   }
@@ -184,6 +204,18 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
   }
 
   Future<void> _startGame() async {
+    final roundNum = widget.controller.activeGame.roundNumber;
+    final isNextRound = roundNum > 1;
+    final confirmed = await showConfirmDialog(
+      context: context,
+      icon: Icons.play_arrow_rounded,
+      title: isNextRound ? 'Start Round $roundNum?' : 'Start Game?',
+      message: isNextRound
+          ? 'Start Round $roundNum now? Teams will lock once the hiding period begins.'
+          : 'Start Round 1 now? Teams and lobby setup will lock once the hiding period begins.',
+      confirmLabel: isNextRound ? 'Start Round $roundNum' : 'Start Game',
+    );
+    if (!confirmed || !mounted) return;
     final res = await widget.controller.startGameFromLobby();
     if (!mounted) return;
     if (!res.isSuccess && widget.controller.phase == GamePhase.lobby) {
@@ -196,6 +228,23 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
       return;
     }
     widget.onExitHome?.call();
+  }
+
+  Future<void> _confirmEndGame(BuildContext dialogContext) async {
+    final rounds = widget.controller.roundHistory.length;
+    final detail = rounds == 0
+        ? 'No completed rounds have been recorded yet. Ending the game will close the lobby.'
+        : 'All players will see the Top ${rounds >= 3 ? 3 : rounds} podium and the lobby will be closed.';
+    final confirmed = await showConfirmDialog(
+      context: dialogContext,
+      icon: Icons.warning_amber_rounded,
+      title: 'End Game?',
+      message: detail,
+      confirmLabel: 'End Game',
+      isDestructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    await widget.controller.endGameAndDeleteFromRelay();
   }
 
   List<Widget> _utilityActions(
@@ -260,7 +309,7 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
   }
 
   static const String _githubUrl = 'https://github.com/Cago2000/JetLagApp';
-  static const String appVersionLabel = 'v1.6';
+  static const String appVersionLabel = 'v1.7';
 
   String _buildCachedDataSummary() {
     final regionCount = widget.controller.cachedRegions.length;
@@ -301,6 +350,21 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
         elevation: 0,
         scrolledUnderElevation: 0,
         shape: const Border(),
+        automaticallyImplyLeading: false,
+        centerTitle: false,
+        titleSpacing: 14,
+        title: Text(
+          'unofficial',
+          key: const Key('main_menu_unofficial_label'),
+          style: theme.textTheme.labelSmall?.copyWith(
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.4,
+            color: (isJetLag
+                    ? Colors.white
+                    : theme.colorScheme.onSurfaceVariant)
+                .withValues(alpha: 0.62),
+          ),
+        ),
         foregroundColor: isJetLag ? Colors.white : theme.colorScheme.onSurface,
         actions: _utilityActions(context),
       ),
@@ -311,16 +375,18 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
               Center(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 480),
-                  child: ListView(
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.fromLTRB(18, 6, 18, 34),
-                children: [
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(18, 4, 18, 30),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
                   // Hero emblem crest
                   Center(
                     child: Column(
                       children: [
                         Container(
-                          padding: const EdgeInsets.all(10),
+                          padding: const EdgeInsets.all(8),
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
                             gradient: isJetLag
@@ -354,14 +420,14 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                             ],
                           ),
                           child: SizedBox.square(
-                            dimension: 54,
+                            dimension: 44,
                             child: Image.asset(
                               'assets/images/jetlag_emblem.png',
                               fit: BoxFit.contain,
                             ),
                           ),
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 8),
                         Text(
                           'Jet Lag: Hide & Seek',
                           style: theme.textTheme.headlineMedium?.copyWith(
@@ -371,7 +437,7 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                           ),
                           textAlign: TextAlign.center,
                         ),
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 4),
                         StatusPillBadge(
                           label: 'TRANSIT HIDE & SEEK',
                           color: isJetLag
@@ -382,22 +448,45 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 12),
 
-                  // Active game boarding-pass ticket
-                  if (widget.onResumeActiveGame != null && resumable != null) ...[
-                    _ActiveGameBoardingPass(
-                      game: resumable,
-                      onTap: widget.onResumeActiveGame!,
-                    ),
-                    const SizedBox(height: 12),
-                  ],
-
-                  // 2-column side-by-side Hero Action Grid (Host | Join)
+                  // 2x2 Grid: Active Game | Host Lobby / Join Lobby | Credits
                   IntrinsicHeight(
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
+                        Expanded(
+                          child: (widget.onResumeActiveGame != null &&
+                                  resumable != null)
+                              ? _HeroActionTile(
+                                  key: const Key('main_menu_active_game_tile'),
+                                  eyebrow: 'ACTIVE',
+                                  icon: Icons.play_arrow_rounded,
+                                  trailingIcon: Icons.arrow_forward_rounded,
+                                  title: 'Resume: ${resumable.name}',
+                                  subtitle: () {
+                                    final room = resumable.lobby.enabled
+                                        ? resumable.lobby.roomCode.trim()
+                                        : '';
+                                    return 'Round ${resumable.roundNumber} • ${resumable.phase.label}${room.isNotEmpty ? ' • $room' : ''}';
+                                  }(),
+                                  color: JetLagPalette.liveEmerald,
+                                  onTap: widget.onResumeActiveGame,
+                                )
+                              : const _HeroActionTile(
+                                  key: Key(
+                                    'main_menu_active_game_placeholder',
+                                  ),
+                                  eyebrow: 'INACTIVE',
+                                  icon: Icons.play_arrow_rounded,
+                                  title: 'Active Game',
+                                  subtitle: 'Currently no active game.',
+                                  color: Colors.grey,
+                                  isMutedPlaceholder: true,
+                                  onTap: null,
+                                ),
+                        ),
+                        const SizedBox(width: 10),
                         Expanded(
                           child: _HeroActionTile(
                             eyebrow: 'CREATE',
@@ -408,7 +497,14 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                             onTap: _chooseHost,
                           ),
                         ),
-                        const SizedBox(width: 10),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
                         Expanded(
                           child: _HeroActionTile(
                             eyebrow: 'CONNECT',
@@ -417,6 +513,22 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                             subtitle: 'Enter room code or invite link.',
                             color: JetLagPalette.railCyan,
                             onTap: _chooseJoin,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _HeroActionTile(
+                            key: const Key('main_menu_credits_button'),
+                            eyebrow: 'ABOUT',
+                            icon: Icons.info_outline,
+                            title: 'Credits',
+                            subtitle: 'Creators, testers & license.',
+                            color: JetLagPalette.gold,
+                            onTap: () => openCreditsPage(
+                              context,
+                              widget.controller,
+                              versionLabel: appVersionLabel,
+                            ),
                           ),
                         ),
                       ],
@@ -432,7 +544,7 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                     color: JetLagPalette.gold,
                     onTap: () => openCachedDataPage(context, widget.controller),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
 
                   // GitHub pill link
                   Center(
@@ -495,6 +607,7 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
               ),
             ),
           ),
+        ),
               Positioned(
                 left: 14,
                 bottom: 8,
@@ -774,44 +887,23 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                 },
                 icon: const Icon(Icons.home_outlined),
               ),
-              title: Row(
-                mainAxisSize: MainAxisSize.min,
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Flexible(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Lobby',
-                          style: TextStyle(fontSize: 18),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        Text(
-                          'Round ${game.roundNumber} • ${game.name}',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.appBarTheme.foregroundColor
-                                ?.withValues(alpha: 0.82),
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                    ),
+                  const Text(
+                    'Lobby',
+                    style: TextStyle(fontSize: 18),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  const SizedBox(width: 4),
-                  IconButton(
-                    key: const Key('lobby_game_info_btn'),
-                    tooltip: 'Game Information',
-                    visualDensity: VisualDensity.compact,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 30,
-                      height: 30,
+                  Text(
+                    'Round ${game.roundNumber} • ${game.name}',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.appBarTheme.foregroundColor
+                          ?.withValues(alpha: 0.82),
                     ),
-                    padding: EdgeInsets.zero,
-                    onPressed: () =>
-                        showGameInfoPopup(pageCtx, widget.controller),
-                    icon: const Icon(Icons.info_outline, size: 19),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ],
               ),
@@ -853,14 +945,16 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                                 ),
                               ),
                               StatusPillBadge(
-                                label: 'R${game.roundNumber}',
+                                label: 'Round ${game.roundNumber}',
                                 color: isJetLag
                                     ? JetLagPalette.gold
                                     : theme.colorScheme.primary,
                               ),
                             ],
                           ),
-                          const DashedTicketDivider(height: 18),
+                          const SizedBox(height: 8),
+                          LobbyGameInfoButton(controller: widget.controller),
+                          const DashedTicketDivider(height: 14),
                           Row(
                             children: [
                               Expanded(
@@ -889,6 +983,39 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                               ),
                             ],
                           ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TransitStatCell(
+                                  label: 'HIDING TIME',
+                                  value:
+                                      '${game.effectiveHidingPeriodMinutes} min',
+                                ),
+                              ),
+                              Expanded(
+                                child: TransitStatCell(
+                                  label: 'ZONE RADIUS',
+                                  value: GeoMath.formatMeters(
+                                    game.effectiveHidingZoneRadiusMeters,
+                                  ),
+                                  align: CrossAxisAlignment.center,
+                                ),
+                              ),
+                              Expanded(
+                                child: TransitStatCell(
+                                  label: 'EXPERT',
+                                  value: game.expertModeEnabled ? 'On' : 'Off',
+                                  valueColor: game.expertModeEnabled
+                                      ? (isJetLag
+                                          ? JetLagPalette.activeOrange
+                                          : theme.colorScheme.primary)
+                                      : null,
+                                  align: CrossAxisAlignment.end,
+                                ),
+                              ),
+                            ],
+                          ),
                         ],
                       ),
                     ),
@@ -896,9 +1023,13 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                   const SizedBox(height: 12),
                   LobbyPanel(
                     controller: widget.controller,
+                    showGameInfoButton: false,
+                    includeGamePanel: false,
                     onLeftLobby: () =>
                         setState(() => _step = StartFlowStep.lobbyRoleChoice),
                   ),
+                  const SizedBox(height: 12),
+                  LobbyTeamsAndLeaderboardCard(controller: widget.controller),
                 ],
               ),
             ),
@@ -907,8 +1038,76 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (isHost)
+                  if (isHost &&
+                      (game.roundHistory.isNotEmpty || game.roundNumber > 1))
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            key: const Key('lobby_end_game_btn'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: isJetLag ||
+                                      theme.brightness == Brightness.dark
+                                  ? Colors.red.shade300
+                                  : Colors.red.shade700,
+                              side: BorderSide(
+                                color: (isJetLag ||
+                                        theme.brightness == Brightness.dark
+                                    ? Colors.red.shade300
+                                    : Colors.red.shade700)
+                                    .withValues(alpha: 0.7),
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 12,
+                              ),
+                            ),
+                            onPressed: () => _confirmEndGame(pageCtx),
+                            icon: const Icon(
+                              Icons.stop_circle_outlined,
+                              size: 18,
+                            ),
+                            label: const FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                'End Game',
+                                maxLines: 1,
+                                softWrap: false,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: FilledButton.icon(
+                            key: const Key('lobby_start_round_btn'),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: Colors.red.shade700,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 12,
+                              ),
+                            ),
+                            onPressed: widget.controller.canHostStartGame
+                                ? _startGame
+                                : null,
+                            icon: const Icon(Icons.play_arrow, size: 18),
+                            label: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                'Start Round ${game.roundNumber}',
+                                maxLines: 1,
+                                softWrap: false,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    )
+                  else if (isHost)
                     FilledButton.icon(
+                      key: const Key('lobby_start_round_btn'),
                       style: FilledButton.styleFrom(
                         backgroundColor: Colors.red.shade700,
                         foregroundColor: Colors.white,
@@ -917,11 +1116,7 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                           ? _startGame
                           : null,
                       icon: const Icon(Icons.play_arrow),
-                      label: Text(
-                        game.roundNumber > 1
-                            ? 'Start Round ${game.roundNumber}'
-                            : 'Start Game',
-                      ),
+                      label: const Text('Start Game'),
                     )
                   else
                     FilledButton.icon(
@@ -953,155 +1148,19 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
   }
 }
 
-/// Boarding-pass style active session card displayed at the top of the Home Screen.
-class _ActiveGameBoardingPass extends StatelessWidget {
-  const _ActiveGameBoardingPass({
-    required this.game,
-    required this.onTap,
-  });
-
-  final JetLagGame game;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isJetLag = isJetLagHudTheme(theme);
-    const accent = JetLagPalette.liveEmerald;
-    final room = game.lobby.enabled ? game.lobby.roomCode.trim() : '';
-
-    return Card(
-      margin: EdgeInsets.zero,
-      color: isJetLag ? JetLagPalette.navy : null,
-      elevation: 5,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-        side: BorderSide(
-          color: accent.withValues(alpha: isJetLag ? 0.65 : 0.55),
-          width: 1.5,
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          decoration: isJetLag
-              ? BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      accent.withValues(alpha: 0.14),
-                      JetLagPalette.navy,
-                    ],
-                  ),
-                )
-              : null,
-          padding: const EdgeInsets.fromLTRB(16, 14, 14, 14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  IconFrameBadge(
-                    icon: Icons.play_arrow_rounded,
-                    accentColor: accent,
-                    iconColor: isJetLag ? Colors.white : accent,
-                    size: 40,
-                    iconSize: 24,
-                    borderRadius: 12,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const StatusPillBadge(
-                              label: 'ACTIVE',
-                              color: accent,
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: DispatchLabel(
-                                game.size.label,
-                                color: isJetLag
-                                    ? JetLagPalette.textMuted
-                                    : theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          'Resume: ${game.name}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: -0.2,
-                            color: isJetLag ? Colors.white : null,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Icon(
-                    Icons.arrow_forward_rounded,
-                    color: accent,
-                  ),
-                ],
-              ),
-              const DashedTicketDivider(height: 18),
-              Row(
-                children: [
-                  Expanded(
-                    child: TransitStatCell(
-                      label: 'ROUND',
-                      value: 'Round ${game.roundNumber}',
-                    ),
-                  ),
-                  Expanded(
-                    child: TransitStatCell(
-                      label: 'PHASE',
-                      value: game.phase.label,
-                      align: CrossAxisAlignment.center,
-                    ),
-                  ),
-                  Expanded(
-                    child: TransitStatCell(
-                      label: room.isNotEmpty ? 'ROOM' : 'ROLE',
-                      value: room.isNotEmpty ? room : game.role.label,
-                      valueColor: room.isNotEmpty
-                          ? accent
-                          : teamRoleColor(
-                              game.role,
-                              isDark: isJetLag ||
-                                  theme.brightness == Brightness.dark,
-                            ),
-                      align: CrossAxisAlignment.end,
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Square-proportioned side-by-side primary action tile for Host / Join Lobby.
+/// Square-proportioned primary action tile for the Main Menu 2x2 grid
+/// (Active Game / Host Lobby / Join Lobby / Credits).
 class _HeroActionTile extends StatelessWidget {
   const _HeroActionTile({
+    super.key,
     required this.eyebrow,
     required this.icon,
     required this.title,
     required this.subtitle,
     required this.color,
     required this.onTap,
+    this.trailingIcon = Icons.north_east_rounded,
+    this.isMutedPlaceholder = false,
   });
 
   final String eyebrow;
@@ -1109,12 +1168,86 @@ class _HeroActionTile extends StatelessWidget {
   final String title;
   final String subtitle;
   final Color color;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
+  final IconData trailingIcon;
+  final bool isMutedPlaceholder;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isJetLag = isJetLagHudTheme(theme);
+    final isDark = theme.brightness == Brightness.dark;
+    if (isMutedPlaceholder) {
+      final greySurface = isJetLag
+          ? Colors.grey.shade800.withValues(alpha: 0.38)
+          : (isDark
+              ? Colors.grey.shade800.withValues(alpha: 0.45)
+              : Colors.grey.shade200);
+      final greyBorder = Colors.grey.withValues(
+        alpha: (isJetLag || isDark) ? 0.35 : 0.45,
+      );
+      final greyText =
+          (isJetLag || isDark) ? Colors.grey.shade400 : Colors.grey.shade600;
+      return Card(
+        margin: EdgeInsets.zero,
+        color: greySurface,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: greyBorder),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.all(11),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  IconFrameBadge(
+                    icon: icon,
+                    accentColor: Colors.grey,
+                    iconColor: greyText,
+                    size: 34,
+                    iconSize: 19,
+                    borderRadius: 10,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              DispatchLabel(eyebrow, color: greyText),
+              const SizedBox(height: 2),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: -0.25,
+                    color: greyText,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                subtitle,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  height: 1.3,
+                  color: greyText.withValues(alpha: 0.85),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     final accent = isJetLag ? color : theme.colorScheme.primary;
     return Card(
       margin: EdgeInsets.zero,
@@ -1144,7 +1277,7 @@ class _HeroActionTile extends StatelessWidget {
                   ),
                 )
               : null,
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(11),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1155,20 +1288,20 @@ class _HeroActionTile extends StatelessWidget {
                     icon: icon,
                     accentColor: accent,
                     iconColor: isJetLag ? Colors.white : accent,
-                    size: 40,
-                    iconSize: 21,
-                    borderRadius: 12,
+                    size: 34,
+                    iconSize: 19,
+                    borderRadius: 10,
                   ),
                   Icon(
-                    Icons.north_east_rounded,
-                    size: 18,
+                    trailingIcon,
+                    size: 17,
                     color: accent.withValues(alpha: 0.9),
                   ),
                 ],
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 8),
               DispatchLabel(eyebrow, color: accent),
-              const SizedBox(height: 3),
+              const SizedBox(height: 2),
               FittedBox(
                 fit: BoxFit.scaleDown,
                 alignment: Alignment.centerLeft,

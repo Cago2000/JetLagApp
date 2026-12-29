@@ -1773,8 +1773,7 @@ List<FastStationPin> buildMainMapStationPins(GameController controller) {
       (game.role == PlayerRole.hider || controller.debugRevealHiderToSeeker)
           ? game.hidingStation
           : null;
-  final endgameStation =
-      game.role == PlayerRole.seeker ? game.endgameStation : null;
+  final endgameStation = controller.effectiveEndgameStationForMap;
   final hasArea = game.hasGameArea;
   final zoneRadius = game.effectiveHidingZoneRadiusMeters;
   final cityRegions = game.effectiveCityRegions;
@@ -1836,8 +1835,7 @@ void _addStationAndHidingZoneOverlays({
       (game.role == PlayerRole.hider || controller.debugRevealHiderToSeeker)
           ? game.hidingStation
           : null;
-  final endgameStation =
-      game.role == PlayerRole.seeker ? game.endgameStation : null;
+  final endgameStation = controller.effectiveEndgameStationForMap;
   if (includeStationOverlays && game.showStationsOnMap) {
     final hasArea = game.hasGameArea;
     final zoneRadius = game.effectiveHidingZoneRadiusMeters;
