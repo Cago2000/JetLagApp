@@ -10,12 +10,16 @@ const String _jetLagChannelUrl = 'https://www.youtube.com/@jetlagthegame';
 const String _osmCopyrightUrl = 'https://www.openstreetmap.org/copyright';
 const String _githubRepoUrl = 'https://github.com/Cago2000/JetLagApp';
 const String _gplLicenseUrl = 'https://www.gnu.org/licenses/gpl-3.0.html';
+const String _defaultAppVersionLabel = String.fromEnvironment(
+  'APP_VERSION',
+  defaultValue: 'v1.7',
+);
 
 /// Opens the Credits & License screen.
 Future<void> openCreditsPage(
   BuildContext context,
   GameController controller, {
-  String versionLabel = 'v1.7',
+  String versionLabel = _defaultAppVersionLabel,
 }) {
   return Navigator.of(context).push<void>(
     MaterialPageRoute<void>(
@@ -32,7 +36,7 @@ class CreditsScreen extends StatelessWidget {
   const CreditsScreen({
     super.key,
     required this.controller,
-    this.versionLabel = 'v1.7',
+    this.versionLabel = _defaultAppVersionLabel,
   });
 
   final GameController controller;
