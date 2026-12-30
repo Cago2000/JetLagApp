@@ -837,7 +837,12 @@ void _addActiveQuestionOverlays({
     if (q is ThermometerQuestion && !q.isVetoed && !q.isRandomizedReplaced) {
       thermoCount++;
     }
-    if (!q.isActive || !q.isAnswerRevealed) continue;
+    final isHiderPhotoSpot = q is PhotoQuestion &&
+        q.hasRandomLocationRoll &&
+        !q.isVetoed &&
+        !q.isRandomizedReplaced &&
+        (game.role == PlayerRole.hider || controller.debugRevealHiderToSeeker);
+    if (!q.isActive || (!q.isAnswerRevealed && !isHiderPhotoSpot)) continue;
     final questionNumber = i + 1;
     final qNum = '$questionNumber';
 
@@ -1105,8 +1110,47 @@ void _addActiveQuestionOverlays({
             onShowMessage: onShowMessage,
           );
         }
-      case PhotoQuestion _:
-        break;
+      case PhotoQuestion p:
+        if (!isHiderPhotoSpot) break;
+        final origin = game.hidingStation;
+        final target = p.randomLocationTargetPoint(origin);
+        if (origin == null || target == null) break;
+        final pinColor = p.isWaitingForAnswer
+            ? Colors.deepOrange.shade700
+            : (p.isAnswered ? Colors.teal.shade700 : Colors.blueGrey.shade600);
+        polylines.add(
+          Polyline(
+            points: [_toLatLng(origin), _toLatLng(target)],
+            color: pinColor.withValues(alpha: 0.85),
+            strokeWidth: 2.0,
+            pattern: StrokePattern.dashed(segments: const [6, 5]),
+          ),
+        );
+        markers.add(
+          _questionBadgeMarker(
+            point: _toLatLng(target),
+            icon: Icons.photo_camera,
+            number: qNum,
+            color: pinColor,
+            tooltip: '#$qNum · ${p.title}',
+            markerKey: Key('map_q_badge_${p.id}'),
+            onTap: onQuestionPinTap == null
+                ? null
+                : () => onQuestionPinTap(
+                      p,
+                      questionNumber,
+                      target,
+                      pinPointLabel: 'Photo Spot',
+                    ),
+          ),
+        );
+        markers.add(
+          _stationNameTagMarker(
+            point: _toLatLng(target),
+            label: 'Face ${p.photoDirection!.shortLabel}',
+            color: pinColor,
+          ),
+        );
     }
   }
 }

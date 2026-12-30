@@ -118,9 +118,6 @@ class _QuestionPinInfoSheet extends StatelessWidget {
           isDark: isJetLag || isDark,
         );
         final isPendingPreview = rawQuestion?.isWaitingForAnswer ?? false;
-        final answerValue = isPendingPreview
-            ? '${question.answerLabel} (Preview • sends in ${formatMmSs(rawQuestion!.answerWaitRemainingSeconds)})'
-            : question.answerLabel;
         final timeStr =
             '${question.createdAt.hour.toString().padLeft(2, '0')}:${question.createdAt.minute.toString().padLeft(2, '0')}';
 
@@ -131,13 +128,32 @@ class _QuestionPinInfoSheet extends StatelessWidget {
               label: 'Pin',
               value: pinPointLabel!,
             ),
-          PinInfoRow(
-            icon: Icons.check_circle_outline,
-            label: 'Answer',
-            value: answerValue,
-            emphasize: true,
-            valueColor: JetLagPalette.activeOrange,
-          ),
+          if (isPendingPreview)
+            ListenableBuilder(
+              listenable: controller.clockTickListenable,
+              builder: (_, _) {
+                final remaining =
+                    formatMmSs(rawQuestion!.answerWaitRemainingSeconds);
+                final value = question is PhotoQuestion
+                    ? '${question.answerLabel} (Time Left: $remaining)'
+                    : '${question.answerLabel} (Preview • sends in $remaining)';
+                return PinInfoRow(
+                  icon: Icons.check_circle_outline,
+                  label: 'Answer',
+                  value: value,
+                  emphasize: true,
+                  valueColor: JetLagPalette.activeOrange,
+                );
+              },
+            )
+          else
+            PinInfoRow(
+              icon: Icons.check_circle_outline,
+              label: 'Answer',
+              value: question.answerLabel,
+              emphasize: true,
+              valueColor: JetLagPalette.activeOrange,
+            ),
         ];
 
         switch (question) {
@@ -236,7 +252,7 @@ class _QuestionPinInfoSheet extends StatelessWidget {
               PinInfoRow(
                 icon: Icons.photo_camera_outlined,
                 label: 'Requirement',
-                value: p.category.specification,
+                value: p.effectiveSpecification,
               ),
             );
         }

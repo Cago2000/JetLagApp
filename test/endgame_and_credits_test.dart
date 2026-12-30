@@ -663,7 +663,7 @@ void main() {
 
     expect(find.byKey(const Key('main_menu_github_link')), findsOneWidget);
     expect(find.byKey(const Key('main_menu_version_label')), findsOneWidget);
-    expect(find.text('v1.7'), findsOneWidget);
+    expect(find.text('v0.0'), findsOneWidget);
     expect(find.byKey(const Key('main_menu_unofficial_label')), findsOneWidget);
     expect(find.text('unofficial'), findsOneWidget);
 

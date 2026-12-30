@@ -986,12 +986,17 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
       if (q.isHeldForMissingGps) {
         return '$label — Held, enable GPS to answer';
       }
+      if (q is PhotoQuestion && q.hasRandomLocationRoll) {
+        return '$label\n${q.effectiveSpecification}';
+      }
       return label;
     }
     if (q is PhotoQuestion) {
       final notes = q.notes.trim();
+      final spec =
+          q.hasRandomLocationRoll ? '\n${q.effectiveSpecification}' : '';
       final suffix = notes.isNotEmpty ? ' · $notes' : '';
-      return '$label (${q.timeLimitMinutes} min) — Waiting for photo in chat$suffix';
+      return '$label (${q.timeLimitMinutes} min) — Waiting for photo in chat$suffix$spec';
     }
     if (q.isHeldForMissingGps) {
       return '$label — Held, waiting for Hider GPS';
@@ -1724,12 +1729,21 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
                 : DateTime.now()
                     .add(Duration(minutes: limit))
                     .millisecondsSinceEpoch;
+            final rolled = cat == PhotoCategory.randomLocation
+                ? PhotoQuestion.rollRandomLocation(
+                    hidingZoneRadiusMeters: game.effectiveHidingZoneRadiusMeters,
+                  )
+                : null;
             return PhotoQuestion(
               id: _uuid.v4(),
               createdAt: createdAt,
               isActive: true,
               category: cat,
               timeLimitMinutes: limit,
+              walkDirection: rolled?.walkDirection,
+              walkDistanceMeters: rolled?.walkDistanceMeters,
+              walkDistancePercent: rolled?.walkDistancePercent,
+              photoDirection: rolled?.photoDirection,
               answerAvailableAtEpochMs: photoWait,
               isRandomizedReplacement: true,
             );
@@ -1934,7 +1948,8 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
         _activeGame.questions.where((q) => q.id == id).firstOrNull;
     if (target == null) return;
 
-    if (target.isWaitingForAnswer) {
+    if (target.isWaitingForAnswer &&
+        !(target is PhotoQuestion && target.hasRandomLocationRoll)) {
       // Only Hiders can locally toggle pending questions to preview how
       // answering from their current GPS affects the map.
       if (_activeGame.role != PlayerRole.hider) return;

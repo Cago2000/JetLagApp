@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../models/geo_models.dart';
 import '../../models/question_models.dart';
 import '../../state/game_controller.dart';
 import 'question_sheet_common.dart';
@@ -132,7 +133,9 @@ class _PhotoSheetState extends State<_PhotoSheet> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    _category.specification,
+                    _category == PhotoCategory.randomLocation
+                        ? 'Rolls 1 of 8 directions, a random distance between ${GeoMath.formatMeters(game.effectiveHidingZoneRadiusMeters * 0.10)} and ${GeoMath.formatMeters(game.effectiveHidingZoneRadiusMeters * 0.50)} (10%–50% of the ${GeoMath.formatMeters(game.effectiveHidingZoneRadiusMeters)} hiding zone radius), and 1 of 8 photo directions automatically when sent.'
+                        : _category.specification,
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
@@ -152,7 +155,7 @@ class _PhotoSheetState extends State<_PhotoSheet> {
             FilledButton.icon(
               onPressed: canSubmit
                   ? () async {
-                      await widget.controller.addPhotoQuestion(
+                      final sent = await widget.controller.addPhotoQuestion(
                         category: _category,
                         notes: _notesController.text,
                       );
@@ -160,7 +163,9 @@ class _PhotoSheetState extends State<_PhotoSheet> {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text(
-                            'Photo question sent: ${_category.label} ($timeLimitMinutes min timer).',
+                            sent.hasRandomLocationRoll
+                                ? 'Photo question sent: ${sent.effectiveSpecification} ($timeLimitMinutes min timer).'
+                                : 'Photo question sent: ${_category.label} ($timeLimitMinutes min timer).',
                           ),
                         ),
                       );

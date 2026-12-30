@@ -742,16 +742,20 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
         .where((q) =>
             q.isWaitingForAnswer &&
             !_promptedPendingQuestionIds.contains(q.id) &&
-            !_controller.isQuestionWaitAcknowledged(q.id))
+            !_controller.isPendingQuestionPopupSeen(q.id))
         .firstOrNull;
     if (pending != null) {
       _promptedPendingQuestionIds.add(pending.id);
       // Already viewing the Questions tab where the pending question is shown inline.
       if (_tabIndexNotifier.value == 1) {
+        _controller.markPendingQuestionPopupSeen(pending.id);
         return;
       }
       _scheduleAlertPopup(
-        (ctx) => showHiderQuestionPopup(ctx, _controller, pending),
+        (ctx) {
+          _controller.markPendingQuestionPopupSeen(pending.id);
+          return showHiderQuestionPopup(ctx, _controller, pending);
+        },
         cancelIf: () => _tabIndexNotifier.value == 1,
       );
       return;

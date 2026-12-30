@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -99,15 +100,15 @@ void main() {
     await controller.initialize();
 
     await controller.setGameSize(GameSize.small);
-    expect(controller.activeGame.enabledPhotoCategories.length, 6);
+    expect(controller.activeGame.enabledPhotoCategories.length, 7);
     expect(controller.activeGame.effectivePhotoTimeLimitMinutes, 10);
 
     await controller.setGameSize(GameSize.medium);
-    expect(controller.activeGame.enabledPhotoCategories.length, 14);
+    expect(controller.activeGame.enabledPhotoCategories.length, 15);
     expect(controller.activeGame.effectivePhotoTimeLimitMinutes, 10);
 
     await controller.setGameSize(GameSize.large);
-    expect(controller.activeGame.enabledPhotoCategories.length, 18);
+    expect(controller.activeGame.enabledPhotoCategories.length, 19);
     expect(controller.activeGame.effectivePhotoTimeLimitMinutes, 20);
 
     expect(QuestionType.photo.cardDrawRule, 'Draw 1, Keep 1');
@@ -537,5 +538,225 @@ void main() {
 
     hider.dispose();
     seeker.dispose();
+  });
+
+  testWidgets(
+      'Photo of a Random Location rolls 8-way direction, 10%-50% hiding zone distance, and photo direction, persists, and renders rolled prompt',
+      (tester) async {
+    final controller = GameController(locationService: _FakeLocationService());
+    await controller.initialize();
+    await controller.setGameSize(GameSize.medium); // 500 m hiding zone radius
+    await controller.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      10000,
+    );
+    const hidingStation = GeoPoint(47.3779, 8.5402);
+    await controller.setHidingStation(hidingStation);
+    await controller.completeSetup();
+
+    // Verify bounds across many rolls for both 500 m and 1000 m radii
+    final seenWalkDirs = <CompassDirection>{};
+    final seenPhotoDirs = <CompassDirection>{};
+    final rng = math.Random(42);
+    for (var i = 0; i < 120; i++) {
+      final roll = PhotoQuestion.rollRandomLocation(
+        hidingZoneRadiusMeters: 500,
+        random: rng,
+      );
+      seenWalkDirs.add(roll.walkDirection);
+      seenPhotoDirs.add(roll.photoDirection);
+      expect(roll.walkDistancePercent, inInclusiveRange(10, 50));
+      expect(roll.walkDistanceMeters, inInclusiveRange(50, 250));
+      expect(roll.walkDistanceMeters % 10, 0);
+    }
+    expect(seenWalkDirs.length, 8);
+    expect(seenPhotoDirs.length, 8);
+
+    final largeRoll = PhotoQuestion.rollRandomLocation(
+      hidingZoneRadiusMeters: 1000,
+      random: math.Random(7),
+    );
+    expect(largeRoll.walkDistancePercent, inInclusiveRange(10, 50));
+    expect(largeRoll.walkDistanceMeters, inInclusiveRange(100, 500));
+    expect(largeRoll.walkDistanceMeters % 10, 0);
+
+    // Send via controller and verify JSON roundtrip + copyWith preservation
+    final sent = await controller.addPhotoQuestion(
+      category: PhotoCategory.randomLocation,
+      random: math.Random(123),
+    );
+    expect(sent.hasRandomLocationRoll, isTrue);
+    expect(sent.walkDistancePercent, inInclusiveRange(10, 50));
+    expect(sent.walkDistanceMeters, inInclusiveRange(50, 250));
+    expect(
+      sent.effectiveSpecification,
+      'Go ${sent.walkDirection!.label} for ${GeoMath.formatMeters(sent.walkDistanceMeters!.toDouble())} and take a photo facing ${sent.photoDirection!.label}.',
+    );
+    expect(sent.effectiveSpecification, isNot(contains('% of radius')));
+
+    final decoded = TrackedQuestion.fromJson(sent.toJson()) as PhotoQuestion;
+    expect(decoded.category, PhotoCategory.randomLocation);
+    expect(decoded.walkDirection, sent.walkDirection);
+    expect(decoded.walkDistanceMeters, sent.walkDistanceMeters);
+    expect(decoded.walkDistancePercent, sent.walkDistancePercent);
+    expect(decoded.photoDirection, sent.photoDirection);
+    expect(decoded.effectiveSpecification, sent.effectiveSpecification);
+
+    final copied = decoded.copyWith(positiveOutcome: true, clearAnswerWait: true);
+    expect(copied.walkDirection, sent.walkDirection);
+    expect(copied.walkDistanceMeters, sent.walkDistanceMeters);
+    expect(copied.photoDirection, sent.photoDirection);
+
+    // Render app with captured markers so we can verify Hider-only target pin visibility
+    final expectedTarget = sent.randomLocationTargetPoint(hidingStation)!;
+    expect(
+      GeoMath.haversineMeters(hidingStation, expectedTarget),
+      closeTo(sent.walkDistanceMeters!.toDouble(), 2.0),
+    );
+    expect(
+      GeoMath.haversineMeters(hidingStation, expectedTarget),
+      lessThanOrEqualTo(251.0), // <= 50% of 500 m hiding zone radius
+    );
+
+    var capturedMarkers = <Marker>[];
+    var capturedPolylines = <Polyline>[];
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller,
+        startOnMainMenu: false,
+        mapBuilder: (
+          context, {
+          required mapController,
+          required initialCenter,
+          required polygons,
+          required polylines,
+          required circles,
+          required markers,
+          required onCameraCenterChanged,
+          required onTap,
+        }) {
+          capturedMarkers = markers;
+          capturedPolylines = polylines;
+          return Stack(
+            children: [
+              for (final m in markers)
+                SizedBox(width: m.width, height: m.height, child: m.child),
+            ],
+          );
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Seeker must NOT see the Hider's target photo pin or dashed path
+    expect(find.byKey(Key('map_q_badge_${sent.id}')), findsNothing);
+    expect(find.text('Face ${sent.photoDirection!.shortLabel}'), findsNothing);
+
+    await tester.tap(find.text('Questions'));
+    await tester.pumpAndSettle();
+    expect(find.text('Photo: A Random Location'), findsOneWidget);
+    expect(find.text(sent.effectiveSpecification), findsOneWidget);
+    expect(find.byKey(Key('locate_question_${sent.id}')), findsNothing);
+
+    // 2. Hider sees the target spot pin + dashed line + Face label while pending
+    await controller.setRole(PlayerRole.hider, forceDebug: true);
+    await tester.pumpAndSettle();
+    expect(find.byKey(Key('locate_question_${sent.id}')), findsOneWidget);
+    expect(find.byType(Switch), findsOneWidget);
+
+    await tester.tap(find.text('Map'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(Key('map_q_badge_${sent.id}')), findsOneWidget);
+    expect(find.text('Face ${sent.photoDirection!.shortLabel}'), findsOneWidget);
+    expect(capturedPolylines, isNotEmpty);
+    expect(
+      capturedMarkers.any(
+        (m) =>
+            (m.point.latitude - expectedTarget.latitude).abs() < 1e-5 &&
+            (m.point.longitude - expectedTarget.longitude).abs() < 1e-5,
+      ),
+      isTrue,
+    );
+
+    // Tapping the pending Random Location GPS pin shows "Time Left" (not "sends in")
+    await tester.tap(find.byKey(Key('map_q_badge_${sent.id}')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Time Left:'), findsOneWidget);
+    expect(find.textContaining('sends in'), findsNothing);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+
+    // 3. Pin stays visible after answering and toggles off/on with the question Switch
+    await controller.answerQuestionEarly(sent.id);
+    await tester.pumpAndSettle();
+    expect(find.byKey(Key('map_q_badge_${sent.id}')), findsOneWidget);
+
+    await controller.toggleQuestionActive(sent.id);
+    await tester.pumpAndSettle();
+    expect(find.byKey(Key('map_q_badge_${sent.id}')), findsNothing);
+
+    await controller.toggleQuestionActive(sent.id);
+    await tester.pumpAndSettle();
+    expect(find.byKey(Key('map_q_badge_${sent.id}')), findsOneWidget);
+
+    controller.dispose();
+  });
+
+  testWidgets(
+      'Pending Photo popup shows only once for Hider and does not reappear on app restart',
+      (tester) async {
+    final controller1 = GameController(locationService: _FakeLocationService());
+    await controller1.initialize();
+    await controller1.setGameSize(GameSize.medium);
+    await controller1.setPresetCircleGameArea(
+      const GeoPoint(47.3769, 8.5417),
+      10000,
+    );
+    await controller1.setRole(PlayerRole.hider);
+    await controller1.completeSetup();
+
+    // First app start: incoming Photo popup appears once when question arrives
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller1,
+        startOnMainMenu: false,
+        mapBuilder: _mockMapBuilder,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await controller1.addPhotoQuestion(
+      category: PhotoCategory.randomLocation,
+      random: math.Random(11),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Incoming Photo Question'), findsOneWidget);
+    await tester.tap(find.text('Wait'));
+    await tester.pumpAndSettle();
+    expect(find.text('Incoming Photo Question'), findsNothing);
+
+    // Unmount and simulate full app restart with a fresh GameController
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller1.dispose();
+
+    final controller2 = GameController(locationService: _FakeLocationService());
+    await controller2.initialize();
+    await tester.pumpWidget(
+      JetLagApp(
+        controller: controller2,
+        startOnMainMenu: false,
+        mapBuilder: _mockMapBuilder,
+      ),
+    );
+    await tester.pumpAndSettle();
+    // Simulate controller notifications / timer ticks after startup
+    await tester.pump(const Duration(seconds: 2));
+    controller2.notifyListeners();
+    await tester.pumpAndSettle();
+
+    // Must NOT pop up again after restarting while still pending
+    expect(find.text('Incoming Photo Question'), findsNothing);
+
+    controller2.dispose();
   });
 }

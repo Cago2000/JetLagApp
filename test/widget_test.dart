@@ -8515,7 +8515,7 @@ void main() {
       final controller = GameController(locationService: _FakeLocationService());
       await controller.initialize();
 
-      // 1. Main Menu bottom-left displays current version v1.7
+      // 1. Main Menu bottom-left displays dev default version v0.0
       await tester.pumpWidget(
         JetLagApp(
           controller: controller,
@@ -8525,7 +8525,7 @@ void main() {
       await tester.pumpAndSettle();
       final versionFinder = find.byKey(const Key('main_menu_version_label'));
       expect(versionFinder, findsOneWidget);
-      expect(find.text('v1.7'), findsOneWidget);
+      expect(find.text('v0.0'), findsOneWidget);
       final menuSize = tester.getSize(find.byType(Scaffold).first);
       final versionRect = tester.getRect(versionFinder);
       expect(versionRect.left, lessThan(menuSize.width * 0.25));
