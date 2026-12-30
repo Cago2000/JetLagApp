@@ -2436,6 +2436,8 @@ void main() {
     // Confirm at station & off transit -> Send succeeds (Oerlikon 8 != 9 -> NO)
     await tester.tap(find.text('I am at Zurich HB and off transit'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Send Question'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Send Question'));
     await tester.pumpAndSettle();
 
@@ -8746,6 +8748,10 @@ void main() {
             LandmarkPin(name: 'Near Hospital', location: hospNear),
             LandmarkPin(name: 'Far Hospital', location: hospFar),
           ],
+          MeasuringCategory.museum.name: const [
+            LandmarkPin(name: 'Museum North', location: GeoPoint(47.3795, 8.5380)),
+            LandmarkPin(name: 'Museum South', location: GeoPoint(47.3715, 8.5380)),
+          ],
         },
       );
       final storage = GameStorageService();
@@ -8863,7 +8869,7 @@ void main() {
         isTrue,
       );
 
-      // 3. Matching (Station Name Length) highlights the 2 stations matching length 9 (excludes 8-char Oerlikon)
+      // 3. Matching (Station Name Length) highlights the 2 stations matching length 9 with nametags (excludes 8-char Oerlikon)
       controller.setDraftMatchingContext(
         mode: MatchingPreviewMode.transitStationNameLength,
       );
@@ -8872,6 +8878,43 @@ void main() {
 
       expect(capturedCircles.length, 2);
       expect(find.text('Zurich HB (9 • 2 stations)'), findsOneWidget);
+      expect(find.text('Zurich HB'), findsOneWidget);
+      expect(find.text('Stadelhof'), findsOneWidget);
+      expect(find.text('Oerlikon'), findsNothing);
+
+      // Returning to the Matching: Transit sheet lists the matching stations under "2/3 stations..."
+      await tester.tap(find.byTooltip('Return'));
+      await tester.pumpAndSettle();
+      expect(find.text('2/3 stations with 9 letters'), findsOneWidget);
+      expect(find.text('Zurich HB'), findsOneWidget);
+      expect(find.text('Stadelhof'), findsOneWidget);
+      expect(find.text('Oerlikon'), findsNothing);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+
+      // 4. Tentacles preview renders Voronoi cells clipped to the range circle (Seeker's cell in teal, others in indigo)
+      controller.setDraftMeasuringSeeker(seekerPos);
+      controller.setDraftTentacleCategory(TentacleCategory.museums);
+      controller.startQuestionPreview(QuestionMapPreviewType.tentacles);
+      await tester.pumpAndSettle();
+
+      expect(capturedCircles.length, 1);
+      expect(
+        capturedPolygons.any(
+          (p) => p.borderColor == Colors.teal.shade700 && p.points.length >= 3,
+        ),
+        isTrue,
+        reason: 'Tentacles preview must highlight Seeker Voronoi cell in teal',
+      );
+      expect(
+        capturedPolygons.any(
+          (p) =>
+              p.borderColor == Colors.indigo.shade500.withValues(alpha: 0.65) &&
+              p.points.length >= 3,
+        ),
+        isTrue,
+        reason: 'Tentacles preview must draw other candidate Voronoi cells in indigo',
+      );
 
       controller.dispose();
     },

@@ -3,11 +3,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jetlag_app/geometry/map_geometry_engine.dart';
 import 'package:jetlag_app/models/game_models.dart';
 import 'package:jetlag_app/models/geo_models.dart';
+import 'package:jetlag_app/models/map_layer_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
 import 'package:jetlag_app/models/station_models.dart';
 import 'package:jetlag_app/services/location_service.dart';
 import 'package:jetlag_app/state/game_controller.dart';
 import 'package:jetlag_app/widgets/fast_map_layers.dart';
+import 'package:jetlag_app/widgets/map_hud_widgets.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -520,6 +522,125 @@ void main() {
       expect(controller.gpsPinRevision, greaterThan(gpsRevBefore));
       expect(controller.mapOverlayRevision, revBefore);
 
+      controller.dispose();
+    });
+
+    testWidgets(
+        'Simple terrain layer renders FastDistrictBordersLayer and is selectable in TerrainLayerButton',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = GameController(
+        locationService: _SteppingLocationService(),
+      );
+      await controller.initialize();
+      expect(
+        controller.availableTerrainLayers,
+        containsAll([MapTerrainLayer.standard, MapTerrainLayer.simple]),
+      );
+      expect(controller.terrainLayer, MapTerrainLayer.standard);
+
+      const districts = [
+        DistrictBoundary(
+          id: 'd1',
+          name: 'Kreis 1',
+          points: [
+            GeoPoint(51.44, 6.99),
+            GeoPoint(51.44, 7.02),
+            GeoPoint(51.46, 7.02),
+            GeoPoint(51.46, 6.99),
+          ],
+        ),
+        DistrictBoundary(
+          id: 'd2',
+          name: 'Kreis 2',
+          points: [
+            GeoPoint(51.46, 6.99),
+            GeoPoint(51.46, 7.02),
+            GeoPoint(51.48, 7.02),
+            GeoPoint(51.48, 6.99),
+          ],
+        ),
+      ];
+
+      const cities = [
+        DistrictBoundary(
+          id: 'c1',
+          name: 'Essen',
+          points: [
+            GeoPoint(51.43, 6.98),
+            GeoPoint(51.43, 7.03),
+            GeoPoint(51.49, 7.03),
+            GeoPoint(51.49, 6.98),
+          ],
+        ),
+      ];
+
+      final scene = FastDistrictBordersScene.build(
+        crs: const Epsg3857(),
+        districts: districts,
+        cities: cities,
+      );
+      expect(scene.isEmpty, isFalse);
+      expect(scene.districtCount, 2);
+      expect(scene.cityCount, 1);
+
+      final mapController = MapController();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Stack(
+              children: [
+                SizedBox(
+                  width: 400,
+                  height: 600,
+                  child: FlutterMap(
+                    mapController: mapController,
+                    options: const MapOptions(
+                      initialCenter: LatLng(51.46, 7.005),
+                      initialZoom: 12.0,
+                      initialRotation: 15.0,
+                      backgroundColor: Color(0xFFF2F4F7),
+                    ),
+                    children: const [
+                      FastDistrictBordersLayer(
+                        districts: districts,
+                        cities: cities,
+                      ),
+                    ],
+                  ),
+                ),
+                Align(
+                  alignment: Alignment.bottomRight,
+                  child: ListenableBuilder(
+                    listenable: controller,
+                    builder: (_, _) => TerrainLayerButton(
+                      selected: controller.terrainLayer,
+                      layers: controller.availableTerrainLayers,
+                      onSelected: controller.setTerrainLayer,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(FastDistrictBordersLayer), findsOneWidget);
+
+      mapController.move(const LatLng(51.45, 7.01), 13.0);
+      mapController.rotate(45.0);
+      await tester.pump();
+
+      await tester.tap(find.byTooltip('Terrain layers'));
+      await tester.pumpAndSettle();
+      expect(find.text('Standard'), findsOneWidget);
+      expect(find.text('Simple'), findsOneWidget);
+      await tester.tap(find.text('Simple'));
+      await tester.pumpAndSettle();
+      expect(controller.terrainLayer, MapTerrainLayer.simple);
+
+      mapController.dispose();
       controller.dispose();
     });
   });

@@ -1590,3 +1590,254 @@ class _FastLandmarksPainter extends CustomPainter {
   bool shouldRepaint(covariant _FastLandmarksPainter oldDelegate) =>
       !identical(oldDelegate.pins, pins) || oldDelegate.camera != camera;
 }
+
+// =============================================================================
+// 5. Single-Canvas District Borders Layer (for the street-free "Simple" view)
+// =============================================================================
+
+/// Cached world-space paths of all loaded district and city boundary rings in
+/// local zoom-12 Web Mercator units around ([refWx], [refWy]).
+class FastDistrictBordersScene {
+  FastDistrictBordersScene._({
+    required this.crs,
+    required this.refWx,
+    required this.refWy,
+    required this.districtPath,
+    required this.cityPath,
+    required this.districtCount,
+    required this.cityCount,
+  });
+
+  final Crs crs;
+  final double refWx;
+  final double refWy;
+  final Path districtPath;
+  final Path cityPath;
+  final int districtCount;
+  final int cityCount;
+
+  bool get isEmpty => districtCount == 0 && cityCount == 0;
+
+  static FastDistrictBordersScene build({
+    required Crs crs,
+    required List<DistrictBoundary> districts,
+    List<DistrictBoundary> cities = const [],
+  }) {
+    var minX = double.infinity;
+    var maxX = double.negativeInfinity;
+    var minY = double.infinity;
+    var maxY = double.negativeInfinity;
+
+    void scan(List<DistrictBoundary> list) {
+      for (final d in list) {
+        if (d.points.length < 3) continue;
+        for (final p in d.points) {
+          final (wx, wy) = crs.latLngToXY(LatLng(p.latitude, p.longitude), 1.0);
+          if (wx < minX) minX = wx;
+          if (wx > maxX) maxX = wx;
+          if (wy < minY) minY = wy;
+          if (wy > maxY) maxY = wy;
+        }
+      }
+    }
+
+    scan(districts);
+    scan(cities);
+
+    if (!minX.isFinite) {
+      return FastDistrictBordersScene._(
+        crs: crs,
+        refWx: 0.5,
+        refWy: 0.5,
+        districtPath: Path(),
+        cityPath: Path(),
+        districtCount: 0,
+        cityCount: 0,
+      );
+    }
+    final refWx = (minX + maxX) * 0.5;
+    final refWy = (minY + maxY) * 0.5;
+
+    int traceInto(Path path, List<DistrictBoundary> list) {
+      var count = 0;
+      for (final d in list) {
+        final ring = d.points;
+        if (ring.length < 3) continue;
+        var started = false;
+        for (final p in ring) {
+          final (wx, wy) = crs.latLngToXY(LatLng(p.latitude, p.longitude), 1.0);
+          final lx = (wx - refWx) * FastRegionScene.refScale;
+          final ly = (wy - refWy) * FastRegionScene.refScale;
+          if (!started) {
+            path.moveTo(lx, ly);
+            started = true;
+          } else {
+            path.lineTo(lx, ly);
+          }
+        }
+        if (started) {
+          path.close();
+          count++;
+        }
+      }
+      return count;
+    }
+
+    final districtPath = Path();
+    final cityPath = Path();
+    final districtCount = traceInto(districtPath, districts);
+    final cityCount = traceInto(cityPath, cities);
+
+    return FastDistrictBordersScene._(
+      crs: crs,
+      refWx: refWx,
+      refWy: refWy,
+      districtPath: districtPath,
+      cityPath: cityPath,
+      districtCount: districtCount,
+      cityCount: cityCount,
+    );
+  }
+}
+
+/// Renders all district and city boundaries in batched world-space canvas draw
+/// calls for the clean, street-free "Simple" terrain layer.
+class FastDistrictBordersLayer extends StatefulWidget {
+  const FastDistrictBordersLayer({
+    super.key,
+    required this.districts,
+    this.cities = const [],
+  });
+
+  final List<DistrictBoundary> districts;
+  final List<DistrictBoundary> cities;
+
+  @override
+  State<FastDistrictBordersLayer> createState() =>
+      _FastDistrictBordersLayerState();
+}
+
+class _FastDistrictBordersLayerState extends State<FastDistrictBordersLayer> {
+  FastDistrictBordersScene? _scene;
+
+  static bool _sameBoundaries(
+    List<DistrictBoundary> a,
+    List<DistrictBoundary> b,
+  ) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final da = a[i];
+      final db = b[i];
+      if (da.id != db.id || da.points.length != db.points.length) {
+        return false;
+      }
+      if (da.points.isNotEmpty &&
+          (da.points.first != db.points.first ||
+              da.points.last != db.points.last)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  @override
+  void didUpdateWidget(covariant FastDistrictBordersLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_sameBoundaries(oldWidget.districts, widget.districts) ||
+        !_sameBoundaries(oldWidget.cities, widget.cities)) {
+      _scene = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.districts.isEmpty && widget.cities.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final camera = MapCamera.of(context);
+    var scene = _scene;
+    if (scene == null || scene.crs != camera.crs) {
+      scene = FastDistrictBordersScene.build(
+        crs: camera.crs,
+        districts: widget.districts,
+        cities: widget.cities,
+      );
+      _scene = scene;
+    }
+    if (scene.isEmpty) return const SizedBox.shrink();
+
+    return _MapLayerTransform(
+      camera: camera,
+      child: CustomPaint(
+        size: camera.size,
+        isComplex: true,
+        painter: _FastDistrictBordersPainter(scene: scene, camera: camera),
+      ),
+    );
+  }
+}
+
+class _FastDistrictBordersPainter extends CustomPainter {
+  _FastDistrictBordersPainter({required this.scene, required this.camera});
+
+  final FastDistrictBordersScene scene;
+  final MapCamera camera;
+
+  static final Paint _districtBorderPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..color = const Color(0xFF64748B).withValues(alpha: 0.58)
+    ..strokeJoin = StrokeJoin.round
+    ..strokeCap = StrokeCap.round
+    ..isAntiAlias = true;
+
+  static final Paint _cityBorderPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..color = const Color(0xFF334155).withValues(alpha: 0.85)
+    ..strokeJoin = StrokeJoin.round
+    ..strokeCap = StrokeCap.round
+    ..isAntiAlias = true;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final zoomScale = camera.crs.scale(camera.zoom);
+    final k = zoomScale / FastRegionScene.refScale;
+    if (k <= 0 || !k.isFinite) return;
+
+    var refScreenX = scene.refWx * zoomScale - camera.pixelOrigin.dx;
+    final refScreenY = scene.refWy * zoomScale - camera.pixelOrigin.dy;
+
+    if (camera.crs.replicatesWorldLongitude) {
+      final worldWidth = camera.getWorldWidthAtZoom();
+      if (worldWidth > 0) {
+        final halfW = size.width * 0.5;
+        while (refScreenX - halfW > worldWidth * 0.5) {
+          refScreenX -= worldWidth;
+        }
+        while (refScreenX - halfW < -worldWidth * 0.5) {
+          refScreenX += worldWidth;
+        }
+      }
+    }
+
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    canvas.translate(refScreenX, refScreenY);
+    canvas.scale(k, k);
+
+    if (scene.districtCount > 0) {
+      _districtBorderPaint.strokeWidth = 1.1 / k;
+      canvas.drawPath(scene.districtPath, _districtBorderPaint);
+    }
+    if (scene.cityCount > 0) {
+      _cityBorderPaint.strokeWidth = 2.0 / k;
+      canvas.drawPath(scene.cityPath, _cityBorderPaint);
+    }
+
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _FastDistrictBordersPainter oldDelegate) =>
+      !identical(oldDelegate.scene, scene) || oldDelegate.camera != camera;
+}
