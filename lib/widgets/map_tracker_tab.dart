@@ -498,6 +498,8 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
             isQuestionPlacement ||
             (game.role != PlayerRole.seeker && !isHidingPeriod);
         final hideLayersButton = isPreviewing || isQuestionPlacement;
+        final isSimpleTerrain =
+            widget.controller.terrainLayer == MapTerrainLayer.simple;
         final showSeaLevelOverlay = game.hasElevationGrid &&
             (widget.controller.terrainLayer == MapTerrainLayer.seaLevel ||
                 (activePreview == QuestionMapPreviewType.measuring &&
@@ -572,6 +574,9 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                         options: MapOptions(
                           initialCenter: _cameraCenter,
                           initialZoom: 12.0,
+                          backgroundColor: isSimpleTerrain
+                              ? const Color(0xFFF2F4F7)
+                              : const Color(0xFFE0E0E0),
                           onMapReady: () {
                             _mapReady = true;
                             final pending = _pendingFocusPoint;
@@ -636,7 +641,25 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                           },
                         ),
                         children: [
-                          const AppOsmTileLayer(),
+                          if (!isSimpleTerrain) const AppOsmTileLayer(),
+                          if (isSimpleTerrain &&
+                              (game.districts.isNotEmpty ||
+                                  game.cities.isNotEmpty ||
+                                  game.effectiveCityRegions.isNotEmpty))
+                            FastDistrictBordersLayer(
+                              districts: game.districts,
+                              cities: game.cities.isNotEmpty
+                                  ? game.cities
+                                  : [
+                                      for (final r in game.effectiveCityRegions)
+                                        if (r.points.length >= 3)
+                                          DistrictBoundary(
+                                            id: r.id,
+                                            name: r.name,
+                                            points: r.points,
+                                          ),
+                                    ],
+                            ),
                           if (showSeaLevelOverlay)
                             SeaLevelOverlayLayer(
                               grid: game.elevationGrid!,

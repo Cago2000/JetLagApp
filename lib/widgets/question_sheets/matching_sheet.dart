@@ -569,12 +569,19 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                     final len = MatchingQuestion.stationNameLength(
                       nearestStation.name,
                     );
-                    final matchingCount = stations
+                    final matchingStations = stations
                         .where(
                           (s) =>
                               MatchingQuestion.stationNameLength(s.name) == len,
                         )
-                        .length;
+                        .toList()
+                      ..sort(
+                        (a, b) => GeoMath.haversineMeters(seeker, a.location)
+                            .compareTo(
+                          GeoMath.haversineMeters(seeker, b.location),
+                        ),
+                      );
+                    final matchingCount = matchingStations.length;
                     final eval = visibleHider == null
                         ? null
                         : AutoAnswerEngine.evaluateMatchingStationNameLength(
@@ -602,6 +609,21 @@ class _MatchingSheetState extends State<_MatchingSheet> {
                         '$matchingCount/${stations.length} stations with $len ${len == 1 ? 'letter' : 'letters'}',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
+                      if (matchingStations.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        QuestionDistanceChipList(
+                          items: [
+                            for (final s in matchingStations)
+                              (
+                                name: s.name,
+                                distanceMeters: GeoMath.haversineMeters(
+                                  seeker,
+                                  s.location,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
                       if (eval != null) ...[
                         const SizedBox(height: 2),
                         Text(

@@ -1239,6 +1239,39 @@ void main() {
         landmarks: denseSites,
       );
       expect(identical(cachedDense, denseCells), isTrue);
+
+      // 3. Tentacles Voronoi cells clip strictly inside the Tentacles range circle
+      final tentacleSites = [
+        GeoMath.destinationPoint(center, 400, 0),
+        GeoMath.destinationPoint(center, 600, math.pi),
+      ];
+      final tentacleCells = MapGeometryEngine.tentaclesVoronoiPreviewPolygons(
+        gameAreaPolygons: [squareArea],
+        seekerPosition: center,
+        radiusMeters: 1600,
+        candidates: tentacleSites,
+      );
+      expect(tentacleCells.length, 2);
+      expect(
+        tentacleCells[0].any(
+          (p) => MapGeometryEngine.isPointInPolygon(tentacleSites[0], p),
+        ),
+        isTrue,
+      );
+      expect(
+        tentacleCells[1].any(
+          (p) => MapGeometryEngine.isPointInPolygon(tentacleSites[1], p),
+        ),
+        isTrue,
+      );
+      // Point well outside the 1600 m tentacle circle must not lie in any cell
+      final outsideCircle = GeoMath.destinationPoint(center, 2500, 0);
+      expect(
+        tentacleCells
+            .expand((c) => c)
+            .any((p) => MapGeometryEngine.isPointInPolygon(outsideCircle, p)),
+        isFalse,
+      );
     });
   });
 }

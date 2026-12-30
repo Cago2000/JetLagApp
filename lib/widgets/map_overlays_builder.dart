@@ -1846,6 +1846,7 @@ void _addDraftAndPreviewOverlays({
         for (final station in game.activeStations) {
           if (MatchingQuestion.stationNameLength(station.name) != len) continue;
           matchCount++;
+          final isNearest = station.id == nearest.id;
           circles.add(
             CircleMarker(
               point: _toLatLng(station.location),
@@ -1854,6 +1855,13 @@ void _addDraftAndPreviewOverlays({
               color: Colors.teal.withValues(alpha: 0.22),
               borderColor: Colors.teal.shade700,
               borderStrokeWidth: 2.2,
+            ),
+          );
+          markers.add(
+            _stationNameTagMarker(
+              point: _toLatLng(station.location),
+              label: station.name,
+              color: isNearest ? Colors.teal.shade800 : Colors.teal.shade700,
             ),
           );
         }
@@ -1891,12 +1899,38 @@ void _addDraftAndPreviewOverlays({
 
   final previewTentacle = controller.draftPreviewTentacleCategory;
   if (previewTentacle != null && effectiveSeeker != null) {
+    final tentacleCandidates = activePreview == QuestionMapPreviewType.tentacles
+        ? allPreviewLandmarks
+        : [
+            for (final lm in controller.tentacleCandidatesInRange(
+              seekerPosition: effectiveSeeker,
+              category: previewTentacle,
+            ))
+              (
+                location: lm.location,
+                name: lm.name,
+                category: previewTentacle.landmarkCategory,
+              ),
+          ];
+    if (tentacleCandidates.isNotEmpty) {
+      _addTentaclesVoronoiPreview(
+        game: game,
+        analysis: controller.analysis,
+        seeker: effectiveSeeker,
+        radiusMeters: previewTentacle.radiusMeters,
+        candidates: tentacleCandidates,
+        polygons: polygons,
+        polylines: polylines,
+      );
+    }
     circles.add(
       CircleMarker(
         point: _toLatLng(effectiveSeeker),
         radius: previewTentacle.radiusMeters,
         useRadiusInMeter: true,
-        color: Colors.teal.withValues(alpha: 0.08),
+        color: Colors.teal.withValues(
+          alpha: tentacleCandidates.isEmpty ? 0.08 : 0.03,
+        ),
         borderColor: Colors.teal.shade700,
         borderStrokeWidth: 2.2,
       ),
@@ -2330,6 +2364,147 @@ void _addMatchingVoronoiPreview({
       ),
     );
   }
+}
+
+void _addTentaclesVoronoiPreview({
+  required JetLagGame game,
+  required RegionAnalysis analysis,
+  required GeoPoint seeker,
+  required double radiusMeters,
+  required List<LandmarkCandidate> candidates,
+  required List<Polygon> polygons,
+  required List<Polyline> polylines,
+}) {
+  var targetIdx = 0;
+  var minDist = GeoMath.haversineMeters(seeker, candidates.first.location);
+  for (var i = 1; i < candidates.length; i++) {
+    final d = GeoMath.haversineMeters(seeker, candidates[i].location);
+    if (d < minDist) {
+      minDist = d;
+      targetIdx = i;
+    }
+  }
+  final matched = candidates[targetIdx];
+  final allCells = MapGeometryEngine.tentaclesVoronoiPreviewPolygons(
+    gameAreaPolygons: game.effectiveRegionPolygons,
+    validPolygons: analysis.eliminatedPolygons.isNotEmpty
+        ? analysis.validPolygons
+        : const [],
+    seekerPosition: seeker,
+    radiusMeters: radiusMeters,
+    candidates: [for (final c in candidates) c.location],
+  );
+
+  // Draw non-seeker candidate Voronoi cells first in subtle indigo, then the
+  // Seeker's current Voronoi cell on top in teal (matching Matching preview).
+  final drawnNonTargetLocs = <GeoPoint>[];
+  for (var i = 0; i < allCells.length; i++) {
+    if (i == targetIdx) continue;
+    final loc = candidates[i].location;
+    if (GeoMath.haversineMeters(loc, matched.location) < 1.0) continue;
+    var isDuplicate = false;
+    for (final seen in drawnNonTargetLocs) {
+      if (GeoMath.haversineMeters(loc, seen) < 1.0) {
+        isDuplicate = true;
+        break;
+      }
+    }
+    if (isDuplicate) continue;
+    drawnNonTargetLocs.add(loc);
+    for (final poly in allCells[i]) {
+      if (poly.outer.length < 3) continue;
+      polygons.add(
+        Polygon(
+          points: poly.outer.map(_toLatLng).toList(),
+          holePointsList: poly.holes.isEmpty
+              ? null
+              : [for (final hole in poly.holes) hole.map(_toLatLng).toList()],
+          color: Colors.indigo.withValues(alpha: 0.08),
+          borderColor: Colors.indigo.shade500.withValues(alpha: 0.65),
+          borderStrokeWidth: 1.4,
+        ),
+      );
+    }
+  }
+
+  if (targetIdx < allCells.length) {
+    for (final poly in allCells[targetIdx]) {
+      if (poly.outer.length < 3) continue;
+      final outerLatLng = poly.outer.map(_toLatLng).toList();
+      polygons.add(
+        Polygon(
+          points: outerLatLng,
+          holePointsList: poly.holes.isEmpty
+              ? null
+              : [for (final hole in poly.holes) hole.map(_toLatLng).toList()],
+          color: Colors.teal.withValues(alpha: 0.24),
+          borderColor: Colors.teal.shade700,
+          borderStrokeWidth: 2.4,
+        ),
+      );
+      polylines.add(
+        Polyline(
+          points: [...outerLatLng, outerLatLng.first],
+          color: Colors.teal.shade700,
+          strokeWidth: 2.2,
+          pattern: StrokePattern.dashed(segments: const [8, 5]),
+        ),
+      );
+      for (final hole in poly.holes) {
+        if (hole.length < 3) continue;
+        final holeLatLng = hole.map(_toLatLng).toList();
+        polylines.add(
+          Polyline(
+            points: [...holeLatLng, holeLatLng.first],
+            color: Colors.teal.shade700,
+            strokeWidth: 2.2,
+            pattern: StrokePattern.dashed(segments: const [8, 5]),
+          ),
+        );
+      }
+    }
+  }
+}
+
+Marker _stationNameTagMarker({
+  required LatLng point,
+  required String label,
+  required Color color,
+}) {
+  return Marker(
+    point: point,
+    width: 136,
+    height: 46,
+    child: Align(
+      alignment: Alignment.bottomCenter,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.92),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: Colors.white, width: 1.0),
+          boxShadow: const [
+            BoxShadow(
+              color: Colors.black26,
+              blurRadius: 2,
+              offset: Offset(0, 1),
+            ),
+          ],
+        ),
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 10,
+            fontWeight: FontWeight.w700,
+            height: 1.15,
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 void _addLandmarkClosestDistancePreview({

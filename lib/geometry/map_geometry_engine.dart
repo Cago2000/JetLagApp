@@ -954,6 +954,9 @@ class MapGeometryEngine {
   static List<List<GeoPoint>>? _lastAllVoronoiAreaPolysRef;
   static List<List<GeoPolygon>> _lastAllVoronoiPreviewResult = const [];
 
+  static int? _lastTentaclesVoronoiKey;
+  static List<List<GeoPolygon>> _lastTentaclesVoronoiResult = const [];
+
   static final List<
       ({
         List<GeoPoint> ringRef,
@@ -1223,6 +1226,76 @@ class MapGeometryEngine {
     return _ensureValid(_gf.createPolygon4(coords));
   }
 
+  static List<List<GeoPolygon>> _computeAllVoronoiCellsForClipGeom({
+    required List<GeoPoint> landmarks,
+    required GeoPoint origin,
+    required dts.Geometry clipGeom,
+  }) {
+    if (landmarks.isEmpty || clipGeom.isEmpty()) return const [];
+    if (landmarks.length == 1) {
+      return List<List<GeoPolygon>>.unmodifiable([
+        List<GeoPolygon>.unmodifiable(_extractPolygons(clipGeom, origin)),
+      ]);
+    }
+
+    final clipEnv = clipGeom.getEnvelopeInternal();
+    final envBox = _envelopeBoxGeometry(clipEnv);
+    final localPts = [for (final p in landmarks) _toLocal(p, origin)];
+    final envCenterX = (clipEnv.minX + clipEnv.maxX) * 0.5;
+    final envCenterY = (clipEnv.minY + clipEnv.maxY) * 0.5;
+    var maxSiteDist = 0.0;
+    for (final pt in localPts) {
+      final dx = pt.x - envCenterX;
+      final dy = pt.y - envCenterY;
+      final d = math.sqrt(dx * dx + dy * dy);
+      if (d > maxSiteDist) maxSiteDist = d;
+    }
+    final envDiag = math.sqrt(
+      clipEnv.width * clipEnv.width + clipEnv.height * clipEnv.height,
+    );
+    final useFastLocal =
+        landmarks.length > 24 && maxSiteDist <= 80000.0 && envDiag <= 120000.0;
+
+    final cells = <List<GeoPolygon>>[];
+    for (var i = 0; i < landmarks.length; i++) {
+      final rawCell = useFastLocal
+          ? _fastLocalVoronoiCell(
+              targetIndex: i,
+              localPts: localPts,
+              env: clipEnv,
+            )
+          : _voronoiCellForIndex(
+              targetIndex: i,
+              points: landmarks,
+              gameGeom: envBox,
+              origin: origin,
+            );
+      if (rawCell == null || rawCell.isEmpty()) {
+        cells.add(const <GeoPolygon>[]);
+        continue;
+      }
+      final rawEnv = rawCell.getEnvelopeInternal();
+      if (rawEnv.maxX < clipEnv.minX ||
+          rawEnv.minX > clipEnv.maxX ||
+          rawEnv.maxY < clipEnv.minY ||
+          rawEnv.minY > clipEnv.maxY) {
+        cells.add(const <GeoPolygon>[]);
+        continue;
+      }
+      final clipped = _safeIntersection(clipGeom, rawCell);
+      if (clipped == null || clipped.isEmpty()) {
+        cells.add(const <GeoPolygon>[]);
+        continue;
+      }
+      cells.add(
+        List<GeoPolygon>.unmodifiable(
+          _extractPolygons(_ensureValid(clipped), origin),
+        ),
+      );
+    }
+    return List<List<GeoPolygon>>.unmodifiable(cells);
+  }
+
   /// Computes Voronoi cell polygons for every site in [landmarks], clipped to
   /// [validPolygons] (when non-empty), [gameAreaPolygons], or a generous
   /// bounding box around [landmarks] when no game area is configured.
@@ -1261,78 +1334,76 @@ class MapGeometryEngine {
       landmarks: landmarks,
     );
     if (clipRegion == null) return const [];
-    final origin = clipRegion.origin;
-    final clipGeom = clipRegion.clipGeom;
 
-    late final List<List<GeoPolygon>> result;
-    if (landmarks.length == 1) {
-      result = List<List<GeoPolygon>>.unmodifiable([
-        List<GeoPolygon>.unmodifiable(_extractPolygons(clipGeom, origin)),
-      ]);
-    } else {
-      final clipEnv = clipGeom.getEnvelopeInternal();
-      final envBox = _envelopeBoxGeometry(clipEnv);
-      final localPts = [for (final p in landmarks) _toLocal(p, origin)];
-      final envCenterX = (clipEnv.minX + clipEnv.maxX) * 0.5;
-      final envCenterY = (clipEnv.minY + clipEnv.maxY) * 0.5;
-      var maxSiteDist = 0.0;
-      for (final pt in localPts) {
-        final dx = pt.x - envCenterX;
-        final dy = pt.y - envCenterY;
-        final d = math.sqrt(dx * dx + dy * dy);
-        if (d > maxSiteDist) maxSiteDist = d;
-      }
-      final envDiag = math.sqrt(
-        clipEnv.width * clipEnv.width + clipEnv.height * clipEnv.height,
-      );
-      final useFastLocal =
-          landmarks.length > 24 && maxSiteDist <= 80000.0 && envDiag <= 120000.0;
-
-      final cells = <List<GeoPolygon>>[];
-      for (var i = 0; i < landmarks.length; i++) {
-        final rawCell = useFastLocal
-            ? _fastLocalVoronoiCell(
-                targetIndex: i,
-                localPts: localPts,
-                env: clipEnv,
-              )
-            : _voronoiCellForIndex(
-                targetIndex: i,
-                points: landmarks,
-                gameGeom: envBox,
-                origin: origin,
-              );
-        if (rawCell == null || rawCell.isEmpty()) {
-          cells.add(const <GeoPolygon>[]);
-          continue;
-        }
-        final rawEnv = rawCell.getEnvelopeInternal();
-        if (rawEnv.maxX < clipEnv.minX ||
-            rawEnv.minX > clipEnv.maxX ||
-            rawEnv.maxY < clipEnv.minY ||
-            rawEnv.minY > clipEnv.maxY) {
-          cells.add(const <GeoPolygon>[]);
-          continue;
-        }
-        final clipped = _safeIntersection(clipGeom, rawCell);
-        if (clipped == null || clipped.isEmpty()) {
-          cells.add(const <GeoPolygon>[]);
-          continue;
-        }
-        cells.add(
-          List<GeoPolygon>.unmodifiable(
-            _extractPolygons(_ensureValid(clipped), origin),
-          ),
-        );
-      }
-      result = List<List<GeoPolygon>>.unmodifiable(cells);
-    }
+    final result = _computeAllVoronoiCellsForClipGeom(
+      landmarks: landmarks,
+      origin: clipRegion.origin,
+      clipGeom: clipRegion.clipGeom,
+    );
 
     _lastAllVoronoiPreviewKey = cacheKey;
     _lastAllVoronoiLandmarksRef = landmarks;
     _lastAllVoronoiValidPolysRef = validPolygons;
     _lastAllVoronoiAreaPolysRef = gameAreaPolygons;
     _lastAllVoronoiPreviewResult = result;
+    return result;
+  }
+
+  /// Computes Voronoi cell polygons for every in-range Tentacles candidate in
+  /// [candidates], clipped to the intersection of the Tentacles range circle
+  /// around [seekerPosition] and the remaining valid / game area region.
+  static List<List<GeoPolygon>> tentaclesVoronoiPreviewPolygons({
+    required List<List<GeoPoint>> gameAreaPolygons,
+    List<GeoPolygon> validPolygons = const [],
+    required GeoPoint seekerPosition,
+    required double radiusMeters,
+    required List<GeoPoint> candidates,
+  }) {
+    if (candidates.isEmpty || radiusMeters <= 0) return const [];
+    final rawRings = gameAreaPolygons.where((r) => r.length >= 3).toList();
+    final cacheKey = Object.hash(
+      seekerPosition,
+      radiusMeters,
+      candidates.length,
+      validPolygons.isEmpty ? 0 : _geoPolygonsHash(validPolygons),
+      rawRings.isEmpty ? 0 : _ringsHash(rawRings),
+      Object.hashAll(candidates),
+    );
+    if (_lastTentaclesVoronoiKey == cacheKey) {
+      return _lastTentaclesVoronoiResult;
+    }
+
+    final circleRing = GeoMath.circleRing(
+      seekerPosition,
+      radiusMeters,
+      segments: 72,
+    );
+    final clipRegion = _buildVoronoiClipRegion(
+      rawRings: rawRings.isNotEmpty ? rawRings : [circleRing],
+      validPolygons: validPolygons,
+      landmarks: candidates,
+    );
+    if (clipRegion == null) return const [];
+
+    final circlePoly = _ringToDtsPolygon(circleRing, clipRegion.origin);
+    if (circlePoly == null) return const [];
+    final insideCircle = _safeIntersection(
+      clipRegion.clipGeom,
+      _ensureValid(circlePoly),
+    );
+    if (insideCircle == null || insideCircle.isEmpty()) {
+      _lastTentaclesVoronoiKey = cacheKey;
+      _lastTentaclesVoronoiResult = const [];
+      return const [];
+    }
+
+    final result = _computeAllVoronoiCellsForClipGeom(
+      landmarks: candidates,
+      origin: clipRegion.origin,
+      clipGeom: _ensureValid(insideCircle),
+    );
+    _lastTentaclesVoronoiKey = cacheKey;
+    _lastTentaclesVoronoiResult = result;
     return result;
   }
 
