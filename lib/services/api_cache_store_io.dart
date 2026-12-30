@@ -6,7 +6,8 @@ import 'package:path_provider/path_provider.dart';
 
 import 'api_cache.dart';
 
-ApiCacheStore? createApiCacheStore() => _FileApiCacheStore();
+ApiCacheStore? createApiCacheStore({String subdirectory = 'api_cache'}) =>
+    _FileApiCacheStore(subdirectory: subdirectory);
 
 /// Stores each cached response as one file inside the app cache directory.
 ///
@@ -14,13 +15,16 @@ ApiCacheStore? createApiCacheStore() => _FileApiCacheStore();
 /// `path_provider` is unavailable) so the cache silently degrades to
 /// memory-only instead of breaking API calls.
 class _FileApiCacheStore implements ApiCacheStore {
+  _FileApiCacheStore({required this.subdirectory});
+
+  final String subdirectory;
   Future<Directory?>? _dirFuture;
 
   Future<Directory?> _dir() {
     return _dirFuture ??= () async {
       try {
         final base = await getApplicationCacheDirectory();
-        final dir = Directory(p.join(base.path, 'api_cache'));
+        final dir = Directory(p.join(base.path, subdirectory));
         if (!await dir.exists()) await dir.create(recursive: true);
         return dir;
       } catch (_) {
@@ -104,5 +108,22 @@ class _FileApiCacheStore implements ApiCacheStore {
         } catch (_) {}
       }
     } catch (_) {}
+  }
+
+  @override
+  Future<int> totalBytes() async {
+    try {
+      final dir = await _dir();
+      if (dir == null || !await dir.exists()) return 0;
+      var total = 0;
+      await for (final e in dir.list()) {
+        if (e is! File) continue;
+        final stat = await e.stat();
+        total += stat.size;
+      }
+      return total;
+    } catch (_) {
+      return 0;
+    }
   }
 }

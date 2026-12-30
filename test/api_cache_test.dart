@@ -59,6 +59,17 @@ class _TempDirApiCacheStore implements ApiCacheStore {
       total -= e.size;
     }
   }
+
+  @override
+  Future<int> totalBytes() async {
+    var total = 0;
+    await for (final e in dir.list()) {
+      if (e is! File) continue;
+      final stat = await e.stat();
+      total += stat.size;
+    }
+    return total;
+  }
 }
 
 void main() {

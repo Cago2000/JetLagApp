@@ -8,6 +8,7 @@ import '../models/question_models.dart';
 import '../models/station_models.dart';
 import '../services/landmark_search_service.dart';
 import '../state/game_controller.dart';
+import 'app_osm_tile_layer.dart';
 import 'custom_questions_screen.dart';
 import 'debug_menu_sheet.dart';
 import 'fast_map_layers.dart';
@@ -563,12 +564,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                   },
                                 ),
                                 children: [
-                                  TileLayer(
-                                    urlTemplate:
-                                        'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                                    userAgentPackageName:
-                                        'com.example.jetlag_app',
-                                  ),
+                                  const AppOsmTileLayer(),
                                   FastRegionOverlayLayer(
                                     cityRegions: regionsSrc,
                                     fallbackPolygons: polysSrc,

@@ -11,6 +11,7 @@ import '../models/map_layer_models.dart';
 import '../models/question_models.dart';
 import '../models/station_models.dart';
 import '../state/game_controller.dart';
+import 'app_osm_tile_layer.dart';
 import 'fast_map_layers.dart';
 import 'gps_info_popup.dart';
 import 'map_hud_widgets.dart';
@@ -604,11 +605,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                           },
                         ),
                         children: [
-                          TileLayer(
-                            urlTemplate:
-                                'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                            userAgentPackageName: 'com.example.jetlag_app',
-                          ),
+                          const AppOsmTileLayer(),
                           if (showSeaLevelOverlay)
                             SeaLevelOverlayLayer(
                               grid: game.elevationGrid!,

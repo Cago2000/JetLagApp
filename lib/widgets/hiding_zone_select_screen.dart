@@ -8,6 +8,7 @@ import '../models/game_models.dart';
 import '../models/geo_models.dart';
 import '../models/station_models.dart';
 import '../state/game_controller.dart';
+import 'app_osm_tile_layer.dart';
 import 'debug_menu_sheet.dart';
 import 'fast_map_layers.dart';
 import 'lobby_sheet.dart';
@@ -503,11 +504,7 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
                     },
                   ),
                   children: [
-                    TileLayer(
-                      urlTemplate:
-                          'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                      userAgentPackageName: 'com.example.jetlag_app',
-                    ),
+                    const AppOsmTileLayer(),
                     FastRegionOverlayLayer(
                       cityRegions: cityRegions,
                       fallbackPolygons: game.effectiveRegionPolygons,
