@@ -82,9 +82,9 @@ class LobbySyncForegroundService : Service() {
                 recordAndDispatchLocation(appCtx, location)
             }
         }
-        val request = LocationRequestCompat.Builder(3000L)
+        val request = LocationRequestCompat.Builder(5000L)
             .setMinUpdateDistanceMeters(0f)
-            .setMinUpdateIntervalMillis(2500L)
+            .setMinUpdateIntervalMillis(4000L)
             .setQuality(LocationRequestCompat.QUALITY_HIGH_ACCURACY)
             .build()
         // Listen on the primary fused/GPS provider only so secondary providers
@@ -253,7 +253,9 @@ class LobbySyncForegroundService : Service() {
         }
         val shouldTrackGps = trackGps && lastFgsHasLocation
         if (shouldTrackGps) {
-            acquireWakeLock()
+            // Avoid holding a continuous 6h PARTIAL_WAKE_LOCK; acquire a short
+            // scoped wake lock only around actual network flushes instead.
+            releaseWakeLock()
             startContinuousLocationUpdatesIfNeeded(true)
         } else {
             stopContinuousLocationUpdates()
@@ -793,23 +795,22 @@ class LobbySyncForegroundService : Service() {
                 val elapsedMs = prev?.let { nowMs - it.second } ?: Long.MAX_VALUE
 
                 // When Flutter UI is actively in the foreground, Dart normally handles
-                // the focused active room at 3-4s cadence and reports back via
-                // markDartLocationPublished. Keep a 9s native failsafe so open-app
-                // GPS can never stall even if Dart's stream or channel pauses.
+                // the focused active room and reports back via markDartLocationPublished.
+                // Keep a 55s native failsafe so open-app GPS never stalls even if Dart pauses.
                 if (uiInForeground && target.roomCode == activeRoom) {
                     val sinceUiResumedMs = nowMs - mainUiResumedAtMs
                     val effectiveIdleMs = minOf(elapsedMs, sinceUiResumedMs)
                     val needsForegroundFailsafe = isFirebase &&
                         target.allowStationaryFallback &&
-                        effectiveIdleMs >= 9_000L
+                        effectiveIdleMs >= 55_000L
                     if (!needsForegroundFailsafe) continue
                 }
 
                 val shouldSend = if (isFirebase) {
                     prev == null ||
-                        (distMoved >= 5.0f && elapsedMs >= 3_000L) ||
+                        (distMoved >= 5.0f && elapsedMs >= 4_000L) ||
                         distMoved >= 10.0f ||
-                        elapsedMs >= 4_000L
+                        elapsedMs >= 45_000L
                 } else {
                     prev == null || distMoved >= 10.0f
                 }
@@ -833,7 +834,19 @@ class LobbySyncForegroundService : Service() {
             location: Location,
             nowMs: Long,
         ) {
+            var scopedWakeLock: PowerManager.WakeLock? = null
             try {
+                try {
+                    val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    scopedWakeLock = pm?.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK,
+                        "$WAKE_LOCK_TAG:publish",
+                    )?.apply {
+                        setReferenceCounted(false)
+                        acquire(10_000L)
+                    }
+                } catch (_: Throwable) {
+                }
                 val topic = topicForRoom(target.roomCode)
                 val sender = if (target.playerName.isNotEmpty()) {
                     target.playerName
@@ -902,6 +915,13 @@ class LobbySyncForegroundService : Service() {
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "Native GPS publish failed for room ${target.roomCode}: ${t.message}")
+            } finally {
+                try {
+                    if (scopedWakeLock != null && scopedWakeLock.isHeld) {
+                        scopedWakeLock.release()
+                    }
+                } catch (_: Throwable) {
+                }
             }
         }
 

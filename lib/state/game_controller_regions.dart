@@ -289,8 +289,12 @@ mixin _GameControllerRegions on _GameControllerBase {
     notifyListeners();
   }
 
+  String? _lastDistrictsFetchError;
+  bool _lastDistrictsFromCache = false;
+
   Future<List<DistrictBoundary>> fetchDistrictsInRegion({
     void Function(String status)? onProgress,
+    bool persist = true,
   }) async {
     if (isSetupLocked || _isFetchingDistricts) return _activeGame.districts;
     final selectedPolys = _activeGame.selectedRegions
@@ -303,6 +307,8 @@ mixin _GameControllerRegions on _GameControllerBase {
     if (polys.isEmpty) return const [];
 
     _isFetchingDistricts = true;
+    _lastDistrictsFetchError = null;
+    _lastDistrictsFromCache = false;
     notifyListeners();
     try {
       final fetched = await _regionSearchService.fetchDistrictsAndCitiesInRegions(
@@ -310,7 +316,12 @@ mixin _GameControllerRegions on _GameControllerBase {
         onProgress: onProgress,
       );
       if (_isDisposed) return const [];
-      if (_activeGame.effectiveRegionPolygons.isNotEmpty) {
+      _lastDistrictsFetchError = fetched.errorMessage;
+      _lastDistrictsFromCache = fetched.fromCache;
+      final failedCompletely = fetched.errorMessage != null &&
+          fetched.districts.isEmpty &&
+          fetched.cities.isEmpty;
+      if (!failedCompletely && _activeGame.effectiveRegionPolygons.isNotEmpty) {
         await _updateActiveGame(
           _activeGame.copyWith(
             districts: fetched.districts,
@@ -318,8 +329,11 @@ mixin _GameControllerRegions on _GameControllerBase {
           ),
           recompute:
               fetched.cities.isNotEmpty || _activeGame.cities.isNotEmpty,
+          persist: persist,
         );
-        await _syncActiveRegionsToCache();
+        if (persist) {
+          await _syncActiveRegionsToCache();
+        }
       }
       return fetched.districts;
     } finally {
@@ -1329,13 +1343,16 @@ mixin _GameControllerRegions on _GameControllerBase {
     var nextWaterFeatures = _activeGame.waterFeatures;
     var nextElevationGrid = _activeGame.elevationGrid;
 
+    var lastWasNetworkOsmCall = false;
     for (var i = 0; i < toFetch.length; i++) {
       final category = toFetch[i];
       _landmarkFetchStatus =
           'Loading ${category.label} (${i + 1}/${toFetch.length})...';
       notifyListeners();
 
-      if (i > 0) {
+      if (i > 0 &&
+          lastWasNetworkOsmCall &&
+          category != MeasuringCategory.seaLevel) {
         await Future<void>.delayed(const Duration(milliseconds: 1050));
       }
 
@@ -1359,6 +1376,7 @@ mixin _GameControllerRegions on _GameControllerBase {
             elevRes.errorMessage ?? 'Could not load elevation grid.',
           );
         }
+        lastWasNetworkOsmCall = false;
         continue;
       }
 
@@ -1373,12 +1391,16 @@ mixin _GameControllerRegions on _GameControllerBase {
               if (wf.polylines.isNotEmpty && wf.polylines.first.isNotEmpty)
                 LandmarkPin(name: wf.name, location: wf.polylines.first.first),
           ];
-          results[category] = LandmarkFetchResult.success(repPins);
+          results[category] = LandmarkFetchResult.success(
+            repPins,
+            fromCache: waterRes.fromCache,
+          );
         } else {
           results[category] = LandmarkFetchResult.failure(
             waterRes.errorMessage ?? 'Could not load bodies of water.',
           );
         }
+        lastWasNetworkOsmCall = !waterRes.fromCache;
         continue;
       }
 
@@ -1390,6 +1412,7 @@ mixin _GameControllerRegions on _GameControllerBase {
       if (res.isSuccess) {
         nextCache[category.name] = res.landmarks;
       }
+      lastWasNetworkOsmCall = !res.fromCache;
     }
 
     await _updateActiveGame(
@@ -1496,6 +1519,7 @@ mixin _GameControllerRegions on _GameControllerBase {
               stationsFetchedAt: DateTime.now(),
             ),
             recompute: false,
+            persist: false,
           );
           _loadedEmptyRegionAspects.remove('Train Stations');
           stationsFetched = cachedRail.length;
@@ -1540,6 +1564,7 @@ mixin _GameControllerRegions on _GameControllerBase {
               stationsFetchedAt: DateTime.now(),
             ),
             recompute: false,
+            persist: false,
           );
           _loadedEmptyRegionAspects.remove('Subway & Light Rail');
           subwayLightRailFetched = cachedSubway.length;
@@ -1681,6 +1706,7 @@ mixin _GameControllerRegions on _GameControllerBase {
             ),
             recompute:
                 restoredCities.isNotEmpty || _activeGame.cities.isNotEmpty,
+            persist: false,
           );
           districtsFetched = restoredDistricts.length;
           if (restoredDistricts.isEmpty) {
@@ -1692,14 +1718,23 @@ mixin _GameControllerRegions on _GameControllerBase {
           if (lastWasOsmCall) {
             await Future<void>.delayed(const Duration(milliseconds: 600));
           }
-          final fetched = await fetchDistrictsInRegion();
-          districtsFetched = fetched.length;
-          if (fetched.isEmpty) {
-            _loadedEmptyRegionAspects.add('Districts');
+          final fetched = await fetchDistrictsInRegion(persist: false);
+          final districtErr = _lastDistrictsFetchError;
+          if (districtErr != null) {
+            errors.add('Districts: $districtErr');
+            if (fetched.isNotEmpty) {
+              districtsFetched = fetched.length;
+              _loadedEmptyRegionAspects.remove('Districts');
+            }
           } else {
-            _loadedEmptyRegionAspects.remove('Districts');
+            districtsFetched = fetched.length;
+            if (fetched.isEmpty) {
+              _loadedEmptyRegionAspects.add('Districts');
+            } else {
+              _loadedEmptyRegionAspects.remove('Districts');
+            }
           }
-          lastWasOsmCall = true;
+          lastWasOsmCall = !_lastDistrictsFromCache;
         }
         notifyListeners();
       }
@@ -1813,7 +1848,7 @@ mixin _GameControllerRegions on _GameControllerBase {
                 landmarkResults[category] = LandmarkFetchResult.failure(err);
                 errors.add('${category.label}: $err');
               }
-              lastWasOsmCall = true;
+              lastWasOsmCall = !waterRes.fromCache;
             }
           } else {
             final canUseCachedPins = allCached != null &&
@@ -1830,7 +1865,7 @@ mixin _GameControllerRegions on _GameControllerBase {
               }
               nextCache[category.name] = mergedPins;
               landmarkResults[category] =
-                  LandmarkFetchResult.success(mergedPins);
+                  LandmarkFetchResult.success(mergedPins, fromCache: true);
             } else {
               if (lastWasOsmCall && !isAwsOnly) {
                 await Future<void>.delayed(const Duration(milliseconds: 1050));
@@ -1845,7 +1880,7 @@ mixin _GameControllerRegions on _GameControllerBase {
               } else if (res.errorMessage != null) {
                 errors.add('${category.label}: ${res.errorMessage}');
               }
-              lastWasOsmCall = true;
+              lastWasOsmCall = !res.fromCache;
             }
           }
 
@@ -1859,11 +1894,11 @@ mixin _GameControllerRegions on _GameControllerBase {
           );
           notifyListeners();
         }
-        await _persist();
-        await _syncActiveRegionsToCache();
         _isFetchingLandmarks = false;
         _landmarkFetchStatus = null;
       }
+      await _persist();
+      await _syncActiveRegionsToCache();
     } finally {
       _isLoadingRegionData = false;
       _isFetchingLandmarks = false;

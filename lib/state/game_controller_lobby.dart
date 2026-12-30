@@ -1462,23 +1462,40 @@ mixin _GameControllerLobby on _GameControllerBase {
     if (distMeters >= 10.0) {
       return true;
     }
-    // Stationary timestamp refresh: publish every ~4s when a genuinely newer
-    // GPS fix arrived since the previous publish, unless another active
-    // teammate on the SAME team currently owns the team pin (within 15s).
-    // Non-teammate overrides (e.g. opposing team Pick Map) or stale session
-    // senderIds are reclaimed on the next 4s cycle so open-app GPS never stalls.
+    // Stationary timestamp refresh:
+    // - If another non-teammate overrode our team pin (e.g. opposing-team Pick
+    //   Map override or stale session senderId), reclaim quickly after 4s so
+    //   open-app GPS never stalls.
+    // - Once we already own our own team pin and haven't moved, widen the
+    //   stationary heartbeat to 45s so cellular radios can drop to RRC_IDLE
+    //   instead of waking every peer every 4s.
     if (isFirebase && elapsed >= const Duration(seconds: 4)) {
-      final lastFix = _lastLocationFetchedAt;
-      final hasFresherFix = lastFix != null &&
-          lastFix.isAfter(prev.at) &&
-          now.difference(lastFix) <= const Duration(seconds: 15);
-      final ownedByOtherActiveTeammate = _isTeamPinOwnedByOtherActiveTeammate(
-        lobby,
-        team,
-        senderIdOverride: currentPinSenderId,
-      );
-      if (hasFresherFix && !ownedByOtherActiveTeammate) {
-        return true;
+      final localId = lobby.localPlayerId.trim().isNotEmpty
+          ? lobby.localPlayerId
+          : _lobbyClientId;
+      final pin = team == PlayerRole.seeker
+          ? lobby.seekerGroupGps
+          : lobby.hiderGroupGps;
+      final effectiveSenderId =
+          (currentPinSenderId ?? pin?.senderId ?? '').trim();
+      final ownedBySelf =
+          effectiveSenderId.isNotEmpty && effectiveSenderId == localId;
+      final requiredIdle = ownedBySelf
+          ? const Duration(seconds: 45)
+          : const Duration(seconds: 4);
+      if (elapsed >= requiredIdle) {
+        final lastFix = _lastLocationFetchedAt;
+        final hasFresherFix = lastFix != null &&
+            lastFix.isAfter(prev.at) &&
+            now.difference(lastFix) <= const Duration(seconds: 15);
+        final ownedByOtherActiveTeammate = _isTeamPinOwnedByOtherActiveTeammate(
+          lobby,
+          team,
+          senderIdOverride: currentPinSenderId,
+        );
+        if (hasFresherFix && !ownedByOtherActiveTeammate) {
+          return true;
+        }
       }
     }
     return false;

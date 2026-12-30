@@ -172,6 +172,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   bool _isStartingLocationStream = false;
   int _locationStreamGeneration = 0;
   DateTime? _lastGpsPersistAt;
+  bool _hasUnpersistedGpsUpdate = false;
   bool _fgsLocationPermSynced = false;
 
   // Train station & rail track fetching state
@@ -1596,6 +1597,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
   void onAppPaused() {
     if (_isDisposed || !_isInitialized) return;
     _isAppInBackground = true;
+    if (_hasUnpersistedGpsUpdate) {
+      unawaited(_persist());
+    }
     if (_gpsTrackingMode != GpsTrackingMode.background) {
       unawaited(_stopBackgroundLocationTracking());
       _syncLobbyTicker();
@@ -2172,6 +2176,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   }
 
   Future<void> _persist() async {
+    _hasUnpersistedGpsUpdate = false;
     final persistedActiveId = _stashedRunningGameId ?? _activeGame.id;
     final omittedDraftId = _draftHostGameId ?? _draftJoinGameId;
     final persistedGames = omittedDraftId == null

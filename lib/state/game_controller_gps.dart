@@ -258,7 +258,10 @@ mixin _GameControllerGps on _GameControllerBase {
     _fgsLocationPermSynced = true;
     if (_activeGame.lobby.enabled && _shouldTrackGameLocation(_activeGame)) {
       final persistNow = _lastGpsPersistAt == null ||
-          now.difference(_lastGpsPersistAt!) >= const Duration(seconds: 15);
+          now.difference(_lastGpsPersistAt!) >= const Duration(seconds: 60);
+      if (!persistNow) {
+        _hasUnpersistedGpsUpdate = true;
+      }
       unawaited(
         _recordOwnGroupLocation(
           point,
@@ -266,11 +269,13 @@ mixin _GameControllerGps on _GameControllerBase {
           persist: persistNow,
         ),
       );
-      final lastSync = _lastLobbySyncAt;
-      final syncDue = lastSync == null ||
-          now.difference(lastSync) >= const Duration(seconds: 20);
-      if (syncDue && !_isSyncingLobby && !_isLobbyBackedOff) {
-        unawaited(syncLobbyNow(fetchLocationFirst: false));
+      if (!_isFirebaseLiveStreamConnected) {
+        final lastSync = _lastLobbySyncAt;
+        final syncDue = lastSync == null ||
+            now.difference(lastSync) >= const Duration(seconds: 20);
+        if (syncDue && !_isSyncingLobby && !_isLobbyBackedOff) {
+          unawaited(syncLobbyNow(fetchLocationFirst: false));
+        }
       }
     }
     unawaited(_broadcastToSecondaryOpenLobbies(point));
