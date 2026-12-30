@@ -920,6 +920,8 @@ mixin _GameControllerSession on _GameControllerBase {
         ),
       );
       _draftHostGameId = draft.id;
+      _lobbySessionEpoch++;
+      _resetLobbySyncStateForNewSession();
       _games = [draft, ..._games];
       _activeGame = draft;
       _hiderPreviewPendingQuestionIds.clear();
@@ -948,6 +950,8 @@ mixin _GameControllerSession on _GameControllerBase {
     final draftId = _draftHostGameId;
     _stashedRunningGameId = null;
     _draftHostGameId = null;
+    _lobbySessionEpoch++;
+    _resetLobbySyncStateForNewSession();
     if (draftId != null) {
       _games = _games.where((g) => g.id != draftId).toList();
     }
@@ -956,6 +960,11 @@ mixin _GameControllerSession on _GameControllerBase {
       if (restored != null) {
         _activeGame = restored;
       }
+    }
+    if (_activeGame.lobby.enabled &&
+        _activeGame.lobby.roomCode.trim().isNotEmpty &&
+        _activeGame.phase != GamePhase.setup) {
+      _awaitingInitialLobbyQuestionPull = true;
     }
     _hiderPreviewPendingQuestionIds.clear();
     clearQuestionDrafts();
@@ -975,6 +984,7 @@ mixin _GameControllerSession on _GameControllerBase {
     double? customHidingZoneRadiusMeters,
   }) async {
     _lobbySessionEpoch++;
+    _resetLobbySyncStateForNewSession();
     _draftRelayExplicitlySet = false;
     final created = JetLagGame.createDefault(
       id: _uuid.v4(),
@@ -1005,7 +1015,13 @@ mixin _GameControllerSession on _GameControllerBase {
     final found = _games.where((g) => g.id == gameId).firstOrNull;
     if (found == null) return;
     _lobbySessionEpoch++;
+    _resetLobbySyncStateForNewSession();
     _activeGame = found;
+    if (_activeGame.lobby.enabled &&
+        _activeGame.lobby.roomCode.trim().isNotEmpty &&
+        _activeGame.phase != GamePhase.setup) {
+      _awaitingInitialLobbyQuestionPull = true;
+    }
     _hiderPreviewPendingQuestionIds.clear();
     clearQuestionDrafts();
     _recomputeRegion();
@@ -1028,7 +1044,15 @@ mixin _GameControllerSession on _GameControllerBase {
     if (_games.length <= 1) return;
     _games = _games.where((g) => g.id != gameId).toList();
     if (_activeGame.id == gameId) {
+      _lobbySessionEpoch++;
+      _resetLobbySyncStateForNewSession();
       _activeGame = _games.first;
+      if (_activeGame.lobby.enabled &&
+          _activeGame.lobby.roomCode.trim().isNotEmpty &&
+          _activeGame.phase != GamePhase.setup) {
+        _awaitingInitialLobbyQuestionPull = true;
+      }
+      _hiderPreviewPendingQuestionIds.clear();
       clearQuestionDrafts();
       _recomputeRegion();
       _syncTicker();

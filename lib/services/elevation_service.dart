@@ -168,49 +168,54 @@ class ElevationService {
     }
 
     final uri = Uri.parse('$_terrariumBase/$z/$safeX/$safeY.png');
-    try {
-      final response = await _client
-          .get(uri, headers: _headers)
-          .timeout(const Duration(seconds: 10));
-      if (response.statusCode != 200 || response.bodyBytes.isEmpty) {
-        return null;
-      }
-      final decoded = await _tileDecoder(response.bodyBytes);
-      if (decoded == null ||
-          decoded.width <= 0 ||
-          decoded.height <= 0 ||
-          decoded.rgba.length < decoded.width * decoded.height * 4) {
-        return null;
-      }
-      final w = decoded.width;
-      final h = decoded.height;
-      final rgba = decoded.rgba;
-      final raster = Float32List(_tilePixelSize * _tilePixelSize);
-      if (w == _tilePixelSize && h == _tilePixelSize) {
-        for (var i = 0; i < raster.length; i++) {
-          final off = i * 4;
-          raster[i] =
-              terrariumRgbToMeters(rgba[off], rgba[off + 1], rgba[off + 2]);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final response = await _client
+            .get(uri, headers: _headers)
+            .timeout(const Duration(seconds: 10));
+        if (response.statusCode != 200 || response.bodyBytes.isEmpty) {
+          if (attempt == 0 && response.statusCode >= 500) continue;
+          return null;
         }
-      } else {
-        for (var py = 0; py < _tilePixelSize; py++) {
-          final sy = (py * h ~/ _tilePixelSize).clamp(0, h - 1);
-          for (var px = 0; px < _tilePixelSize; px++) {
-            final sx = (px * w ~/ _tilePixelSize).clamp(0, w - 1);
-            final off = (sy * w + sx) * 4;
-            raster[py * _tilePixelSize + px] =
+        final decoded = await _tileDecoder(response.bodyBytes);
+        if (decoded == null ||
+            decoded.width <= 0 ||
+            decoded.height <= 0 ||
+            decoded.rgba.length < decoded.width * decoded.height * 4) {
+          return null;
+        }
+        final w = decoded.width;
+        final h = decoded.height;
+        final rgba = decoded.rgba;
+        final raster = Float32List(_tilePixelSize * _tilePixelSize);
+        if (w == _tilePixelSize && h == _tilePixelSize) {
+          for (var i = 0; i < raster.length; i++) {
+            final off = i * 4;
+            raster[i] =
                 terrariumRgbToMeters(rgba[off], rgba[off + 1], rgba[off + 2]);
           }
+        } else {
+          for (var py = 0; py < _tilePixelSize; py++) {
+            final sy = (py * h ~/ _tilePixelSize).clamp(0, h - 1);
+            for (var px = 0; px < _tilePixelSize; px++) {
+              final sx = (px * w ~/ _tilePixelSize).clamp(0, w - 1);
+              final off = (sy * w + sx) * 4;
+              raster[py * _tilePixelSize + px] =
+                  terrariumRgbToMeters(rgba[off], rgba[off + 1], rgba[off + 2]);
+            }
+          }
         }
+        if (_tileCache.length >= _maxCachedTiles) {
+          _tileCache.remove(_tileCache.keys.first);
+        }
+        _tileCache[key] = raster;
+        return raster;
+      } catch (_) {
+        if (attempt == 0) continue;
+        return null;
       }
-      if (_tileCache.length >= _maxCachedTiles) {
-        _tileCache.remove(_tileCache.keys.first);
-      }
-      _tileCache[key] = raster;
-      return raster;
-    } catch (_) {
-      return null;
     }
+    return null;
   }
 
   double? _sampleCachedTiles(
@@ -229,8 +234,8 @@ class ElevationService {
     final n = 1 << z;
 
     double? pixelAt(int px, int py) {
-      final tx = (px ~/ _tilePixelSize);
-      final ty = (py ~/ _tilePixelSize);
+      final tx = (px / _tilePixelSize).floor();
+      final ty = (py / _tilePixelSize).floor();
       final lx = px - tx * _tilePixelSize;
       final ly = py - ty * _tilePixelSize;
       final safeTx = ((tx % n) + n) % n;
@@ -240,7 +245,10 @@ class ElevationService {
       return tile[ly.clamp(0, 255) * _tilePixelSize + lx.clamp(0, 255)];
     }
 
-    final v00 = pixelAt(x0, y0);
+    final v00 = pixelAt(x0, y0) ??
+        pixelAt(x0 + 1, y0) ??
+        pixelAt(x0, y0 + 1) ??
+        pixelAt(x0 + 1, y0 + 1);
     if (v00 == null) return null;
     final v10 = pixelAt(x0 + 1, y0) ?? v00;
     final v01 = pixelAt(x0, y0 + 1) ?? v00;
@@ -507,8 +515,8 @@ class ElevationService {
     }
 
     double? sampleDensePixel(int px, int py) {
-      final tx = px ~/ _tilePixelSize;
-      final ty = py ~/ _tilePixelSize;
+      final tx = (px / _tilePixelSize).floor();
+      final ty = (py / _tilePixelSize).floor();
       final cx = tx - xStart;
       final cy = ty - yStart;
       if (cx < 0 || cx >= tileCols || cy < 0 || cy >= tileRows) return null;
@@ -518,6 +526,11 @@ class ElevationService {
       final ly = (py - ty * _tilePixelSize).clamp(0, 255);
       return tile[ly * _tilePixelSize + lx];
     }
+
+    final minPx = xStart * _tilePixelSize;
+    final maxPx = (xEnd + 1) * _tilePixelSize - 1;
+    final minPy = yStart * _tilePixelSize;
+    final maxPy = (yEnd + 1) * _tilePixelSize - 1;
 
     // Choose grid dimensions targeting ~10m spacing, capped at maxContourGridDim
     // so contour extraction stays fast and smooth.
@@ -555,19 +568,21 @@ class ElevationService {
       final gy = fracY * _tilePixelSize - 0.5;
       final y0 = gy.floor();
       final fy = gy - y0;
-      final y1 = (y0 + 1).clamp(0, n * _tilePixelSize - 1);
-      final safeY0 = y0.clamp(0, n * _tilePixelSize - 1);
+      final safeY0 = y0.clamp(minPy, maxPy);
+      final safeY1 = (y0 + 1).clamp(minPy, maxPy);
 
       for (var c = 0; c < cols; c++) {
         final lng = minLng + c * dLng;
         final gx = ((lng + 180.0) / 360.0 * nDouble) * _tilePixelSize - 0.5;
         final x0 = gx.floor();
         final fx = gx - x0;
-        final v00 = sampleDensePixel(x0, safeY0);
+        final safeX0 = x0.clamp(minPx, maxPx);
+        final safeX1 = (x0 + 1).clamp(minPx, maxPx);
+        final v00 = sampleDensePixel(safeX0, safeY0);
         if (v00 == null || !v00.isFinite) return null;
-        final v10 = sampleDensePixel(x0 + 1, safeY0) ?? v00;
-        final v01 = sampleDensePixel(x0, y1) ?? v00;
-        final v11 = sampleDensePixel(x0 + 1, y1) ?? v00;
+        final v10 = sampleDensePixel(safeX1, safeY0) ?? v00;
+        final v01 = sampleDensePixel(safeX0, safeY1) ?? v00;
+        final v11 = sampleDensePixel(safeX1, safeY1) ?? v00;
         final top = v00 + (v10 - v00) * fx;
         final bottom = v01 + (v11 - v01) * fx;
         final v = top + (bottom - top) * fy;

@@ -25,6 +25,8 @@ mixin _GameControllerLobby on _GameControllerBase {
     _pendingControlEvent = null;
     _firebaseResyncPending = false;
     _lastPublishedPresenceSignature = null;
+    _hasPendingSetupPublish = false;
+    _hasPendingPresencePublish = false;
   }
 
   @override

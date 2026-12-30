@@ -67,6 +67,8 @@ Future<void> showHiderQuestionPopup(
                 hiderPosition: hiderPos,
                 stationLocations: current.landmarks,
                 stationNames: current.landmarkNames,
+                hiderStationLocationOverride:
+                    controller.activeGame.hidingStation,
               )
             : null;
 

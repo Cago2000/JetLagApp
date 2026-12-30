@@ -76,9 +76,27 @@ class MapGeometryEngine {
         return (cos: c, sin: s);
       });
 
+  static int _elevationGridKey(ElevationGrid? grid) {
+    if (grid == null || !grid.isValid) return 0;
+    final samples = grid.elevationsMeters;
+    return Object.hash(
+      identityHashCode(grid),
+      grid.rows,
+      grid.cols,
+      grid.minLat,
+      grid.maxLat,
+      grid.minLng,
+      grid.maxLng,
+      samples.length,
+      samples.isNotEmpty ? samples.first : 0,
+      samples.isNotEmpty ? samples.last : 0,
+    );
+  }
+
   static int _questionGeomKey(
     TrackedQuestion q, {
     required double hidingZoneRadiusMeters,
+    ElevationGrid? elevationGrid,
   }) =>
       switch (q) {
         RadarQuestion r => Object.hash(
@@ -107,6 +125,13 @@ class MapGeometryEngine {
             m.seekerElevationMeters,
             m.seaLevelPolygons.length,
             m.seekerNearestDistanceMeters,
+            m.isSeaLevelMeasuring && m.seaLevelPolygons.isEmpty
+                ? _elevationGridKey(
+                    (m.elevationGrid?.isValid ?? false)
+                        ? m.elevationGrid
+                        : elevationGrid,
+                  )
+                : 0,
           ),
         MatchingQuestion m => Object.hash(
             'C',
@@ -290,7 +315,11 @@ class MapGeometryEngine {
         : '';
     final questionKeys = [
       for (final q in effectiveQuestions)
-        _questionGeomKey(q, hidingZoneRadiusMeters: hidingZoneRadiusMeters),
+        _questionGeomKey(
+          q,
+          hidingZoneRadiusMeters: hidingZoneRadiusMeters,
+          elevationGrid: elevationGrid,
+        ),
     ];
 
     // 1. Check exact cache hit or longest matching prefix so adding/removing a
@@ -1141,10 +1170,13 @@ class MapGeometryEngine {
       if (targetLen == null) return currentValid;
 
       final matchingIndices = <int>[];
+      final nonMatchingIndices = <int>[];
       for (var i = 0; i < q.landmarks.length; i++) {
         if (MatchingQuestion.stationNameLength(q.landmarkNames[i]) ==
             targetLen) {
           matchingIndices.add(i);
+        } else {
+          nonMatchingIndices.add(i);
         }
       }
       if (matchingIndices.isEmpty) {
@@ -1152,37 +1184,57 @@ class MapGeometryEngine {
       }
 
       final env = currentValid.getEnvelopeInternal();
-      final segments = matchingIndices.length <= 24 ? 72 : 36;
+      final relevantCount =
+          q.isSame ? matchingIndices.length : q.landmarks.length;
+      final segments = relevantCount <= 24 ? 72 : 36;
       final circleRadius =
           hidingZoneRadiusMeters / math.cos(math.pi / segments) + 1.0;
       final pad = circleRadius + 25.0;
-      final zones = <dts.Geometry>[];
-      for (final idx in matchingIndices) {
-        final localPt = _toLocal(q.landmarks[idx], origin);
-        if (localPt.x < env.minX - pad ||
-            localPt.x > env.maxX + pad ||
-            localPt.y < env.minY - pad ||
-            localPt.y > env.maxY + pad) {
-          continue;
+
+      dts.Geometry? buildZonesUnion(List<int> indices) {
+        final zones = <dts.Geometry>[];
+        for (final idx in indices) {
+          final localPt = _toLocal(q.landmarks[idx], origin);
+          if (localPt.x < env.minX - pad ||
+              localPt.x > env.maxX + pad ||
+              localPt.y < env.minY - pad ||
+              localPt.y > env.maxY + pad) {
+            continue;
+          }
+          final ring = GeoMath.circleRing(
+            q.landmarks[idx],
+            circleRadius,
+            segments: segments,
+          );
+          final circle = _ringToDtsPolygon(ring, origin);
+          if (circle != null) {
+            zones.add(circle);
+          }
         }
-        final ring = GeoMath.circleRing(
-          q.landmarks[idx],
-          circleRadius,
-          segments: segments,
-        );
-        final circle = _ringToDtsPolygon(ring, origin);
-        if (circle != null) {
-          zones.add(circle);
-        }
+        return _unionAll(zones);
       }
-      final matchingUnion = _unionAll(zones);
+
+      final matchingUnion = buildZonesUnion(matchingIndices);
       if (matchingUnion == null || matchingUnion.isEmpty()) {
         return q.isSame ? _gf.createPolygon() : currentValid;
       }
-      final validUnion = _ensureValid(matchingUnion);
-      return q.isSame
-          ? _safeIntersection(currentValid, validUnion)
-          : _safeDifference(currentValid, validUnion);
+      final validMatching = _ensureValid(matchingUnion);
+      if (q.isSame) {
+        return _safeIntersection(currentValid, validMatching);
+      }
+      // When stations with different name lengths have overlapping hiding
+      // zones, a Hider hiding at a non-matching station can legally stand in
+      // the overlap. Only subtract areas exclusive to matching stations.
+      final nonMatchingUnion = nonMatchingIndices.isNotEmpty
+          ? buildZonesUnion(nonMatchingIndices)
+          : null;
+      final elimGeom =
+          (nonMatchingUnion != null && !nonMatchingUnion.isEmpty())
+              ? (_safeDifference(validMatching, _ensureValid(nonMatchingUnion)) ??
+                  validMatching)
+              : validMatching;
+      if (elimGeom.isEmpty()) return currentValid;
+      return _safeDifference(currentValid, _ensureValid(elimGeom));
     }
 
     final targetIdx = q.seekerNearestLandmarkIndex;
@@ -1483,6 +1535,13 @@ class MapGeometryEngine {
     required int baseKey,
     ElevationGrid? fallbackElevationGrid,
   }) {
+    final effectiveGrid = q.isSeaLevelMeasuring && q.seaLevelPolygons.isEmpty
+        ? ((q.elevationGrid?.isValid ?? false)
+            ? q.elevationGrid
+            : ((fallbackElevationGrid?.isValid ?? false)
+                ? fallbackElevationGrid
+                : null))
+        : null;
     final maskKey = Object.hash(
       baseKey,
       'measuringMask',
@@ -1495,6 +1554,7 @@ class MapGeometryEngine {
       q.seekerElevationMeters,
       q.seaLevelPolygons.length,
       q.seekerNearestDistanceMeters,
+      _elevationGridKey(effectiveGrid),
     );
     dts.Geometry? closerGeom = _lookupQuestionMask(maskKey);
 
@@ -1510,11 +1570,7 @@ class MapGeometryEngine {
           }
           closerGeom = _unionAll(parts);
         } else {
-          final grid = (q.elevationGrid?.isValid ?? false)
-              ? q.elevationGrid
-              : ((fallbackElevationGrid?.isValid ?? false)
-                  ? fallbackElevationGrid
-                  : null);
+          final grid = effectiveGrid;
           if (grid == null) return currentValid;
           closerGeom = _buildElevationCloserRegion(
             grid,

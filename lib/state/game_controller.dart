@@ -505,10 +505,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
       final qId = payload.substring('vetoed:'.length);
       _dismissedVetoPopupIds.add(qId);
       dismissSeekerVetoAlert(qId);
-      unawaited(
-        _notificationService.cancel(
-          GameController.answeredQuestionNotificationId(qId),
-        ),
+      await _notificationService.cancel(
+        GameController.answeredQuestionNotificationId(qId),
       );
       notifyListeners();
       return true;
@@ -517,10 +515,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
         actionId == LocalNotificationService.dismissVetoActionId) {
       final curseId = payload.substring('cleared:'.length);
       dismissClearedCurseAlert(curseId);
-      unawaited(
-        _notificationService.cancel(
-          GameController.curseReceivedNotificationId('cleared:$curseId'),
-        ),
+      await _notificationService.cancel(
+        GameController.curseReceivedNotificationId('cleared:$curseId'),
       );
       return true;
     }
@@ -529,10 +525,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
       final parsed = GameController.parseEndgameNotificationPayload(payload);
       if (parsed != null) {
         dismissEndgameAlert(parsed.eventId);
-        unawaited(
-          _notificationService.cancel(
-            GameController.endgameNotificationId(parsed.eventId),
-          ),
+        await _notificationService.cancel(
+          GameController.endgameNotificationId(parsed.eventId),
         );
         return true;
       }
@@ -555,7 +549,11 @@ abstract class _GameControllerBase extends ChangeNotifier {
         return false;
       }
       _armedPushActionByQuestion[qId] = 'veto';
-      _showPendingQuestionNotification(q, isHider: true, onlyAlertOnce: true);
+      await _showPendingQuestionNotification(
+        q,
+        isHider: true,
+        onlyAlertOnce: true,
+      );
       notifyListeners();
       return true;
     }
@@ -572,7 +570,11 @@ abstract class _GameControllerBase extends ChangeNotifier {
         return false;
       }
       _armedPushActionByQuestion[qId] = 'randomize';
-      _showPendingQuestionNotification(q, isHider: true, onlyAlertOnce: true);
+      await _showPendingQuestionNotification(
+        q,
+        isHider: true,
+        onlyAlertOnce: true,
+      );
       notifyListeners();
       return true;
     }
@@ -585,7 +587,11 @@ abstract class _GameControllerBase extends ChangeNotifier {
       _armedPushActionByQuestion.remove(qId);
       final q = _activeGame.questions.where((e) => e.id == qId).firstOrNull;
       if (q != null && q.isWaitingForAnswer) {
-        _showPendingQuestionNotification(q, isHider: true, onlyAlertOnce: true);
+        await _showPendingQuestionNotification(
+          q,
+          isHider: true,
+          onlyAlertOnce: true,
+        );
       }
       notifyListeners();
       return true;
@@ -1786,7 +1792,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   bool canRandomizeQuestion(TrackedQuestion question);
   Future<bool> vetoQuestion(String questionId);
   Future<TrackedQuestion?> randomizeQuestion(String questionId);
-  void _showPendingQuestionNotification(
+  Future<void> _showPendingQuestionNotification(
     TrackedQuestion q, {
     required bool isHider,
     bool onlyAlertOnce = false,
@@ -2149,19 +2155,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
         .toList()
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     if (recompute) {
-      for (final c in _activeGame.cards) {
-      if (c.type == DeckCardType.curse) {
-        if (!c.isPlayed) {
-          _notifiedSeekerCurseIds.add(c.id);
-        } else if (c.clearedByRole == PlayerRole.seeker.name) {
-          _acknowledgedClearedCurseIds.add(c.id);
-        }
-      }
-    }
-    _recomputeRegion();
-    if (_cachedRegions.isEmpty) {
-      await _seedCachedRegionsFromGames();
-    }
+      _recomputeRegion();
     }
     if (persist) {
       _lastGpsPersistAt = DateTime.now();
