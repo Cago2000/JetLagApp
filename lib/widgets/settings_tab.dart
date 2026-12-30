@@ -129,6 +129,7 @@ class SettingsTab extends StatelessWidget {
                   ),
                 ),
               ],
+              const KeyboardInsetSpacer(extra: 12),
             ],
           ),
           );

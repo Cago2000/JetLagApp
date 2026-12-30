@@ -762,7 +762,6 @@ Future<void> showQuestionRandomizedPopup(
     replacement.type,
     controller.effectiveQuestionCostMultiplierById(replacement.id),
   );
-  final waitLabel = formatMmSs(replacement.answerWaitRemainingSeconds);
   return showAppDialog<void>(
     context: context,
     builder: (ctx) {
@@ -771,11 +770,6 @@ Future<void> showQuestionRandomizedPopup(
       final bannerColors = infoBannerColors(theme);
       final bannerBg = bannerColors.background;
       final bannerFg = bannerColors.foreground;
-      final statusLine = replacement.isAnswerRevealed
-          ? 'Answer: ${replacement.answerLabel}'
-          : replacement is PhotoQuestion
-              ? 'Photo question  •  Send via chat ($waitLabel)'
-              : 'Waiting ($waitLabel)';
       return AlertDialog(
         title: Row(
           children: [
@@ -830,21 +824,39 @@ Future<void> showQuestionRandomizedPopup(
                 ),
               ],
               const SizedBox(height: 10),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: bannerBg,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  statusLine,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: bannerFg,
-                  ),
-                ),
+              ListenableBuilder(
+                listenable: Listenable.merge([
+                  controller,
+                  controller.clockTickListenable,
+                ]),
+                builder: (_, _) {
+                  final live = controller.activeGame.questions
+                          .where((q) => q.id == replacement.id)
+                          .firstOrNull ??
+                      replacement;
+                  final waitLabel = formatMmSs(live.answerWaitRemainingSeconds);
+                  final statusLine = live.isAnswerRevealed
+                      ? 'Answer: ${live.answerLabel}'
+                      : live is PhotoQuestion
+                          ? 'Photo question  •  Send via chat ($waitLabel)'
+                          : 'Waiting ($waitLabel)';
+                  return Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: bannerBg,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      statusLine,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: bannerFg,
+                      ),
+                    ),
+                  );
+                },
               ),
             ],
           ),
@@ -917,13 +929,13 @@ Future<void> showEndgameStatusPopup(
   BuildContext context,
   EndgameAlert alert,
 ) {
-  final accent = Theme.of(context).brightness == Brightness.dark
-      ? Colors.deepOrange.shade300
-      : Colors.deepOrange.shade700;
   return _showCursePopup(
     context,
     icon: alert.isStarted ? Icons.flag_circle : Icons.flag_outlined,
-    iconColor: accent,
+    iconColorBuilder: (dialogCtx) =>
+        Theme.of(dialogCtx).brightness == Brightness.dark
+            ? Colors.deepOrange.shade300
+            : Colors.deepOrange.shade700,
     title: alert.isStarted ? 'Endgame Started' : 'Endgame Ended',
     curseName: '',
     detailText: alert.isStarted
@@ -938,6 +950,7 @@ Future<void> _showCursePopup(
   String? curseId,
   required IconData icon,
   Color? iconColor,
+  Color Function(BuildContext dialogCtx)? iconColorBuilder,
   required String title,
   required String curseName,
   required String detailText,
@@ -974,7 +987,8 @@ Future<void> _showCursePopup(
             children: [
               Icon(
                 icon,
-                color: iconColor ??
+                color: iconColorBuilder?.call(dialogCtx) ??
+                    iconColor ??
                     (Theme.of(dialogCtx).brightness == Brightness.dark
                         ? Colors.deepPurple.shade200
                         : Colors.deepPurple.shade400),

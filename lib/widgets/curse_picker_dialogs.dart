@@ -121,15 +121,54 @@ class _AddCurseSheetBodyState extends State<_AddCurseSheetBody> {
           ),
           const Divider(height: 1),
           Expanded(
-            child: ListView.builder(
-              controller: scrollController,
-              padding: EdgeInsets.fromLTRB(
-                12,
-                10,
-                12,
-                MediaQuery.viewPaddingOf(sheetCtx).bottom + 14,
-              ),
-              itemCount: curses.length,
+            child: curses.isEmpty
+                ? Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      16,
+                      16,
+                      MediaQuery.viewInsetsOf(sheetCtx).bottom +
+                          MediaQuery.viewPaddingOf(sheetCtx).bottom +
+                          14,
+                    ),
+                    child: Center(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            EmptyStatePanel(
+                              icon: Icons.search_off_rounded,
+                              title: 'No matching curses',
+                              subtitle:
+                                  'No preset curse matched "${_searchCtrl.text.trim()}".',
+                              inCard: false,
+                            ),
+                            const SizedBox(height: 8),
+                            FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: Colors.deepPurple.shade600,
+                                foregroundColor: Colors.white,
+                              ),
+                              onPressed: widget.onOpenCustom,
+                              icon: const Icon(Icons.add, size: 18),
+                              label: const Text('Create Custom Curse'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  )
+                : ListView.builder(
+                    controller: scrollController,
+                    padding: EdgeInsets.fromLTRB(
+                      12,
+                      10,
+                      12,
+                      MediaQuery.viewInsetsOf(sheetCtx).bottom +
+                          MediaQuery.viewPaddingOf(sheetCtx).bottom +
+                          14,
+                    ),
+                    itemCount: curses.length,
               itemBuilder: (sheetCtx, i) {
                 final tpl = curses[i];
                 final theme = Theme.of(sheetCtx);
@@ -297,6 +336,7 @@ class _CustomCurseDialogState extends State<_CustomCurseDialog> {
   final TextEditingController _costCtrl = TextEditingController();
   final TextEditingController _durationCtrl = TextEditingController();
   bool _blocksQuestions = false;
+  String? _nameError;
 
   @override
   void dispose() {
@@ -317,7 +357,15 @@ class _CustomCurseDialogState extends State<_CustomCurseDialog> {
           children: [
             TextField(
               controller: _nameCtrl,
-              decoration: const InputDecoration(labelText: 'Curse Name'),
+              decoration: InputDecoration(
+                labelText: 'Curse Name',
+                errorText: _nameError,
+              ),
+              onChanged: (_) {
+                if (_nameError != null) {
+                  setState(() => _nameError = null);
+                }
+              },
             ),
             const SizedBox(height: 8),
             TextField(
@@ -378,7 +426,10 @@ class _CustomCurseDialogState extends State<_CustomCurseDialog> {
             foregroundColor: Colors.white,
           ),
           onPressed: () {
-            if (_nameCtrl.text.trim().isEmpty) return;
+            if (_nameCtrl.text.trim().isEmpty) {
+              setState(() => _nameError = 'Enter a curse name');
+              return;
+            }
             final parsedMinutes = int.tryParse(_durationCtrl.text.trim());
             Navigator.of(context).pop((
               name: _nameCtrl.text,

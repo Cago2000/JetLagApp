@@ -88,6 +88,7 @@ class _RoundTimeBonusScreenState extends State<RoundTimeBonusScreen> {
     final isJetLag =
         widget.controller.themeMode == AppThemeMode.jetLag ||
         isJetLagHudTheme(theme);
+    final isDark = isJetLag || theme.brightness == Brightness.dark;
     final fgColor = isJetLag ? Colors.white : theme.colorScheme.onSurface;
     final mutedColor =
         isJetLag ? Colors.white70 : theme.colorScheme.onSurfaceVariant;
@@ -96,7 +97,7 @@ class _RoundTimeBonusScreenState extends State<RoundTimeBonusScreen> {
 
     final (icon: rankIcon, color: rankColor, badge: _) = rankMedalInfo(
       place,
-      isDark: isJetLag,
+      isDark: isDark,
       fallbackColor: mutedColor,
     );
 
@@ -229,8 +230,36 @@ class _RoundTimeBonusScreenState extends State<RoundTimeBonusScreen> {
                               ),
                             ),
                             onPressed: () {
+                              appHapticSelection();
                               final next = _bonusMinutes + delta;
                               _bonusCtrl.text = '$next';
+                              setState(() {});
+                            },
+                          ),
+                        if (_bonusMinutes > 0)
+                          ActionChip(
+                            key: const Key('round_bonus_reset_chip'),
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            backgroundColor: isJetLag
+                                ? JetLagPalette.navyElevated
+                                : null,
+                            side: BorderSide(
+                              color: isJetLag
+                                  ? JetLagPalette.borderStrong
+                                  : theme.colorScheme.outlineVariant,
+                            ),
+                            label: Text(
+                              'Reset',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                color: mutedColor,
+                              ),
+                            ),
+                            onPressed: () {
+                              appHapticSelection();
+                              _bonusCtrl.clear();
                               setState(() {});
                             },
                           ),
@@ -246,10 +275,12 @@ class _RoundTimeBonusScreenState extends State<RoundTimeBonusScreen> {
                       decoration: BoxDecoration(
                         color: isJetLag
                             ? JetLagPalette.navy
-                            : Colors.lightBlue.shade100,
+                            : isDark
+                                ? theme.colorScheme.surfaceContainerHigh
+                                : Colors.lightBlue.shade100,
                         borderRadius: BorderRadius.circular(22),
                         border: Border.all(
-                          color: isJetLag
+                          color: isDark
                               ? rankColor.withValues(alpha: 0.55)
                               : Colors.lightBlue.shade300,
                           width: 1.5,
@@ -278,7 +309,7 @@ class _RoundTimeBonusScreenState extends State<RoundTimeBonusScreen> {
                               style: theme.textTheme.displayLarge?.copyWith(
                                 fontWeight: FontWeight.w900,
                                 letterSpacing: -0.5,
-                                color: isJetLag
+                                color: isDark
                                     ? Colors.white
                                     : Colors.lightBlue.shade900,
                                 fontFeatures: const [

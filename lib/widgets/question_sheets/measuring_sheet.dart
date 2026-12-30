@@ -307,8 +307,20 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                 sheetIcon: Icons.straighten,
                 value: _category,
                 items: enabledCategories,
-                displayLabel: _category.label,
-                itemLabelBuilder: (c) => c.label,
+                displayLabel: () {
+                  final mult = widget.controller.nextQuestionCostMultiplier(
+                    TrackedQuestion.measuringCostKey(_category),
+                  );
+                  return mult > 1
+                      ? '${_category.label} (${mult}x)'
+                      : _category.label;
+                }(),
+                itemLabelBuilder: (c) {
+                  final mult = widget.controller.nextQuestionCostMultiplier(
+                    TrackedQuestion.measuringCostKey(c),
+                  );
+                  return mult > 1 ? '${c.label} (${mult}x)' : c.label;
+                },
                 onSelected: (val) {
                   setState(() => _category = val);
                   widget.controller.clearDraftMeasuringLandmarks();

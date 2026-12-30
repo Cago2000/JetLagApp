@@ -139,10 +139,12 @@ class _GamePodiumScreenState extends State<GamePodiumScreen> {
                           ),
                         ),
                         const SizedBox(height: 14),
-                        const Center(
+                        Center(
                           child: StatusPillBadge(
                             label: 'FINAL STANDINGS',
-                            color: JetLagPalette.gold,
+                            color: isDark
+                                ? JetLagPalette.gold
+                                : Colors.amber.shade900,
                             icon: Icons.star_rounded,
                           ),
                         ),

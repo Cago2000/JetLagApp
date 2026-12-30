@@ -310,8 +310,11 @@ class QuestionHistoryTab extends StatelessWidget {
                               key: Key('randomized_link_arrow_${topQ.id}'),
                               width: 50,
                               height: 38,
-                              child: const CustomPaint(
-                                painter: _ShuffleIntertwineUpArrowsPainter(),
+                              child: CustomPaint(
+                                painter: _ShuffleIntertwineUpArrowsPainter(
+                                  haloColor: Theme.of(context)
+                                      .scaffoldBackgroundColor,
+                                ),
                               ),
                             ),
                           );
@@ -950,7 +953,9 @@ class _QuestionCard extends StatelessWidget {
 /// pointing up) centered on the seam between the initial randomized-out question
 /// and the replacement directly above it.
 class _ShuffleIntertwineUpArrowsPainter extends CustomPainter {
-  const _ShuffleIntertwineUpArrowsPainter();
+  const _ShuffleIntertwineUpArrowsPainter({required this.haloColor});
+
+  final Color haloColor;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -961,7 +966,7 @@ class _ShuffleIntertwineUpArrowsPainter extends CustomPainter {
     const stemTopY = 11.0;
 
     final haloPaint = Paint()
-      ..color = JetLagPalette.canvas
+      ..color = haloColor
       ..style = PaintingStyle.stroke
       ..strokeWidth = 8.4
       ..strokeCap = StrokeCap.round
@@ -975,7 +980,7 @@ class _ShuffleIntertwineUpArrowsPainter extends CustomPainter {
       ..strokeJoin = StrokeJoin.round;
 
     final headHalo = Paint()
-      ..color = JetLagPalette.canvas
+      ..color = haloColor
       ..style = PaintingStyle.stroke
       ..strokeWidth = 3.2
       ..strokeJoin = StrokeJoin.round;

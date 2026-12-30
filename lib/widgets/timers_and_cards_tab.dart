@@ -54,6 +54,7 @@ class _TimersAndCardsTabState extends State<TimersAndCardsTab> {
 
         Widget buildContent(BuildContext tabCtx) {
           final theme = Theme.of(tabCtx);
+          final isDark = theme.brightness == Brightness.dark || isJetLag;
           return TransitGridBackdrop(
             showRadarRings: false,
             accentColor: JetLagPalette.curseViolet,
@@ -69,7 +70,9 @@ class _TimersAndCardsTabState extends State<TimersAndCardsTab> {
                             tokenKeyPrefix: 'veto',
                             label: 'Veto',
                             icon: Icons.block,
-                            accentColor: Colors.redAccent.shade100,
+                            accentColor: isDark
+                                ? Colors.redAccent.shade100
+                                : Colors.red.shade700,
                             count: game.vetoTokens,
                             onDecrement: () =>
                                 controller.adjustVetoTokens(-1),
@@ -83,7 +86,9 @@ class _TimersAndCardsTabState extends State<TimersAndCardsTab> {
                             tokenKeyPrefix: 'randomize',
                             label: 'Randomize',
                             icon: Icons.shuffle,
-                            accentColor: JetLagPalette.gold,
+                            accentColor: isDark
+                                ? JetLagPalette.gold
+                                : Colors.amber.shade900,
                             count: game.randomizeTokens,
                             onDecrement: () =>
                                 controller.adjustRandomizeTokens(-1),

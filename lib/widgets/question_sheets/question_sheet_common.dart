@@ -211,68 +211,78 @@ class QuestionSendLockBanners extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (controller.isHidingPeriod) ...[
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: Colors.deepOrange.shade700,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: const Row(
-              children: [
-                Icon(Icons.directions_run_rounded, size: 16, color: Colors.white),
-                SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    'Hiding Period — cannot send questions yet',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.white,
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        controller,
+        controller.clockTickListenable,
+      ]),
+      builder: (_, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (controller.isHidingPeriod) ...[
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.deepOrange.shade700,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: const Row(
+                children: [
+                  Icon(
+                    Icons.directions_run_rounded,
+                    size: 16,
+                    color: Colors.white,
+                  ),
+                  SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Hiding Period — cannot send questions yet',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 10),
-        ],
-        if (controller.isCursedQuestionBlocked) ...[
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: Colors.deepPurple.shade700,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: const Row(
-              children: [
-                Icon(Icons.auto_fix_high, size: 16, color: Colors.white),
-                SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    'Cursed! Cannot send questions',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.white,
+            const SizedBox(height: 10),
+          ],
+          if (controller.isCursedQuestionBlocked) ...[
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.deepPurple.shade700,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: const Row(
+                children: [
+                  Icon(Icons.auto_fix_high, size: 16, color: Colors.white),
+                  SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Cursed! Cannot send questions',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 10),
+            const SizedBox(height: 10),
+          ],
+          if (controller.isQuestionWaitActive) ...[
+            QuestionWaitLockBanner(
+              remainingSeconds: controller.questionWaitRemainingSeconds,
+            ),
+            const SizedBox(height: 10),
+          ],
         ],
-        if (controller.isQuestionWaitActive) ...[
-          QuestionWaitLockBanner(
-            remainingSeconds: controller.questionWaitRemainingSeconds,
-          ),
-          const SizedBox(height: 10),
-        ],
-      ],
+      ),
     );
   }
 }

@@ -698,6 +698,15 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                               fillColor: fieldFill,
                               border: const OutlineInputBorder(),
                               isDense: true,
+                              errorText: () {
+                                final raw =
+                                    _customHidingMinController.text.trim();
+                                if (raw.isEmpty) return 'Min 1 min';
+                                final p = int.tryParse(raw);
+                                return (p == null || p < 1)
+                                    ? 'Min 1 min'
+                                    : null;
+                              }(),
                               contentPadding: const EdgeInsets.symmetric(
                                 horizontal: 10,
                                 vertical: 12,
@@ -710,6 +719,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                   hidingMinutes: parsed,
                                 );
                               }
+                              setState(() {});
                             },
                           ),
                         ),
@@ -731,6 +741,18 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                               fillColor: fieldFill,
                               border: const OutlineInputBorder(),
                               isDense: true,
+                              errorText: () {
+                                final raw = _customZoneRadiusMetersController
+                                    .text
+                                    .trim();
+                                if (raw.isEmpty) return 'Min 50 m';
+                                final p = double.tryParse(
+                                  raw.replaceAll(',', '.'),
+                                );
+                                return (p == null || p < 50)
+                                    ? 'Min 50 m'
+                                    : null;
+                              }(),
                               contentPadding: const EdgeInsets.symmetric(
                                 horizontal: 10,
                                 vertical: 12,
@@ -745,6 +767,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                   hidingZoneRadiusMeters: parsed,
                                 );
                               }
+                              setState(() {});
                             },
                           ),
                         ),
