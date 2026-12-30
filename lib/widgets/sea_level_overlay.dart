@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:isolate';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart' hide Path;
 import 'package:material_ui/material_ui.dart';
@@ -65,10 +67,24 @@ class SeaLevelOverlayLayer extends StatefulWidget {
   State<SeaLevelOverlayLayer> createState() => _SeaLevelOverlayLayerState();
 }
 
+Future<({Uint8List pixels, int width, int height})?> _rasterizeSeaLevel(
+  ElevationGrid grid,
+  List<List<GeoPoint>> areaPolygons,
+) {
+  if (kIsWeb) {
+    return Future.value(
+      _SeaLevelOverlayLayerState._buildRgbaPixels(grid, areaPolygons),
+    );
+  }
+  return Isolate.run(
+    () => _SeaLevelOverlayLayerState._buildRgbaPixels(grid, areaPolygons),
+  );
+}
+
 class _SeaLevelOverlayLayerState extends State<SeaLevelOverlayLayer> {
   static const int _maxImageDim = 256;
 
-  ImageProvider? _image;
+  ui.Image? _uiImage;
   int _generation = 0;
   late double _areaSignature;
 
@@ -82,12 +98,24 @@ class _SeaLevelOverlayLayerState extends State<SeaLevelOverlayLayer> {
   @override
   void didUpdateWidget(covariant SeaLevelOverlayLayer oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (identical(oldWidget.grid, widget.grid) &&
+        identical(oldWidget.areaPolygons, widget.areaPolygons)) {
+      return;
+    }
     final signature = _signature(widget.areaPolygons);
     if (!identical(oldWidget.grid, widget.grid) ||
         signature != _areaSignature) {
       _areaSignature = signature;
       unawaited(_render());
     }
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    _uiImage?.dispose();
+    _uiImage = null;
+    super.dispose();
   }
 
   /// Cheap value fingerprint so the image is only rebuilt when the area
@@ -105,9 +133,27 @@ class _SeaLevelOverlayLayerState extends State<SeaLevelOverlayLayer> {
 
   Future<void> _render() async {
     final generation = ++_generation;
-    final bytes = await _renderPng(widget.grid, widget.areaPolygons);
-    if (!mounted || generation != _generation || bytes == null) return;
-    setState(() => _image = MemoryImage(bytes));
+    final raster = await _rasterizeSeaLevel(widget.grid, widget.areaPolygons);
+    if (!mounted || generation != _generation || raster == null) return;
+
+    final completer = Completer<ui.Image>();
+    ui.decodeImageFromPixels(
+      raster.pixels,
+      raster.width,
+      raster.height,
+      ui.PixelFormat.rgba8888,
+      completer.complete,
+    );
+    final image = await completer.future;
+    if (!mounted || generation != _generation) {
+      image.dispose();
+      return;
+    }
+    final prev = _uiImage;
+    setState(() => _uiImage = image);
+    if (prev != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => prev.dispose());
+    }
   }
 
   /// Rasterises [polygons] into a `w`×`h` coverage mask aligned with [grid]'s
@@ -154,10 +200,10 @@ class _SeaLevelOverlayLayerState extends State<SeaLevelOverlayLayer> {
     return mask;
   }
 
-  static Future<Uint8List?> _renderPng(
+  static ({Uint8List pixels, int width, int height})? _buildRgbaPixels(
     ElevationGrid grid,
     List<List<GeoPoint>> areaPolygons,
-  ) async {
+  ) {
     if (!grid.isValid) return null;
     final latSpan = grid.maxLat - grid.minLat;
     final lngSpan = grid.maxLng - grid.minLng;
@@ -194,41 +240,85 @@ class _SeaLevelOverlayLayerState extends State<SeaLevelOverlayLayer> {
         pixels[i + 3] = 255;
       }
     }
-
-    final completer = Completer<ui.Image>();
-    ui.decodeImageFromPixels(
-      pixels,
-      w,
-      h,
-      ui.PixelFormat.rgba8888,
-      completer.complete,
-    );
-    final image = await completer.future;
-    final data = await image.toByteData(format: ui.ImageByteFormat.png);
-    image.dispose();
-    return data?.buffer.asUint8List();
+    return (pixels: pixels, width: w, height: h);
   }
 
   @override
   Widget build(BuildContext context) {
-    final image = _image;
+    final image = _uiImage;
     if (image == null) return const SizedBox.shrink();
-    final g = widget.grid;
-    return OverlayImageLayer(
-      overlayImages: [
-        OverlayImage(
-          bounds: LatLngBounds(
-            LatLng(g.minLat, g.minLng),
-            LatLng(g.maxLat, g.maxLng),
+    final camera = MapCamera.of(context);
+    return OverflowBox(
+      minWidth: camera.size.width,
+      maxWidth: camera.size.width,
+      minHeight: camera.size.height,
+      maxHeight: camera.size.height,
+      child: Transform.rotate(
+        angle: camera.rotationRad,
+        child: CustomPaint(
+          size: camera.size,
+          isComplex: true,
+          painter: _SeaLevelImagePainter(
+            image: image,
+            grid: widget.grid,
+            camera: camera,
+            opacity: widget.opacity,
           ),
-          imageProvider: image,
-          opacity: widget.opacity,
-          gaplessPlayback: true,
-          filterQuality: FilterQuality.medium,
         ),
-      ],
+      ),
     );
   }
+}
+
+class _SeaLevelImagePainter extends CustomPainter {
+  _SeaLevelImagePainter({
+    required this.image,
+    required this.grid,
+    required this.camera,
+    required this.opacity,
+  });
+
+  final ui.Image image;
+  final ElevationGrid grid;
+  final MapCamera camera;
+  final double opacity;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final topLeft = camera.projectAtZoom(LatLng(grid.maxLat, grid.minLng)) -
+        camera.pixelOrigin;
+    final bottomRight = camera.projectAtZoom(LatLng(grid.minLat, grid.maxLng)) -
+        camera.pixelOrigin;
+    final dst = Rect.fromLTRB(
+      topLeft.dx,
+      topLeft.dy,
+      bottomRight.dx,
+      bottomRight.dy,
+    );
+    if (dst.right < 0 ||
+        dst.bottom < 0 ||
+        dst.left > size.width ||
+        dst.top > size.height) {
+      return;
+    }
+    final src = Rect.fromLTWH(
+      0,
+      0,
+      image.width.toDouble(),
+      image.height.toDouble(),
+    );
+    final paint = Paint()
+      ..color = Color.fromRGBO(255, 255, 255, opacity.clamp(0.0, 1.0))
+      ..filterQuality = FilterQuality.medium;
+    canvas.drawImageRect(image, src, dst, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _SeaLevelImagePainter oldDelegate) =>
+      !identical(oldDelegate.image, image) ||
+      !identical(oldDelegate.grid, grid) ||
+      oldDelegate.opacity != opacity ||
+      oldDelegate.camera != camera;
 }
 
 /// Small colour-scale legend for the Sea Level layer.

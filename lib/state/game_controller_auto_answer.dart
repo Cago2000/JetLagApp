@@ -93,6 +93,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
             hiderPosition: hiderPos,
             stationLocations: m.landmarks,
             stationNames: m.landmarkNames,
+            hiderStationLocationOverride: _activeGame.hidingStation,
           );
           if (eval == null) return q;
           return m.copyWith(
@@ -209,7 +210,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     String notes = '',
     bool isCustomRadius = false,
   }) async {
-    if (isCursedQuestionBlocked || isHidingPeriod) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod || isSelectingHidingZone) {
+      return null;
+    }
     final hiderPos = effectiveHiderGroupLocation;
     if (hiderPos == null) {
       await addRadarQuestion(
@@ -250,7 +253,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     double? targetDistanceMeters,
     String notes = '',
   }) async {
-    if (isCursedQuestionBlocked || isHidingPeriod) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod || isSelectingHidingZone) {
+      return null;
+    }
     final hiderPos = effectiveHiderGroupLocation;
     if (hiderPos == null) {
       await addThermometerQuestion(
@@ -295,7 +300,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     String customLabel = '',
     String notes = '',
   }) async {
-    if (isCursedQuestionBlocked || isHidingPeriod) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod || isSelectingHidingZone) {
+      return null;
+    }
     if (category == MeasuringCategory.seaLevel) {
       final grid = await ensureElevationGridLoaded();
       final hiderPos = effectiveHiderGroupLocation;
@@ -424,7 +431,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     String customLabel = '',
     String notes = '',
   }) async {
-    if (isCursedQuestionBlocked || isHidingPeriod) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod || isSelectingHidingZone) {
+      return null;
+    }
     if (landmarks.isEmpty) return null;
     final hiderPos = effectiveHiderGroupLocation;
     if (hiderPos == null) {
@@ -503,7 +512,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     DistrictBoundary? boundaryOverride,
     String notes = '',
   }) async {
-    if (isCursedQuestionBlocked || isHidingPeriod) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod || isSelectingHidingZone) {
+      return null;
+    }
     final seekerBoundary = boundaryOverride ??
         (isCityMatch
             ? findCityForPoint(seekerPosition)
@@ -567,7 +578,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     List<TrainStation>? stations,
     String notes = '',
   }) async {
-    if (isCursedQuestionBlocked || isHidingPeriod) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod || isSelectingHidingZone) {
+      return null;
+    }
     final list = stations ?? _activeGame.activeStations;
     if (list.isEmpty) return null;
     final hiderPos = effectiveHiderGroupLocation;
@@ -587,6 +600,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
       hiderPosition: hiderPos,
       stationLocations: list.map((s) => s.location).toList(),
       stationNames: list.map((s) => s.name).toList(),
+      hiderStationLocationOverride: _activeGame.hidingStation,
     );
     if (eval == null) return null;
     await addStationNameLengthMatchingQuestion(
@@ -612,7 +626,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     List<LandmarkPin>? inRangeCandidates,
     String notes = '',
   }) async {
-    if (isCursedQuestionBlocked || isHidingPeriod) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod || isSelectingHidingZone) {
+      return null;
+    }
     final candidates = inRangeCandidates ??
         tentacleCandidatesInRange(
           seekerPosition: seekerPosition,
@@ -865,36 +881,70 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     _isRevealingPendingQuestions = true;
     try {
       final prevQuestions = _activeGame.questions;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final onlyDue = fromAutoTick && !_debugDisableQuestionWait;
       final hiderPos = effectiveHiderGroupLocation;
+      var anyQuestionChanged = false;
       final revealed = prevQuestions.map((q) {
         if (!q.isWaitingForAnswer && q.answerAvailableAtEpochMs == null) {
           return q;
         }
+        final waitUntilMs = q.answerAvailableAtEpochMs;
+        if (onlyDue && (waitUntilMs == null || nowMs < waitUntilMs)) {
+          return q;
+        }
         if (q is PhotoQuestion) {
           // Photo questions are never auto-answered; clearing the wait marks time expired.
+          anyQuestionChanged = true;
           return q.copyWith(clearAnswerWait: true);
         }
         if (hiderPos != null) {
           // Evaluate against the Hider's GPS at the moment the timer expires.
-          return _evaluateQuestionAgainstHiderPos(
+          final evaluated = _evaluateQuestionAgainstHiderPos(
             q,
             hiderPos,
             clearAnswerWait: true,
           );
+          if (identical(evaluated, q)) {
+            // Evaluation could not complete (e.g., missing/out-of-bounds
+            // elevation grid): clear the expired timestamp and hold for GPS
+            // so _syncTicker cannot spin at 1 Hz forever.
+            if (q.answerAvailableAtEpochMs != null || !q.isAwaitingHiderGps) {
+              anyQuestionChanged = true;
+              return q.copyWith(
+                clearAnswerWait: true,
+                isAwaitingHiderGps: true,
+              );
+            }
+            return q;
+          }
+          anyQuestionChanged = true;
+          return evaluated;
         }
         if (q.isAwaitingHiderGps) {
           // Timer elapsed, but Hider GPS is still missing: hold question until GPS arrives.
+          if (q.answerAvailableAtEpochMs != null) {
+            anyQuestionChanged = true;
+          }
           return q.copyWith(clearAnswerWait: true, isAwaitingHiderGps: true);
         }
+        anyQuestionChanged = true;
         return q.copyWith(clearAnswerWait: true);
       }).toList();
-      final nextTimer = _debugDisableQuestionWait || hasAnyPendingField
+      final nextTimer = _debugDisableQuestionWait
           ? const CountdownTimerState(
               totalSeconds: 300,
               remainingSeconds: 300,
               isRunning: false,
             )
-          : _activeGame.questionTimer;
+          : _nextTimerForQuestions(revealed);
+      final timerChanged =
+          nextTimer.isRunning != _activeGame.questionTimer.isRunning ||
+              nextTimer.totalSeconds != _activeGame.questionTimer.totalSeconds;
+      if (!anyQuestionChanged && !timerChanged) {
+        _syncTicker();
+        return;
+      }
       _hiderPreviewPendingQuestionIds.removeWhere(
         (id) => !revealed.any((q) => q.id == id && q.isWaitingForAnswer),
       );
@@ -903,15 +953,17 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
           questions: revealed,
           questionTimer: nextTimer,
         ),
-        recompute: true,
+        recompute: anyQuestionChanged,
       );
       _syncTicker();
-      _notifyQuestionChanges(previous: prevQuestions, next: revealed);
-      if (publishToLobby &&
-          _activeGame.lobby.enabled &&
-          _activeGame.lobby.roomCode.trim().isNotEmpty) {
-        _hasPendingQuestionsPublish = true;
-        await _publishQuestionsToLobby();
+      if (anyQuestionChanged) {
+        _notifyQuestionChanges(previous: prevQuestions, next: revealed);
+        if (publishToLobby &&
+            _activeGame.lobby.enabled &&
+            _activeGame.lobby.roomCode.trim().isNotEmpty) {
+          _hasPendingQuestionsPublish = true;
+          await _publishQuestionsToLobby();
+        }
       }
       notifyListeners();
     } finally {
@@ -955,11 +1007,11 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
   }
 
   @override
-  void _showPendingQuestionNotification(
+  Future<void> _showPendingQuestionNotification(
     TrackedQuestion q, {
     required bool isHider,
     bool onlyAlertOnce = false,
-  }) {
+  }) async {
     final id = GameController.pendingQuestionNotificationId(q.id);
     _activePendingNotificationIds[q.id] = id;
     if (q.isHeldForMissingGps) {
@@ -981,23 +1033,21 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
                 : isPhoto
                     ? (isHider ? 'New Photo Question' : 'Pending Photo Question')
                     : (isHider ? 'New Question' : 'Pending Question');
-    unawaited(
-      _notificationService.showPush(
-        id: id,
-        title: title,
-        body: _pendingQuestionPushBody(q, isHider: isHider),
-        ongoing: true,
-        autoCancel: false,
-        onlyAlertOnce: onlyAlertOnce,
-        includeAnswerAction: isHider,
-        includeVetoAction: includeVeto,
-        vetoArmed: armedAction == 'veto',
-        includeRandomizeAction: includeRandomize,
-        randomizeArmed: armedAction == 'randomize',
-        countdownToEpochMs:
-            q.isHeldForMissingGps ? null : q.answerAvailableAtEpochMs,
-        payload: 'pending:${q.id}',
-      ),
+    await _notificationService.showPush(
+      id: id,
+      title: title,
+      body: _pendingQuestionPushBody(q, isHider: isHider),
+      ongoing: true,
+      autoCancel: false,
+      onlyAlertOnce: onlyAlertOnce,
+      includeAnswerAction: isHider,
+      includeVetoAction: includeVeto,
+      vetoArmed: armedAction == 'veto',
+      includeRandomizeAction: includeRandomize,
+      randomizeArmed: armedAction == 'randomize',
+      countdownToEpochMs:
+          q.isHeldForMissingGps ? null : q.answerAvailableAtEpochMs,
+      payload: 'pending:${q.id}',
     );
   }
 
@@ -1238,15 +1288,38 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
   }
 
   CountdownTimerState _nextTimerForQuestions(List<TrackedQuestion> questions) {
-    final stillCountingDown =
-        questions.any((q) => q.answerWaitRemainingSeconds > 0);
-    return (stillCountingDown && !_debugDisableQuestionWait)
-        ? _activeGame.questionTimer
-        : const CountdownTimerState(
-            totalSeconds: 300,
-            remainingSeconds: 300,
-            isRunning: false,
-          );
+    var maxRemaining = 0;
+    var maxLimitSeconds = 300;
+    for (final q in questions) {
+      final rem = q.answerWaitRemainingSeconds;
+      if (rem > maxRemaining) {
+        maxRemaining = rem;
+      }
+      if (rem > 0 && q is PhotoQuestion) {
+        final limitSec = q.timeLimitMinutes * 60;
+        if (limitSec > maxLimitSeconds) {
+          maxLimitSeconds = limitSec;
+        }
+      }
+    }
+    if (maxRemaining <= 0 || _debugDisableQuestionWait) {
+      return const CountdownTimerState(
+        totalSeconds: 300,
+        remainingSeconds: 300,
+        isRunning: false,
+      );
+    }
+    final existing = _activeGame.questionTimer;
+    final total = math.max(maxLimitSeconds, maxRemaining);
+    if (existing.isRunning && existing.totalSeconds >= total) {
+      return existing;
+    }
+    return CountdownTimerState(
+      totalSeconds: total,
+      remainingSeconds: maxRemaining,
+      isRunning: true,
+      lastStartedAtEpochMs: DateTime.now().millisecondsSinceEpoch,
+    );
   }
 
   /// Lets the Hider choose or confirm the answer to a pending [questionId]
@@ -1298,25 +1371,36 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     }
 
     GeoPoint? hiderPos = effectiveHiderGroupLocation;
-    if (target.isAwaitingHiderGps &&
-        outcome == null &&
-        hiderPos == null &&
-        !isHeadlessBackground &&
-        !_isAppInBackground) {
-      hiderPos = await fetchCurrentLocation();
+    if (target.isAwaitingHiderGps && outcome == null && hiderPos == null) {
+      hiderPos = await fetchCurrentLocation(
+        silent: isHeadlessBackground || _isAppInBackground,
+      );
       if (hiderPos == null) return false;
+    }
+
+    TrackedQuestion? resolvedTarget;
+    if (outcome == null && hiderPos != null) {
+      // Always evaluate from the Hider's current GPS at the moment they answer.
+      final evaluated = _evaluateQuestionAgainstHiderPos(
+        target,
+        hiderPos,
+        clearAnswerWait: true,
+      );
+      if (target.isAwaitingHiderGps &&
+          (identical(evaluated, target) || evaluated.isAwaitingHiderGps)) {
+        // Evaluation could not produce a valid answer (e.g. missing or
+        // out-of-bounds elevation grid): never publish a placeholder false.
+        return false;
+      }
+      resolvedTarget = evaluated;
+    } else if (target.isAwaitingHiderGps && outcome == null) {
+      // Safety net: never publish placeholder negative outcomes without GPS.
+      return false;
     }
 
     final updated = _activeGame.questions.map((q) {
       if (q.id != questionId) return q;
-      if (outcome == null && hiderPos != null) {
-        // Always evaluate from the Hider's current GPS at the moment they answer.
-        return _evaluateQuestionAgainstHiderPos(
-          q,
-          hiderPos,
-          clearAnswerWait: true,
-        );
-      }
+      if (resolvedTarget != null) return resolvedTarget;
       return q.copyWith(
         positiveOutcome: outcome ?? q.currentOutcome,
         isAwaitingHiderGps: false,
@@ -1437,6 +1521,12 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
         final seeker = effectiveSeekerGroupLocation ?? m.seekerPosition;
         for (final cat in game.availableMeasuringCategories) {
           if (cat == m.category) continue;
+          if (cat == MeasuringCategory.seaLevel) {
+            final grid = game.elevationGrid;
+            if (grid == null || !grid.isValid || grid.sampleMeters(seeker) == null) {
+              continue;
+            }
+          }
           builders.add((waitMs, hiderPos) {
             final landmarks = cat == MeasuringCategory.railStation &&
                     game.landmarksForCategory(cat).isEmpty
@@ -1543,6 +1633,7 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
                     hiderPosition: hiderPos,
                     stationLocations: locs,
                     stationNames: names,
+                    hiderStationLocationOverride: game.hidingStation,
                   );
             return MatchingQuestion(
               id: _uuid.v4(),
@@ -1771,7 +1862,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
 
   @override
   Future<void> _appendQuestion(TrackedQuestion question) async {
-    if (isCursedQuestionBlocked || isHidingPeriod) return;
+    if (isCursedQuestionBlocked || isHidingPeriod || isSelectingHidingZone) {
+      return;
+    }
     _draftQuestionNotes.remove(question.type);
     final prevQuestions = _activeGame.questions;
     final nextUndo = _pushBoundedHistory(
@@ -1870,6 +1963,40 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     notifyListeners();
   }
 
+  /// Sets [isActive] on all revealed non-photo questions in a single undoable
+  /// batch and recomputes map geometry once.
+  Future<void> setAllQuestionsActive(bool active) async {
+    var changed = false;
+    final updated = _activeGame.questions.map((q) {
+      if (!q.isAnswerRevealed || q is PhotoQuestion) return q;
+      if (q.isActive == active) return q;
+      changed = true;
+      return q.copyWith(isActive: active);
+    }).toList();
+    if (!changed) return;
+    final nextUndo = _activeGame.role != PlayerRole.hider
+        ? _pushBoundedHistory(
+            _activeGame.undoQuestionHistory,
+            _activeGame.questions,
+          )
+        : _activeGame.undoQuestionHistory;
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        questions: updated,
+        undoQuestionHistory: nextUndo,
+        redoQuestionHistory: _activeGame.role != PlayerRole.hider
+            ? const []
+            : _activeGame.redoQuestionHistory,
+      ),
+      recompute: true,
+    );
+    if (_activeGame.role != PlayerRole.hider) {
+      _hasPendingQuestionsPublish = true;
+      await _publishQuestionsToLobby();
+    }
+    notifyListeners();
+  }
+
   Future<void> removeQuestion(String id) async {
     if (_activeGame.role == PlayerRole.hider) return;
     if (!_activeGame.questions.any((q) => q.id == id)) return;
@@ -1890,7 +2017,10 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     if (_activeGame.role == PlayerRole.hider) return;
     final undo = _activeGame.undoQuestionHistory;
     if (undo.isNotEmpty) {
-      final restored = undo.last;
+      final restored = LobbySyncService.hydrateQuestionsFromGame(
+        undo.last,
+        _activeGame,
+      );
       final nextUndo = undo.sublist(0, undo.length - 1);
       final nextRedo = _pushBoundedHistory(
         _activeGame.redoQuestionHistory,
@@ -1921,7 +2051,10 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     if (_activeGame.role == PlayerRole.hider) return;
     final redo = _activeGame.redoQuestionHistory;
     if (redo.isEmpty) return;
-    final restored = redo.last;
+    final restored = LobbySyncService.hydrateQuestionsFromGame(
+      redo.last,
+      _activeGame,
+    );
     final nextRedo = redo.sublist(0, redo.length - 1);
     final nextUndo = _pushBoundedHistory(
       _activeGame.undoQuestionHistory,

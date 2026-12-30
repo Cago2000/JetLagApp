@@ -452,47 +452,43 @@ class _MatchingSheetState extends State<_MatchingSheet> {
             ),
             const SizedBox(height: 12),
             if (enabledOptions.isNotEmpty)
-              DropdownButtonFormField<TransitMatchingOption>(
+              QuestionOptionPickerField<TransitMatchingOption>(
                 key: ValueKey('matching_transit_${_transitOption.name}'),
-                isExpanded: true,
-                initialValue: _transitOption,
-                decoration: const InputDecoration(
-                  labelText: 'Transit Category',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-                items: [
-                  for (final opt in enabledOptions)
-                    DropdownMenuItem(
-                      value: opt,
-                      child: Text(
-                        () {
-                          final optKey =
-                              opt == TransitMatchingOption.commercialAirport
-                                  ? TrackedQuestion.landmarkMatchingCostKey(
-                                      MeasuringCategory.commercialAirport,
-                                    )
-                                  : TrackedQuestion
-                                      .stationNameLengthMatchingCostKey();
-                          final optMult = widget.controller
-                              .nextQuestionCostMultiplier(optKey);
-                          return optMult > 1
-                              ? '${opt.label} (${optMult}x)'
-                              : opt.label;
-                        }(),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                ],
-                onChanged: (val) {
-                  if (val != null) {
-                    setState(() {
-                      _transitOption = val;
-                      _confirmedOffTransitAtStation = false;
-                    });
-                    _syncMatchingPreviewContext();
-                  }
+                labelText: 'Transit Category',
+                sheetTitle: 'Select Transit Category',
+                sheetIcon: Icons.train,
+                value: _transitOption,
+                items: enabledOptions,
+                displayLabel: () {
+                  final optKey =
+                      _transitOption == TransitMatchingOption.commercialAirport
+                          ? TrackedQuestion.landmarkMatchingCostKey(
+                              MeasuringCategory.commercialAirport,
+                            )
+                          : TrackedQuestion.stationNameLengthMatchingCostKey();
+                  final optMult =
+                      widget.controller.nextQuestionCostMultiplier(optKey);
+                  return optMult > 1
+                      ? '${_transitOption.label} (${optMult}x)'
+                      : _transitOption.label;
+                }(),
+                itemLabelBuilder: (opt) {
+                  final optKey =
+                      opt == TransitMatchingOption.commercialAirport
+                          ? TrackedQuestion.landmarkMatchingCostKey(
+                              MeasuringCategory.commercialAirport,
+                            )
+                          : TrackedQuestion.stationNameLengthMatchingCostKey();
+                  final optMult =
+                      widget.controller.nextQuestionCostMultiplier(optKey);
+                  return optMult > 1 ? '${opt.label} (${optMult}x)' : opt.label;
+                },
+                onSelected: (val) {
+                  setState(() {
+                    _transitOption = val;
+                    _confirmedOffTransitAtStation = false;
+                  });
+                  _syncMatchingPreviewContext();
                 },
               )
             else
@@ -504,6 +500,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
             QuestionPointSelectorRow(
               label: 'Seeker Position',
               point: seeker,
+              locationLabel: formatPointLocationLabel(widget.controller, seeker),
               isDraftSet: seeker != null,
               isLocating: widget.controller.isLocating,
               onUseGps: () async {
@@ -737,37 +734,30 @@ class _MatchingSheetState extends State<_MatchingSheet> {
             ),
             const SizedBox(height: 12),
             if (enabledCategories.isNotEmpty)
-              DropdownButtonFormField<MeasuringCategory>(
+              QuestionOptionPickerField<MeasuringCategory>(
                 key: ValueKey('matching_lm_${_landmarkCategory.name}'),
-                isExpanded: true,
-                initialValue: _landmarkCategory,
-                decoration: const InputDecoration(
-                  labelText: 'Landmark Category',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-                items: [
-                  for (final c in enabledCategories)
-                    DropdownMenuItem(
-                      value: c,
-                      child: Text(
-                        () {
-                          final mult =
-                              widget.controller.nextQuestionCostMultiplier(
-                            TrackedQuestion.landmarkMatchingCostKey(c),
-                          );
-                          return mult > 1 ? '${c.label} (${mult}x)' : c.label;
-                        }(),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                ],
-                onChanged: (val) {
-                  if (val != null) {
-                    setState(() => _landmarkCategory = val);
-                    _syncMatchingPreviewContext();
-                  }
+                labelText: 'Landmark Category',
+                sheetTitle: 'Select Landmark Category',
+                sheetIcon: Icons.place,
+                value: _landmarkCategory,
+                items: enabledCategories,
+                displayLabel: () {
+                  final mult = widget.controller.nextQuestionCostMultiplier(
+                    TrackedQuestion.landmarkMatchingCostKey(_landmarkCategory),
+                  );
+                  return mult > 1
+                      ? '${_landmarkCategory.label} (${mult}x)'
+                      : _landmarkCategory.label;
+                }(),
+                itemLabelBuilder: (c) {
+                  final mult = widget.controller.nextQuestionCostMultiplier(
+                    TrackedQuestion.landmarkMatchingCostKey(c),
+                  );
+                  return mult > 1 ? '${c.label} (${mult}x)' : c.label;
+                },
+                onSelected: (val) {
+                  setState(() => _landmarkCategory = val);
+                  _syncMatchingPreviewContext();
                 },
               )
             else
@@ -779,6 +769,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
             QuestionPointSelectorRow(
               label: 'Seeker Position',
               point: seeker,
+              locationLabel: formatPointLocationLabel(widget.controller, seeker),
               isDraftSet: seeker != null,
               isLocating: widget.controller.isLocating,
               onUseGps: () async {
@@ -944,40 +935,34 @@ class _MatchingSheetState extends State<_MatchingSheet> {
             ),
             const SizedBox(height: 12),
             if (enabledOptions.length > 1) ...[
-              DropdownButtonFormField<AdminMatchingOption>(
+              QuestionOptionPickerField<AdminMatchingOption>(
                 key: ValueKey('matching_admin_${_adminOption.name}'),
-                isExpanded: true,
-                initialValue: _adminOption,
-                decoration: const InputDecoration(
-                  labelText: 'Division Type',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-                items: [
-                  for (final opt in enabledOptions)
-                    DropdownMenuItem(
-                      value: opt,
-                      child: Text(
-                        () {
-                          final optKey = opt == AdminMatchingOption.city
-                              ? TrackedQuestion.cityMatchingCostKey()
-                              : TrackedQuestion.districtMatchingCostKey();
-                          final optMult = widget.controller
-                              .nextQuestionCostMultiplier(optKey);
-                          return optMult > 1
-                              ? '${opt.label} (${optMult}x)'
-                              : opt.label;
-                        }(),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                ],
-                onChanged: (val) {
-                  if (val != null) {
-                    setState(() => _adminOption = val);
-                    _syncMatchingPreviewContext();
-                  }
+                labelText: 'Division Type',
+                sheetTitle: 'Select Division Type',
+                sheetIcon: Icons.account_balance,
+                value: _adminOption,
+                items: enabledOptions,
+                displayLabel: () {
+                  final optKey = _adminOption == AdminMatchingOption.city
+                      ? TrackedQuestion.cityMatchingCostKey()
+                      : TrackedQuestion.districtMatchingCostKey();
+                  final optMult =
+                      widget.controller.nextQuestionCostMultiplier(optKey);
+                  return optMult > 1
+                      ? '${_adminOption.label} (${optMult}x)'
+                      : _adminOption.label;
+                }(),
+                itemLabelBuilder: (opt) {
+                  final optKey = opt == AdminMatchingOption.city
+                      ? TrackedQuestion.cityMatchingCostKey()
+                      : TrackedQuestion.districtMatchingCostKey();
+                  final optMult =
+                      widget.controller.nextQuestionCostMultiplier(optKey);
+                  return optMult > 1 ? '${opt.label} (${optMult}x)' : opt.label;
+                },
+                onSelected: (val) {
+                  setState(() => _adminOption = val);
+                  _syncMatchingPreviewContext();
                 },
               ),
               const SizedBox(height: 12),
@@ -985,6 +970,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
             QuestionPointSelectorRow(
               label: 'Seeker Position',
               point: seeker,
+              locationLabel: formatPointLocationLabel(widget.controller, seeker),
               isDraftSet: seeker != null,
               isLocating: widget.controller.isLocating,
               onUseGps: () async {

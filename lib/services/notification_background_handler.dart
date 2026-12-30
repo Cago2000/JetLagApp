@@ -31,6 +31,7 @@ Future<void> jetLagBackgroundSyncMain() async {
   await controller.initialize(restorePendingNotifications: true);
 
   bool shouldStayAlive() {
+    if (controller.activeLobbyGames.isNotEmpty) return true;
     final l = controller.lobby;
     return l.enabled &&
         l.liveSyncEnabled &&

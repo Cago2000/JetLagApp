@@ -15,6 +15,7 @@ import '../models/map_layer_models.dart';
 import '../models/question_models.dart';
 import '../models/station_models.dart';
 import '../services/api_cache.dart';
+import '../services/app_tile_provider.dart';
 import '../services/background_lobby_service.dart';
 import '../services/elevation_service.dart';
 import '../services/firebase_security_service.dart';
@@ -155,6 +156,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   String? _draftHostGameId;
   String? _draftJoinGameId;
   RegionAnalysis _analysis = const RegionAnalysis.empty();
+  bool _analysisDirty = false;
 
   bool _isInitialized = false;
   bool _isDisposed = false;
@@ -170,7 +172,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
   StreamSubscription<GeoPoint>? _locationStreamSub;
   Timer? _locationStreamRetryTimer;
   bool _isStartingLocationStream = false;
+  int _locationStreamGeneration = 0;
   DateTime? _lastGpsPersistAt;
+  bool _hasUnpersistedGpsUpdate = false;
   bool _fgsLocationPermSynced = false;
 
   // Train station & rail track fetching state
@@ -226,6 +230,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   DateTime? _lastFirebaseFallbackPollAt;
   Timer? _firebaseDebounceTimer;
   Timer? _firebaseReconnectTimer;
+  int _firebaseReconnectAttempt = 0;
   String? _lobbySyncError;
   DateTime? _lastLobbySyncAt;
   DateTime? _lobbyBackoffUntil;
@@ -333,9 +338,12 @@ abstract class _GameControllerBase extends ChangeNotifier {
   final ValueNotifier<AppThemeMode> _themeModeNotifier =
       ValueNotifier<AppThemeMode>(AppThemeMode.jetLag);
   final ValueNotifier<int> _clockTickNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<int> _gpsPinRevisionNotifier = ValueNotifier<int>(0);
 
   bool get isInitialized => _isInitialized;
   int get mapOverlayRevision => _mapOverlayRevision;
+  int get gpsPinRevision => _gpsPinRevisionNotifier.value;
+  ValueListenable<int> get gpsPinListenable => _gpsPinRevisionNotifier;
   ValueListenable<int> get clockTickListenable => _clockTickNotifier;
   AppThemeMode get themeMode => _themeModeNotifier.value;
   ValueListenable<AppThemeMode> get themeModeListenable => _themeModeNotifier;
@@ -364,6 +372,44 @@ abstract class _GameControllerBase extends ChangeNotifier {
   void _notifyWithoutOverlayInvalidation() {
     super.notifyListeners();
   }
+
+  bool get _hasGpsDependentMapOverlays =>
+      _activeQuestionPreview != null ||
+      _activeTool != MapPlacementTool.none ||
+      _draftRadarCenter != null ||
+      _draftRadarRadiusMeters != null ||
+      _draftThermoStart != null ||
+      _draftThermoEnd != null ||
+      _draftMeasuringSeeker != null ||
+      _draftPreviewCity != null ||
+      _draftPreviewDistrict != null ||
+      _draftPreviewTentacleCategory != null ||
+      _showLandmarkPreviewsOnMap ||
+      (_activeGame.role == PlayerRole.hider &&
+          _hiderPreviewPendingQuestionIds.isNotEmpty) ||
+      (_showQuestionIcons &&
+          _activeGame.questions.any(
+            (q) =>
+                q.isActive &&
+                q.isAnswerRevealed &&
+                (q is MeasuringQuestion ||
+                    (q is MatchingQuestion &&
+                        !q.isAdministrativeBoundaryMatch)),
+          ));
+
+  /// Notifies listeners of a GPS-only position update.
+  ///
+  /// Always increments [gpsPinListenable] so decoupled GPS map markers update
+  /// immediately, while avoiding a full [_mapOverlayRevision] invalidation
+  /// whenever no active preview/tool/landmark overlay depends on live GPS.
+  void _notifyGpsPinChanged() {
+    _gpsPinRevisionNotifier.value++;
+    if (_hasGpsDependentMapOverlays) {
+      notifyListeners();
+    } else {
+      _notifyWithoutOverlayInvalidation();
+    }
+  }
   List<JetLagGame> get games => List.unmodifiable(_games);
   JetLagGame get activeGame => _activeGame;
   bool get hasStashedRunningGame => _stashedRunningGameId != null;
@@ -375,7 +421,12 @@ abstract class _GameControllerBase extends ChangeNotifier {
   bool get isSetupLocked => _activeGame.isSetupComplete;
   GamePhase get phase => _activeGame.phase;
   int get roundNumber => _activeGame.roundNumber;
-  RegionAnalysis get analysis => _analysis;
+  RegionAnalysis get analysis {
+    if (_analysisDirty) {
+      _recomputeRegionNow();
+    }
+    return _analysis;
+  }
 
   bool get isLocating => _isLocating;
   bool get isBackgroundTrackingActive => _locationStreamSub != null;
@@ -505,10 +556,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
       final qId = payload.substring('vetoed:'.length);
       _dismissedVetoPopupIds.add(qId);
       dismissSeekerVetoAlert(qId);
-      unawaited(
-        _notificationService.cancel(
-          GameController.answeredQuestionNotificationId(qId),
-        ),
+      await _notificationService.cancel(
+        GameController.answeredQuestionNotificationId(qId),
       );
       notifyListeners();
       return true;
@@ -517,10 +566,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
         actionId == LocalNotificationService.dismissVetoActionId) {
       final curseId = payload.substring('cleared:'.length);
       dismissClearedCurseAlert(curseId);
-      unawaited(
-        _notificationService.cancel(
-          GameController.curseReceivedNotificationId('cleared:$curseId'),
-        ),
+      await _notificationService.cancel(
+        GameController.curseReceivedNotificationId('cleared:$curseId'),
       );
       return true;
     }
@@ -529,10 +576,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
       final parsed = GameController.parseEndgameNotificationPayload(payload);
       if (parsed != null) {
         dismissEndgameAlert(parsed.eventId);
-        unawaited(
-          _notificationService.cancel(
-            GameController.endgameNotificationId(parsed.eventId),
-          ),
+        await _notificationService.cancel(
+          GameController.endgameNotificationId(parsed.eventId),
         );
         return true;
       }
@@ -555,7 +600,11 @@ abstract class _GameControllerBase extends ChangeNotifier {
         return false;
       }
       _armedPushActionByQuestion[qId] = 'veto';
-      _showPendingQuestionNotification(q, isHider: true, onlyAlertOnce: true);
+      await _showPendingQuestionNotification(
+        q,
+        isHider: true,
+        onlyAlertOnce: true,
+      );
       notifyListeners();
       return true;
     }
@@ -572,7 +621,11 @@ abstract class _GameControllerBase extends ChangeNotifier {
         return false;
       }
       _armedPushActionByQuestion[qId] = 'randomize';
-      _showPendingQuestionNotification(q, isHider: true, onlyAlertOnce: true);
+      await _showPendingQuestionNotification(
+        q,
+        isHider: true,
+        onlyAlertOnce: true,
+      );
       notifyListeners();
       return true;
     }
@@ -585,7 +638,11 @@ abstract class _GameControllerBase extends ChangeNotifier {
       _armedPushActionByQuestion.remove(qId);
       final q = _activeGame.questions.where((e) => e.id == qId).firstOrNull;
       if (q != null && q.isWaitingForAnswer) {
-        _showPendingQuestionNotification(q, isHider: true, onlyAlertOnce: true);
+        await _showPendingQuestionNotification(
+          q,
+          isHider: true,
+          onlyAlertOnce: true,
+        );
       }
       notifyListeners();
       return true;
@@ -720,6 +777,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
 
   bool get isHidingPeriod => _activeGame.phase == GamePhase.hiding;
 
+  bool get isSelectingHidingZone =>
+      _activeGame.phase == GamePhase.selectingZone;
+
   /// Whether any active curse currently blocks the Seeker from sending questions.
   bool get hasActiveQuestionBlockingCurse =>
       _activeGame.hasQuestionBlockingCurse;
@@ -730,7 +790,10 @@ abstract class _GameControllerBase extends ChangeNotifier {
       _activeGame.hasQuestionBlockingCurse;
 
   bool get isQuestionSendingLocked =>
-      isQuestionWaitActive || isCursedQuestionBlocked || isHidingPeriod;
+      isQuestionWaitActive ||
+      isCursedQuestionBlocked ||
+      isHidingPeriod ||
+      isSelectingHidingZone;
 
   /// All candidate landmarks (draft measuring pins first, otherwise cached
   /// preloaded landmarks matching [previewLandmarkCategory] or all cached).
@@ -1325,11 +1388,12 @@ abstract class _GameControllerBase extends ChangeNotifier {
   List<TrainStation> get activeStations => _activeGame.activeStations;
 
   Set<String> _ensureValidStationIds() {
+    final currentAnalysis = analysis;
     final stations = activeStations;
     final radiusMeters = _activeGame.effectiveHidingZoneRadiusMeters;
     final endgame = effectiveEndgameStationForMap;
     if (_cachedValidStationIds != null &&
-        identical(_cachedValidStationAnalysis, _analysis) &&
+        identical(_cachedValidStationAnalysis, currentAnalysis) &&
         identical(_cachedValidStationList, stations) &&
         _cachedValidStationRadiusMeters == radiusMeters &&
         _cachedValidStationEndgame == endgame) {
@@ -1346,14 +1410,14 @@ abstract class _GameControllerBase extends ChangeNotifier {
       if (MapGeometryEngine.isCircleIntersectingValidRegion(
         s.location,
         radiusMeters,
-        _analysis,
+        currentAnalysis,
       )) {
         valid.add(s.id);
       }
     }
     _cachedValidStationIds = valid;
     _cachedActiveStationIds = allActiveIds;
-    _cachedValidStationAnalysis = _analysis;
+    _cachedValidStationAnalysis = currentAnalysis;
     _cachedValidStationList = stations;
     _cachedValidStationRadiusMeters = radiusMeters;
     _cachedValidStationEndgame = endgame;
@@ -1374,13 +1438,13 @@ abstract class _GameControllerBase extends ChangeNotifier {
     return MapGeometryEngine.isCircleIntersectingValidRegion(
       station.location,
       _activeGame.effectiveHidingZoneRadiusMeters,
-      _analysis,
+      analysis,
     );
   }
 
   bool isStationPointInValidRegion(TrainStation station) {
     if (!_activeGame.hasGameArea) return true;
-    return MapGeometryEngine.isPointInValidRegion(station.location, _analysis);
+    return MapGeometryEngine.isPointInValidRegion(station.location, analysis);
   }
 
   int get effectiveRunElapsedSeconds =>
@@ -1401,50 +1465,69 @@ abstract class _GameControllerBase extends ChangeNotifier {
   Future<void> initialize({bool restorePendingNotifications = true}) async {
     if (_isInitialized) return;
     unawaited(_notificationService.initialize());
-    await _firebaseSecurityService.initialize();
+    // Start Firebase Auth/AppCheck initialization concurrently so slow outdoor
+    // networks never stall cold startup; LobbySyncService awaits initialize()
+    // before issuing any authenticated Firebase request.
+    unawaited(_firebaseSecurityService.initialize());
     try {
-      _themeModeNotifier.value = await _storage.loadThemeMode();
-      try {
-        _gpsTrackingMode = await _storage.loadGpsTrackingMode();
-      } catch (_) {
-        _gpsTrackingMode = GpsTrackingMode.off;
-      }
-      final savedRecentCities = await _storage.loadRecentRegionSearches();
+      final (
+        (
+          themeMode,
+          gpsMode,
+          savedRecentCities,
+          seenCurses,
+          seenClearedCurses,
+        ),
+        (
+          seenEndgameEvents,
+          savedRelay,
+          savedDefaultName,
+          cachedRegions,
+          loaded,
+        ),
+      ) = await (
+        (
+          _storage.loadThemeMode(),
+          _storage.loadGpsTrackingMode().catchError((_) => GpsTrackingMode.off),
+          _storage
+              .loadRecentRegionSearches()
+              .catchError((_) => const <String>[]),
+          _storage.loadSeenSeekerCurseIds().catchError((_) => const <String>{}),
+          _storage
+              .loadSeenClearedCurseIds()
+              .catchError((_) => const <String>{}),
+        ).wait,
+        (
+          _storage
+              .loadSeenEndgameEventIds()
+              .catchError((_) => const <String>{}),
+          _storage.loadDefaultRelayUrl().catchError((_) => null),
+          _storage.loadDefaultPlayerName().catchError((_) => null),
+          _storage
+              .loadCachedRegions()
+              .catchError((_) => const <CachedRegionData>[]),
+          _storage.loadAll().timeout(
+                const Duration(seconds: 5),
+                onTimeout: () => (games: <JetLagGame>[], activeGameId: null),
+              ),
+        ).wait,
+      ).wait;
+
+      _themeModeNotifier.value = themeMode;
+      _gpsTrackingMode = gpsMode;
       if (savedRecentCities.isNotEmpty) {
         _recentRegionSearches = savedRecentCities.take(7).toList();
       }
-      try {
-        _notifiedSeekerCurseIds.addAll(
-          await _storage.loadSeenSeekerCurseIds(),
-        );
-        _acknowledgedClearedCurseIds.addAll(
-          await _storage.loadSeenClearedCurseIds(),
-        );
-        _notifiedEndgameEventIds.addAll(
-          await _storage.loadSeenEndgameEventIds(),
-        );
-      } catch (_) {
-        // Ignore seen-curse cache load errors cleanly.
-      }
-      final savedRelay = await _storage.loadDefaultRelayUrl();
+      _notifiedSeekerCurseIds.addAll(seenCurses);
+      _acknowledgedClearedCurseIds.addAll(seenClearedCurses);
+      _notifiedEndgameEventIds.addAll(seenEndgameEvents);
       if (savedRelay != null && savedRelay.isNotEmpty) {
         _defaultRelayBaseUrl = savedRelay;
       }
-      final savedDefaultName = await _storage.loadDefaultPlayerName();
       if (savedDefaultName != null && savedDefaultName.isNotEmpty) {
         _defaultPlayerName = savedDefaultName;
       }
-      try {
-        _cachedRegions = List<CachedRegionData>.from(
-          await _storage.loadCachedRegions(),
-        );
-      } catch (_) {
-        _cachedRegions = <CachedRegionData>[];
-      }
-      final loaded = await _storage.loadAll().timeout(
-            const Duration(seconds: 5),
-            onTimeout: () => (games: <JetLagGame>[], activeGameId: null),
-          );
+      _cachedRegions = List<CachedRegionData>.from(cachedRegions);
       if (loaded.games.isEmpty) {
         final starter = JetLagGame.createDefault(
           id: _uuid.v4(),
@@ -1579,6 +1662,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     _stopFirebaseStream();
     unawaited(_stopBackgroundLocationTracking());
     _clockTickNotifier.dispose();
+    _gpsPinRevisionNotifier.dispose();
     _themeModeNotifier.dispose();
     super.dispose();
   }
@@ -1588,6 +1672,10 @@ abstract class _GameControllerBase extends ChangeNotifier {
   void onAppPaused() {
     if (_isDisposed || !_isInitialized) return;
     _isAppInBackground = true;
+    _syncTicker();
+    if (_hasUnpersistedGpsUpdate) {
+      unawaited(_persist());
+    }
     if (_gpsTrackingMode != GpsTrackingMode.background) {
       unawaited(_stopBackgroundLocationTracking());
       _syncLobbyTicker();
@@ -1786,7 +1874,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   bool canRandomizeQuestion(TrackedQuestion question);
   Future<bool> vetoQuestion(String questionId);
   Future<TrackedQuestion?> randomizeQuestion(String questionId);
-  void _showPendingQuestionNotification(
+  Future<void> _showPendingQuestionNotification(
     TrackedQuestion q, {
     required bool isHider,
     bool onlyAlertOnce = false,
@@ -1873,6 +1961,15 @@ abstract class _GameControllerBase extends ChangeNotifier {
   }
 
   void _recomputeRegion() {
+    if (isHeadlessBackground) {
+      _analysisDirty = true;
+      return;
+    }
+    _recomputeRegionNow();
+  }
+
+  void _recomputeRegionNow() {
+    _analysisDirty = false;
     try {
       _analysis = MapGeometryEngine.analyze(
         gameAreaOuter: _activeGame.gameAreaPoints,
@@ -1910,12 +2007,16 @@ abstract class _GameControllerBase extends ChangeNotifier {
             _activeGame.phase == GamePhase.playing);
     final hidingExpired = _activeGame.phase == GamePhase.hiding &&
         _activeGame.hidingTimer.effectiveRemainingSeconds() <= 0;
-    final needsTick = _activeGame.questionTimer.isRunning ||
+    final hasCountdownNeedingTick = _activeGame.questionTimer.isRunning ||
         hasActiveQuestionCountdown ||
         hasTimedActiveCurse ||
-        isActiveRoundRunning ||
         (_activeGame.phase == GamePhase.hiding &&
             (_activeGame.hidingTimer.isRunning || hidingExpired));
+    // While backgrounded, the round stopwatch computes wall-clock elapsed time
+    // on resume without needing 1 Hz wakeups; only keep ticking for active
+    // expirations (hiding timer, question wait, timed curses).
+    final needsTick = hasCountdownNeedingTick ||
+        (!_isAppInBackground && !isHeadlessBackground && isActiveRoundRunning);
     if (needsTick && _ticker == null) {
       _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
         if (_activeGame.phase == GamePhase.hiding &&
@@ -1936,7 +2037,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
         );
         if (readyToReveal) {
           unawaited(revealPendingQuestionAnswersNow(fromAutoTick: true));
-        } else if (!hasExpiredCurse) {
+        } else if (!hasExpiredCurse &&
+            !_isAppInBackground &&
+            !isHeadlessBackground) {
           _clockTickNotifier.value = _clockTickNotifier.value + 1;
         }
       });
@@ -1954,6 +2057,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     _firebaseStreamSub?.cancel();
     _firebaseStreamSub = null;
     _firebaseStreamKey = null;
+    _firebaseReconnectAttempt = 0;
     _isFirebaseLiveStreamConnected = false;
     _queuedStreamSnapshot = null;
   }
@@ -1981,6 +2085,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
         .listen(
       (event) {
         if (_isDisposed) return;
+        _firebaseReconnectAttempt = 0;
         if (event.hasSnapshot) {
           _isFirebaseLiveStreamConnected = true;
           sawInitialEvent = true;
@@ -2008,25 +2113,29 @@ abstract class _GameControllerBase extends ChangeNotifier {
         _firebaseStreamSub = null;
         _isFirebaseLiveStreamConnected = false;
         if (_isDisposed) return;
-        _firebaseReconnectTimer?.cancel();
-        _firebaseReconnectTimer = Timer(const Duration(seconds: 3), () {
-          if (!_isDisposed) {
-            _syncLobbyTicker();
-          }
-        });
+        _scheduleFirebaseReconnect();
       },
       onError: (_) {
         _firebaseStreamSub = null;
         _isFirebaseLiveStreamConnected = false;
         if (_isDisposed) return;
-        _firebaseReconnectTimer?.cancel();
-        _firebaseReconnectTimer = Timer(const Duration(seconds: 3), () {
-          if (!_isDisposed) {
-            _syncLobbyTicker();
-          }
-        });
+        _scheduleFirebaseReconnect();
       },
     );
+  }
+
+  void _scheduleFirebaseReconnect() {
+    const backoffSeconds = [3, 6, 12, 24, 45, 60];
+    final idx = _firebaseReconnectAttempt.clamp(0, backoffSeconds.length - 1);
+    _firebaseReconnectAttempt =
+        (_firebaseReconnectAttempt + 1).clamp(0, backoffSeconds.length);
+    final delaySecs = backoffSeconds[idx];
+    _firebaseReconnectTimer?.cancel();
+    _firebaseReconnectTimer = Timer(Duration(seconds: delaySecs), () {
+      if (!_isDisposed) {
+        _syncLobbyTicker();
+      }
+    });
   }
 
   void _persistSeenCurseIds() {
@@ -2123,7 +2232,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
           final lastFallback = _lastFirebaseFallbackPollAt;
           final fallbackRecent = lastFallback != null &&
               DateTime.now().difference(lastFallback) <
-                  const Duration(seconds: 60);
+                  const Duration(seconds: 180);
           if (fallbackRecent) {
             unawaited(_flushOutboundAndGpsOnly());
             return;
@@ -2149,19 +2258,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
         .toList()
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     if (recompute) {
-      for (final c in _activeGame.cards) {
-      if (c.type == DeckCardType.curse) {
-        if (!c.isPlayed) {
-          _notifiedSeekerCurseIds.add(c.id);
-        } else if (c.clearedByRole == PlayerRole.seeker.name) {
-          _acknowledgedClearedCurseIds.add(c.id);
-        }
-      }
-    }
-    _recomputeRegion();
-    if (_cachedRegions.isEmpty) {
-      await _seedCachedRegionsFromGames();
-    }
+      _recomputeRegion();
     }
     if (persist) {
       _lastGpsPersistAt = DateTime.now();
@@ -2170,11 +2267,29 @@ abstract class _GameControllerBase extends ChangeNotifier {
   }
 
   Future<void> _persist() async {
+    _hasUnpersistedGpsUpdate = false;
     final persistedActiveId = _stashedRunningGameId ?? _activeGame.id;
     final omittedDraftId = _draftHostGameId ?? _draftJoinGameId;
-    final persistedGames = omittedDraftId == null
+    final rawPersistedGames = omittedDraftId == null
         ? _games
         : _games.where((g) => g.id != omittedDraftId).toList();
+    // Compact bulky duplicated geometry inside undo/redo history snapshots
+    // before writing to SharedPreferences; undo/redo re-hydrates from the game.
+    final persistedGames = [
+      for (final g in rawPersistedGames)
+        (g.undoQuestionHistory.isEmpty && g.redoQuestionHistory.isEmpty)
+            ? g
+            : g.copyWith(
+                undoQuestionHistory: [
+                  for (final snap in g.undoQuestionHistory)
+                    LobbySyncService.compactQuestionsForSync(snap, g),
+                ],
+                redoQuestionHistory: [
+                  for (final snap in g.redoQuestionHistory)
+                    LobbySyncService.compactQuestionsForSync(snap, g),
+                ],
+              ),
+    ];
     await _storage.saveAll(persistedGames, persistedActiveId);
   }
 }

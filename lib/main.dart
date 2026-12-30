@@ -89,6 +89,7 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
   void _selectTab(int idx, {bool recordHistory = true}) {
     final prev = _tabIndexNotifier.value;
     if (prev == idx) return;
+    appHapticSelection();
     if (recordHistory) {
       _tabHistory.add(prev);
       if (_tabHistory.length > 20) {
@@ -116,6 +117,7 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
             controller: _controller,
             mapBuilder: widget.mapBuilder,
             focusRequestListenable: _mapFocusNotifier,
+            onOpenCursesTab: () => _selectTab(2),
           ),
         ),
         RepaintBoundary(
@@ -899,7 +901,8 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
                   : null,
             );
           }
-          if (game.phase == GamePhase.selectingZone) {
+          if (game.phase == GamePhase.selectingZone &&
+              (!game.lobby.enabled || game.role != PlayerRole.seeker)) {
             return HidingZoneSelectScreen(
               controller: _controller,
               mapBuilder: widget.mapBuilder,
@@ -1053,7 +1056,9 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
                 Padding(
                   padding: const EdgeInsets.only(right: 6),
                   child: IconButton(
-                    tooltip: 'Lobby & Group GPS',
+                    tooltip: _controller.lobbySyncError != null
+                        ? 'Lobby sync issue — tap for details'
+                        : 'Lobby & Group GPS',
                     onPressed: () => showLobbySheet(context, _controller),
                     style: IconButton.styleFrom(
                       backgroundColor: isJetLagMode
@@ -1065,18 +1070,24 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(11),
                         side: BorderSide(
-                          color: isJetLagMode
-                              ? JetLagPalette.borderStrong
-                              : Theme.of(context).colorScheme.outlineVariant,
+                          color: _controller.lobbySyncError != null
+                              ? Colors.redAccent.withValues(alpha: 0.8)
+                              : (isJetLagMode
+                                  ? JetLagPalette.borderStrong
+                                  : Theme.of(context)
+                                      .colorScheme
+                                      .outlineVariant),
                         ),
                       ),
                     ),
                     icon: Badge(
                       isLabelVisible: _controller.lobby.enabled,
-                      backgroundColor: _controller.lobby.hiderGroupGps != null &&
-                              _controller.lobby.seekerGroupGps != null
-                          ? JetLagPalette.liveEmerald
-                          : JetLagPalette.gold,
+                      backgroundColor: _controller.lobbySyncError != null
+                          ? Colors.redAccent
+                          : (_controller.lobby.hiderGroupGps != null &&
+                                  _controller.lobby.seekerGroupGps != null
+                              ? JetLagPalette.liveEmerald
+                              : JetLagPalette.gold),
                       child: const Icon(Icons.groups, size: 20),
                     ),
                   ),

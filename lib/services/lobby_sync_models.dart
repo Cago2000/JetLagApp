@@ -50,6 +50,7 @@ class LobbyControlEvent {
     this.endgameBeforeQuestionIds,
     this.hidingEndsAtEpochMs,
     this.roundStartedAtEpochMs,
+    this.runElapsedSeconds,
     this.roundHistory,
     this.debugModeEnabled,
     this.newRoomCode,
@@ -70,6 +71,7 @@ class LobbyControlEvent {
   final Set<String>? endgameBeforeQuestionIds;
   final int? hidingEndsAtEpochMs;
   final int? roundStartedAtEpochMs;
+  final int? runElapsedSeconds;
   final List<RoundRecord>? roundHistory;
   final bool? debugModeEnabled;
   final String? newRoomCode;
@@ -99,6 +101,7 @@ class LobbyControlEvent {
           'hidingEndsAtEpochMs': hidingEndsAtEpochMs,
         if (roundStartedAtEpochMs != null)
           'roundStartedAtEpochMs': roundStartedAtEpochMs,
+        if (runElapsedSeconds != null) 'runElapsedSeconds': runElapsedSeconds,
         if (roundHistory != null)
           'roundHistory': roundHistory!.map((r) => r.toJson()).toList(),
         if (debugModeEnabled != null) 'debugModeEnabled': debugModeEnabled,
@@ -146,6 +149,7 @@ class LobbyControlEvent {
     final roundNum = (json['roundNumber'] as num?)?.toInt() ?? 1;
     final hidingEndsAt = (json['hidingEndsAtEpochMs'] as num?)?.toInt();
     final roundStartedAt = (json['roundStartedAtEpochMs'] as num?)?.toInt();
+    final runElapsed = (json['runElapsedSeconds'] as num?)?.toInt();
     final rawHistory = json['roundHistory'];
     final roundHistory = rawHistory is List<dynamic>
         ? rawHistory
@@ -168,6 +172,7 @@ class LobbyControlEvent {
       endgameBeforeQuestionIds: endgameBeforeQuestionIds,
       hidingEndsAtEpochMs: hidingEndsAt,
       roundStartedAtEpochMs: roundStartedAt,
+      runElapsedSeconds: runElapsed,
       roundHistory: roundHistory,
       debugModeEnabled: debugMode,
       newRoomCode: json['newRoomCode'] as String?,

@@ -24,7 +24,93 @@ mixin _GameControllerLobby on _GameControllerBase {
     _cardsRetryTimer?.cancel();
     _pendingControlEvent = null;
     _firebaseResyncPending = false;
+    _firebaseReconnectAttempt = 0;
     _lastPublishedPresenceSignature = null;
+    _hasPendingSetupPublish = false;
+    _hasPendingPresencePublish = false;
+  }
+
+  static int _questionProgressionRank(TrackedQuestion q) {
+    if (q.isVetoed || q.isRandomizedReplaced) return 4;
+    if (q.isAnswerRevealed) return 3;
+    if (q.isHeldForMissingGps) return 2;
+    if (!q.isAwaitingHiderGps) return 1;
+    return 0;
+  }
+
+  /// Merges an incoming remote questions list into [local] when a local
+  /// outbound publish is still pending, preserving monotonic remote resolutions
+  /// (veto, randomize + replacement, early answer) without resurrecting locally
+  /// deleted questions. Returns `null` when nothing in [local] changed.
+  static List<TrackedQuestion>? _mergeConcurrentQuestions(
+    List<TrackedQuestion> local,
+    List<TrackedQuestion> remote,
+  ) {
+    final remoteById = {for (final q in remote) q.id: q};
+    final localIds = {for (final q in local) q.id};
+    var changed = false;
+    final merged = <TrackedQuestion>[];
+    var sawRemoteRandomize = false;
+
+    for (final lq in local) {
+      final rq = remoteById[lq.id];
+      if (rq != null &&
+          _questionProgressionRank(rq) > _questionProgressionRank(lq)) {
+        merged.add(rq);
+        changed = true;
+        if (rq.isRandomizedReplaced && !lq.isRandomizedReplaced) {
+          sawRemoteRandomize = true;
+        }
+      } else {
+        merged.add(lq);
+      }
+    }
+
+    if (sawRemoteRandomize) {
+      for (final rq in remote) {
+        if (rq.isRandomizedReplacement && !localIds.contains(rq.id)) {
+          merged.add(rq);
+          changed = true;
+        }
+      }
+    }
+    return changed ? merged : null;
+  }
+
+  /// Merges an incoming remote cards list into [local] during a concurrent
+  /// pending publish so a Seeker clearing curse C1 and a Hider playing curse C2
+  /// simultaneously preserve both mutations. Returns `null` when unchanged.
+  static List<HiderCard>? _mergeConcurrentCards(
+    List<HiderCard> local,
+    List<HiderCard> remote,
+  ) {
+    final remoteById = {for (final c in remote) c.id: c};
+    final localIds = {for (final c in local) c.id};
+    var changed = false;
+    final merged = <HiderCard>[];
+
+    for (final lc in local) {
+      final rc = remoteById[lc.id];
+      if (rc != null &&
+          lc.type == DeckCardType.curse &&
+          !lc.isPlayed &&
+          rc.isPlayed) {
+        merged.add(rc);
+        changed = true;
+      } else {
+        merged.add(lc);
+      }
+    }
+
+    for (final rc in remote) {
+      if (rc.type == DeckCardType.curse &&
+          !rc.isPlayed &&
+          !localIds.contains(rc.id)) {
+        merged.add(rc);
+        changed = true;
+      }
+    }
+    return changed ? merged : null;
   }
 
   @override
@@ -39,7 +125,9 @@ mixin _GameControllerLobby on _GameControllerBase {
     final role = roleOverride ?? _activeGame.role;
     final rawNowMs = DateTime.now().millisecondsSinceEpoch;
     final roomCode = LobbySyncService.normalizeRoomCode(lobby.roomCode);
-    final minJoinMs = (_lastLeftAtMsByRoom[roomCode] ?? 0) + 1;
+    final leftMinMs = (_lastLeftAtMsByRoom[roomCode] ?? 0) + 1;
+    final controlMinMs = _lastAppliedControlTs > 0 ? _lastAppliedControlTs + 1 : 0;
+    final minJoinMs = leftMinMs >= controlMinMs ? leftMinMs : controlMinMs;
     final nowMs = rawNowMs >= minJoinMs ? rawNowMs : minJoinMs;
     final existingIdx = lobby.players.indexWhere((p) => p.id == id);
     final existing = existingIdx >= 0 ? lobby.players[existingIdx] : null;
@@ -1039,7 +1127,19 @@ mixin _GameControllerLobby on _GameControllerBase {
       _cancelPendingQuestionNotification(id);
     }
     unawaited(_notificationService.cancelAll());
-    unawaited(BackgroundLobbyService.stop());
+    final hasOtherLiveLobbies = _games.any(
+      (g) =>
+          g.id != leftGameId &&
+          g.lobby.enabled &&
+          g.lobby.liveSyncEnabled &&
+          g.lobby.roomCode.trim().isNotEmpty &&
+          g.lobby.relayBaseUrl.trim().isNotEmpty &&
+          g.phase != GamePhase.setup &&
+          g.phase != GamePhase.gameOver,
+    );
+    if (!hasOtherLiveLobbies) {
+      unawaited(BackgroundLobbyService.stop());
+    }
 
     await _publishLeaveForGame(leavingGame);
 
@@ -1362,23 +1462,40 @@ mixin _GameControllerLobby on _GameControllerBase {
     if (distMeters >= 10.0) {
       return true;
     }
-    // Stationary timestamp refresh: publish every ~4s when a genuinely newer
-    // GPS fix arrived since the previous publish, unless another active
-    // teammate on the SAME team currently owns the team pin (within 15s).
-    // Non-teammate overrides (e.g. opposing team Pick Map) or stale session
-    // senderIds are reclaimed on the next 4s cycle so open-app GPS never stalls.
+    // Stationary timestamp refresh:
+    // - If another non-teammate overrode our team pin (e.g. opposing-team Pick
+    //   Map override or stale session senderId), reclaim quickly after 4s so
+    //   open-app GPS never stalls.
+    // - Once we already own our own team pin and haven't moved, widen the
+    //   stationary heartbeat to 45s so cellular radios can drop to RRC_IDLE
+    //   instead of waking every peer every 4s.
     if (isFirebase && elapsed >= const Duration(seconds: 4)) {
-      final lastFix = _lastLocationFetchedAt;
-      final hasFresherFix = lastFix != null &&
-          lastFix.isAfter(prev.at) &&
-          now.difference(lastFix) <= const Duration(seconds: 15);
-      final ownedByOtherActiveTeammate = _isTeamPinOwnedByOtherActiveTeammate(
-        lobby,
-        team,
-        senderIdOverride: currentPinSenderId,
-      );
-      if (hasFresherFix && !ownedByOtherActiveTeammate) {
-        return true;
+      final localId = lobby.localPlayerId.trim().isNotEmpty
+          ? lobby.localPlayerId
+          : _lobbyClientId;
+      final pin = team == PlayerRole.seeker
+          ? lobby.seekerGroupGps
+          : lobby.hiderGroupGps;
+      final effectiveSenderId =
+          (currentPinSenderId ?? pin?.senderId ?? '').trim();
+      final ownedBySelf =
+          effectiveSenderId.isNotEmpty && effectiveSenderId == localId;
+      final requiredIdle = ownedBySelf
+          ? const Duration(seconds: 45)
+          : const Duration(seconds: 4);
+      if (elapsed >= requiredIdle) {
+        final lastFix = _lastLocationFetchedAt;
+        final hasFresherFix = lastFix != null &&
+            lastFix.isAfter(prev.at) &&
+            now.difference(lastFix) <= const Duration(seconds: 15);
+        final ownedByOtherActiveTeammate = _isTeamPinOwnedByOtherActiveTeammate(
+          lobby,
+          team,
+          senderIdOverride: currentPinSenderId,
+        );
+        if (hasFresherFix && !ownedByOtherActiveTeammate) {
+          return true;
+        }
       }
     }
     return false;
@@ -1523,9 +1640,11 @@ mixin _GameControllerLobby on _GameControllerBase {
       while (!_isDisposed &&
           sessionEpoch == _lobbySessionEpoch &&
           _activeGame.lobby.enabled) {
-        await _applySuccessfulLobbyPoll(current);
+        final hadSyncError = _lobbySyncError != null;
+        final hasNonGpsChange = await _applySuccessfulLobbyPoll(current);
         _awaitingInitialLobbyQuestionPull = false;
         _lastFirebaseFallbackPollAt ??= DateTime.now();
+        var revealed = false;
         if (!_isDisposed &&
             _activeGame.questions.any(
               (q) =>
@@ -1534,8 +1653,13 @@ mixin _GameControllerLobby on _GameControllerBase {
                       q.answerAvailableAtEpochMs!,
             )) {
           await revealPendingQuestionAnswersNow();
+          revealed = true;
         }
-        notifyListeners();
+        if (hasNonGpsChange || revealed || hadSyncError) {
+          notifyListeners();
+        } else {
+          _notifyGpsPinChanged();
+        }
         final next = _queuedStreamSnapshot;
         _queuedStreamSnapshot = null;
         if (next == null) break;
@@ -1603,8 +1727,9 @@ mixin _GameControllerLobby on _GameControllerBase {
         return poll;
       }
 
+      var hasNonGpsChange = true;
       if (poll.isSuccess) {
-        await _applySuccessfulLobbyPoll(
+        hasNonGpsChange = await _applySuccessfulLobbyPoll(
           poll,
           ignoreStaleQuestions:
               _localQuestionsMutationEpoch != _pollStartedQuestionsEpoch,
@@ -1618,6 +1743,7 @@ mixin _GameControllerLobby on _GameControllerBase {
         _lobbySyncError = poll.errorMessage;
       }
 
+      var revealed = false;
       if (!_isDisposed &&
           _activeGame.questions.any(
             (q) =>
@@ -1626,9 +1752,14 @@ mixin _GameControllerLobby on _GameControllerBase {
                     q.answerAvailableAtEpochMs!,
           )) {
         await revealPendingQuestionAnswersNow();
+        revealed = true;
       }
 
-      notifyListeners();
+      if (hasNonGpsChange || revealed || manual) {
+        notifyListeners();
+      } else {
+        _notifyGpsPinChanged();
+      }
       if (_firebaseResyncPending &&
           !_isDisposed &&
           sessionEpoch == _lobbySessionEpoch &&
@@ -1806,7 +1937,7 @@ mixin _GameControllerLobby on _GameControllerBase {
     return null;
   }
 
-  Future<void> _applySuccessfulLobbyPoll(
+  Future<bool> _applySuccessfulLobbyPoll(
     LobbyPollResult poll, {
     bool forceRecompute = false,
     bool suppressHistoricalResolvedNotifications = false,
@@ -2179,8 +2310,10 @@ mixin _GameControllerLobby on _GameControllerBase {
         }
       } else if (control.action == 'round_ending') {
         if (control.roundNumber >= nextRoundNumber) {
-          final frozenElapsed = _activeGame.effectiveRunElapsedSeconds();
-          if (nextRunElapsedSeconds == null ||
+          final frozenElapsed = control.runElapsedSeconds ??
+              _activeGame.effectiveRunElapsedSeconds();
+          if (control.runElapsedSeconds != null ||
+              nextRunElapsedSeconds == null ||
               frozenElapsed > nextRunElapsedSeconds) {
             nextRunElapsedSeconds = frozenElapsed;
           }
@@ -2311,19 +2444,28 @@ mixin _GameControllerLobby on _GameControllerBase {
     if (!ignoreStaleQuestions &&
         incomingQuestions != null &&
         !fromSelf &&
-        !_hasPendingQuestionsPublish &&
         isNewQuestionsUpdate) {
+      final hydrated = LobbySyncService.hydrateQuestionsFromGame(
+        incomingQuestions,
+        _activeGame,
+      );
       if (incomingTs > _lastSyncedQuestionsUpdatedAtMs) {
         _lastSyncedQuestionsUpdatedAtMs = incomingTs;
       }
       if (hasBatchId) {
         _appliedQuestionsBatchIds.add(incomingBatchId);
       }
-      nextQuestions = LobbySyncService.hydrateQuestionsFromGame(
-        incomingQuestions,
-        _activeGame,
-      );
-      questionsChanged = true;
+      if (!_hasPendingQuestionsPublish) {
+        nextQuestions = hydrated;
+        questionsChanged = true;
+      } else {
+        final merged = _mergeConcurrentQuestions(nextQuestions, hydrated);
+        if (merged != null) {
+          nextQuestions = merged;
+          questionsChanged = true;
+          _questionsPublishResyncNeeded = true;
+        }
+      }
     }
 
     final incomingCards = poll.sharedCards;
@@ -2339,31 +2481,43 @@ mixin _GameControllerLobby on _GameControllerBase {
         ? !_appliedCardsBatchIds.contains(incomingCardsBatchId)
         : incomingCardsTs > _lastSyncedCardsUpdatedAtMs;
     var cardsChanged = false;
-    if (incomingCards != null &&
-        !cardsFromSelf &&
-        !_hasPendingCardsPublish &&
-        isNewCardsUpdate) {
+    if (incomingCards != null && !cardsFromSelf && isNewCardsUpdate) {
       if (incomingCardsTs > _lastSyncedCardsUpdatedAtMs) {
         _lastSyncedCardsUpdatedAtMs = incomingCardsTs;
       }
       if (hasCardsBatchId) {
         _appliedCardsBatchIds.add(incomingCardsBatchId);
       }
-      _notifyIncomingCurseCards(incomingCards, role: nextRole);
-      nextCards = incomingCards;
-      cardsChanged = true;
+      if (!_hasPendingCardsPublish) {
+        _notifyIncomingCurseCards(incomingCards, role: nextRole);
+        nextCards = incomingCards;
+        cardsChanged = true;
+      } else {
+        final mergedCards = _mergeConcurrentCards(nextCards, incomingCards);
+        if (mergedCards != null) {
+          _notifyIncomingCurseCards(mergedCards, role: nextRole);
+          nextCards = mergedCards;
+          cardsChanged = true;
+          _cardsPublishResyncNeeded = true;
+        }
+      }
     }
 
     if (questionsChanged && !resetRoundLocalCollections ||
         (questionsChanged && nextQuestions.isNotEmpty)) {
-      final maxWait = nextQuestions.fold<int>(
-        0,
-        (m, q) =>
-            q.answerWaitRemainingSeconds > m ? q.answerWaitRemainingSeconds : m,
-      );
+      var maxWait = 0;
+      var maxLimitSeconds = 300;
+      for (final q in nextQuestions) {
+        final rem = q.answerWaitRemainingSeconds;
+        if (rem > maxWait) maxWait = rem;
+        if (rem > 0 && q is PhotoQuestion) {
+          final limitSec = q.timeLimitMinutes * 60;
+          if (limitSec > maxLimitSeconds) maxLimitSeconds = limitSec;
+        }
+      }
       if (maxWait > 0 && !_debugDisableQuestionWait) {
         syncedQuestionTimer = CountdownTimerState(
-          totalSeconds: 300,
+          totalSeconds: math.max(maxLimitSeconds, maxWait),
           remainingSeconds: maxWait,
           isRunning: true,
           lastStartedAtEpochMs: DateTime.now().millisecondsSinceEpoch,
@@ -2407,9 +2561,11 @@ mixin _GameControllerLobby on _GameControllerBase {
         poll.sharedGameJson != null;
     final shouldPersistPoll = hasDurableChange ||
         _lastGpsPersistAt == null ||
-        now.difference(_lastGpsPersistAt!) >= const Duration(seconds: 15);
+        now.difference(_lastGpsPersistAt!) >= const Duration(seconds: 60);
     if (shouldPersistPoll) {
       _lastGpsPersistAt = now;
+    } else {
+      _hasUnpersistedGpsUpdate = true;
     }
     await _updateActiveGame(
       _activeGame.copyWith(
@@ -2569,6 +2725,10 @@ mixin _GameControllerLobby on _GameControllerBase {
         (_activeGame.lobby.isHost || _activeGame.lobby.players.length <= 1)) {
       unawaited(endRoundAndPrepareNextRound(bonusMinutes: 0));
     }
+    return hasDurableChange ||
+        shouldRecomputeForPreview ||
+        emittedEndgameAlert ||
+        syncedQuestionTimer != null;
   }
 
   static GamePhase _effectiveTargetPhase(LobbyControlEvent control) =>

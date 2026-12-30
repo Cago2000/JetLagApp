@@ -544,6 +544,8 @@ class AutoAnswerEngine {
     required GeoPoint hiderPosition,
     required List<GeoPoint> stationLocations,
     required List<String> stationNames,
+    String? hiderStationNameOverride,
+    GeoPoint? hiderStationLocationOverride,
   }) {
     if (stationLocations.isEmpty ||
         stationLocations.length != stationNames.length) {
@@ -556,19 +558,47 @@ class AutoAnswerEngine {
     );
     if (nearest == null) return null;
     final seekerName = stationNames[nearest.seekerNearestIndex];
-    final hiderName = stationNames[nearest.hiderNearestIndex];
+    final overrideName = hiderStationNameOverride?.trim() ?? '';
+    var hiderIndex = nearest.hiderNearestIndex;
+    var hiderDist = nearest.hiderMinMeters;
+    var matchedOverrideLocation = false;
+    if (hiderStationLocationOverride != null) {
+      hiderDist = GeoMath.haversineMeters(
+        hiderPosition,
+        hiderStationLocationOverride,
+      );
+      var bestIdx = -1;
+      var bestDist = double.infinity;
+      for (var i = 0; i < stationLocations.length; i++) {
+        final d = GeoMath.haversineMeters(
+          stationLocations[i],
+          hiderStationLocationOverride,
+        );
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0 && bestDist < 25.0) {
+        hiderIndex = bestIdx;
+        matchedOverrideLocation = true;
+      }
+    }
+    final hiderName = overrideName.isNotEmpty
+        ? overrideName
+        : stationNames[matchedOverrideLocation ? hiderIndex : nearest.hiderNearestIndex];
     final seekerLen = MatchingQuestion.stationNameLength(seekerName);
     final hiderLen = MatchingQuestion.stationNameLength(hiderName);
     return (
       isSame: seekerLen == hiderLen,
       seekerNearestIndex: nearest.seekerNearestIndex,
-      hiderNearestIndex: nearest.hiderNearestIndex,
+      hiderNearestIndex: hiderIndex,
       seekerStationName: seekerName,
       hiderStationName: hiderName,
       seekerLength: seekerLen,
       hiderLength: hiderLen,
       seekerMinMeters: nearest.seekerMinMeters,
-      hiderMinMeters: nearest.hiderMinMeters,
+      hiderMinMeters: hiderDist,
     );
   }
 

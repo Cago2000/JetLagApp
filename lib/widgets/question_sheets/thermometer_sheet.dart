@@ -142,6 +142,7 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
             QuestionPointSelectorRow(
               label: 'Start Point (A)',
               point: start,
+              locationLabel: formatPointLocationLabel(widget.controller, start),
               isDraftSet: start != null,
               isLocked: widget.controller.isDraftThermoStartLocked,
               onUnlock: widget.controller.unlockDraftThermoStart,
@@ -168,6 +169,7 @@ class _ThermometerSheetState extends State<_ThermometerSheet> {
             QuestionPointSelectorRow(
               label: 'End Point (B)',
               point: end,
+              locationLabel: formatPointLocationLabel(widget.controller, end),
               isDraftSet: end != null,
               emptyHint: start != null && _targetDistanceMeters != null
                   ? 'Not set (Min ${GeoMath.formatMeters(_targetDistanceMeters!)} from A)'

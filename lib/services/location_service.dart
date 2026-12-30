@@ -149,7 +149,10 @@ class LocationService {
           .where((pos) {
             final ts = pos.timestamp;
             final now = DateTime.now();
-            if (now.difference(ts) > const Duration(seconds: 15)) {
+            // Reject genuinely stale cached fixes (>60s old) while tolerating
+            // modest device-vs-GNSS wall-clock skew that would otherwise drop
+            // every live fix on slightly skewed clocks.
+            if (now.difference(ts) > const Duration(seconds: 60)) {
               return false;
             }
             if (lastFixAt != null && !ts.isAfter(lastFixAt!)) {

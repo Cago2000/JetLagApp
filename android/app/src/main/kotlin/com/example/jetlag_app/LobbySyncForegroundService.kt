@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -81,9 +82,9 @@ class LobbySyncForegroundService : Service() {
                 recordAndDispatchLocation(appCtx, location)
             }
         }
-        val request = LocationRequestCompat.Builder(3000L)
+        val request = LocationRequestCompat.Builder(5000L)
             .setMinUpdateDistanceMeters(0f)
-            .setMinUpdateIntervalMillis(2500L)
+            .setMinUpdateIntervalMillis(4000L)
             .setQuality(LocationRequestCompat.QUALITY_HIGH_ACCURACY)
             .build()
         // Listen on the primary fused/GPS provider only so secondary providers
@@ -252,7 +253,9 @@ class LobbySyncForegroundService : Service() {
         }
         val shouldTrackGps = trackGps && lastFgsHasLocation
         if (shouldTrackGps) {
-            acquireWakeLock()
+            // Avoid holding a continuous 6h PARTIAL_WAKE_LOCK; acquire a short
+            // scoped wake lock only around actual network flushes instead.
+            releaseWakeLock()
             startContinuousLocationUpdatesIfNeeded(true)
         } else {
             stopContinuousLocationUpdates()
@@ -755,6 +758,18 @@ class LobbySyncForegroundService : Service() {
             }
         }
 
+        private fun isLocationFresh(location: Location, maxAgeMs: Long): Boolean {
+            val elapsedNanos = location.elapsedRealtimeNanos
+            if (elapsedNanos > 0L) {
+                val ageMs = (SystemClock.elapsedRealtimeNanos() - elapsedNanos) / 1_000_000L
+                return ageMs <= maxAgeMs
+            }
+            if (location.time > 0L) {
+                return System.currentTimeMillis() - location.time <= maxAgeMs
+            }
+            return true
+        }
+
         private fun publishNativeToOpenLobbiesIfEligible(appCtx: Context, location: Location) {
             val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             if (!prefs.getBoolean(KEY_ACTIVE, false) ||
@@ -767,7 +782,7 @@ class LobbySyncForegroundService : Service() {
             val activeRoom = normalizeRoomCode(prefs.getString(KEY_ROOM_CODE, "") ?: "")
             val uiInForeground = isMainUiForeground && isMainEngineAlive
             val nowMs = System.currentTimeMillis()
-            if (location.time > 0L && nowMs - location.time > 15_000L) {
+            if (!isLocationFresh(location, 20_000L)) {
                 return
             }
 
@@ -780,23 +795,22 @@ class LobbySyncForegroundService : Service() {
                 val elapsedMs = prev?.let { nowMs - it.second } ?: Long.MAX_VALUE
 
                 // When Flutter UI is actively in the foreground, Dart normally handles
-                // the focused active room at 3-4s cadence and reports back via
-                // markDartLocationPublished. Keep a 9s native failsafe so open-app
-                // GPS can never stall even if Dart's stream or channel pauses.
+                // the focused active room and reports back via markDartLocationPublished.
+                // Keep a 55s native failsafe so open-app GPS never stalls even if Dart pauses.
                 if (uiInForeground && target.roomCode == activeRoom) {
                     val sinceUiResumedMs = nowMs - mainUiResumedAtMs
                     val effectiveIdleMs = minOf(elapsedMs, sinceUiResumedMs)
                     val needsForegroundFailsafe = isFirebase &&
                         target.allowStationaryFallback &&
-                        effectiveIdleMs >= 9_000L
+                        effectiveIdleMs >= 55_000L
                     if (!needsForegroundFailsafe) continue
                 }
 
                 val shouldSend = if (isFirebase) {
                     prev == null ||
-                        (distMoved >= 5.0f && elapsedMs >= 3_000L) ||
+                        (distMoved >= 5.0f && elapsedMs >= 4_000L) ||
                         distMoved >= 10.0f ||
-                        elapsedMs >= 4_000L
+                        elapsedMs >= 45_000L
                 } else {
                     prev == null || distMoved >= 10.0f
                 }
@@ -820,7 +834,19 @@ class LobbySyncForegroundService : Service() {
             location: Location,
             nowMs: Long,
         ) {
+            var scopedWakeLock: PowerManager.WakeLock? = null
             try {
+                try {
+                    val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    scopedWakeLock = pm?.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK,
+                        "$WAKE_LOCK_TAG:publish",
+                    )?.apply {
+                        setReferenceCounted(false)
+                        acquire(10_000L)
+                    }
+                } catch (_: Throwable) {
+                }
                 val topic = topicForRoom(target.roomCode)
                 val sender = if (target.playerName.isNotEmpty()) {
                     target.playerName
@@ -889,6 +915,13 @@ class LobbySyncForegroundService : Service() {
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "Native GPS publish failed for room ${target.roomCode}: ${t.message}")
+            } finally {
+                try {
+                    if (scopedWakeLock != null && scopedWakeLock.isHeld) {
+                        scopedWakeLock.release()
+                    }
+                } catch (_: Throwable) {
+                }
             }
         }
 
@@ -1024,9 +1057,8 @@ class LobbySyncForegroundService : Service() {
                 result.success(null)
                 return
             }
-            val now = System.currentTimeMillis()
             val cachedNative = latestNativeLocation
-            if (cachedNative != null && now - cachedNative.time <= 20_000L) {
+            if (cachedNative != null && isLocationFresh(cachedNative, 20_000L)) {
                 result.success(mapOf("lat" to cachedNative.latitude, "lng" to cachedNative.longitude))
                 return
             }
@@ -1046,7 +1078,7 @@ class LobbySyncForegroundService : Service() {
                 } catch (_: Throwable) {
                     null
                 }
-                if (loc != null && now - loc.time <= 20_000L) {
+                if (loc != null && isLocationFresh(loc, 20_000L)) {
                     if (bestLast == null || loc.time > bestLast.time) {
                         bestLast = loc
                     }

@@ -8,8 +8,10 @@ import '../state/game_controller.dart';
 import 'hider_question_dialog.dart';
 import 'ui_kit.dart';
 
+enum _QuestionFilter { all, active, radar, thermometer, measuring, matching, tentacles, photo }
+
 /// Displays all Radar, Thermometer, and Measuring questions with toggle & undo.
-class QuestionHistoryTab extends StatelessWidget {
+class QuestionHistoryTab extends StatefulWidget {
   const QuestionHistoryTab({
     super.key,
     required this.controller,
@@ -20,7 +22,47 @@ class QuestionHistoryTab extends StatelessWidget {
   final void Function(GeoPoint point)? onLocateOnMap;
 
   @override
+  State<QuestionHistoryTab> createState() => _QuestionHistoryTabState();
+}
+
+class _QuestionHistoryTabState extends State<QuestionHistoryTab> {
+  _QuestionFilter _filter = _QuestionFilter.all;
+
+  static _QuestionFilter _filterForType(QuestionType type) => switch (type) {
+        QuestionType.radar => _QuestionFilter.radar,
+        QuestionType.thermometer => _QuestionFilter.thermometer,
+        QuestionType.measuring => _QuestionFilter.measuring,
+        QuestionType.matching => _QuestionFilter.matching,
+        QuestionType.tentacles => _QuestionFilter.tentacles,
+        QuestionType.photo => _QuestionFilter.photo,
+      };
+
+  static String _filterLabel(_QuestionFilter f) => switch (f) {
+        _QuestionFilter.all => 'All',
+        _QuestionFilter.active => 'Visible',
+        _QuestionFilter.radar => 'Radar',
+        _QuestionFilter.thermometer => 'Thermo',
+        _QuestionFilter.measuring => 'Measure',
+        _QuestionFilter.matching => 'Match',
+        _QuestionFilter.tentacles => 'Tentacles',
+        _QuestionFilter.photo => 'Photo',
+      };
+
+  bool _matchesFilter(TrackedQuestion q) => switch (_filter) {
+        _QuestionFilter.all => true,
+        _QuestionFilter.active => q.isActive,
+        _QuestionFilter.radar => q.type == QuestionType.radar,
+        _QuestionFilter.thermometer => q.type == QuestionType.thermometer,
+        _QuestionFilter.measuring => q.type == QuestionType.measuring,
+        _QuestionFilter.matching => q.type == QuestionType.matching,
+        _QuestionFilter.tentacles => q.type == QuestionType.tentacles,
+        _QuestionFilter.photo => q.type == QuestionType.photo,
+      };
+
+  @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
+    final onLocateOnMap = widget.onLocateOnMap;
     return ListenableBuilder(
       listenable: controller,
       builder: (context, _) {
@@ -33,6 +75,19 @@ class QuestionHistoryTab extends StatelessWidget {
         final canEditQuestions = !isHider;
 
         Widget buildContent(BuildContext tabCtx) {
+          final presentTypes = <QuestionType>{
+            for (final q in questions) q.type,
+          };
+          final availableFilters = <_QuestionFilter>[
+            _QuestionFilter.all,
+            _QuestionFilter.active,
+            for (final t in QuestionType.values)
+              if (presentTypes.contains(t)) _filterForType(t),
+          ];
+          final effectiveFilter = availableFilters.contains(_filter)
+              ? _filter
+              : _QuestionFilter.all;
+
           final displayEntries = <({int index, int? linkedOriginalIndex})>[];
           var cursor = questions.length - 1;
           while (cursor >= 0) {
@@ -40,16 +95,28 @@ class QuestionHistoryTab extends StatelessWidget {
             if (cur.isRandomizedReplacement &&
                 cursor > 0 &&
                 questions[cursor - 1].isRandomizedReplaced) {
-              displayEntries.add((
-                index: cursor,
-                linkedOriginalIndex: cursor - 1,
-              ));
+              if (effectiveFilter == _QuestionFilter.all ||
+                  _matchesFilter(cur) ||
+                  _matchesFilter(questions[cursor - 1])) {
+                displayEntries.add((
+                  index: cursor,
+                  linkedOriginalIndex: cursor - 1,
+                ));
+              }
               cursor -= 2;
             } else {
-              displayEntries.add((index: cursor, linkedOriginalIndex: null));
+              if (effectiveFilter == _QuestionFilter.all ||
+                  _matchesFilter(cur)) {
+                displayEntries.add((index: cursor, linkedOriginalIndex: null));
+              }
               cursor -= 1;
             }
           }
+
+          final toggleableQuestions = questions
+              .where((q) => q.isAnswerRevealed && q is! PhotoQuestion)
+              .toList();
+          final anyVisibleOnMap = toggleableQuestions.any((q) => q.isActive);
 
           Widget buildCardAt(int index, {required double bottomMargin}) {
             final q = questions[index];
@@ -145,10 +212,24 @@ class QuestionHistoryTab extends StatelessWidget {
                 controller.toggleQuestionActive(q.id);
               },
               onLocateOnMap: (q.originPosition != null && onLocateOnMap != null)
-                  ? () => onLocateOnMap!(q.originPosition!)
+                  ? () => onLocateOnMap(q.originPosition!)
                   : null,
               onDelete: canEditQuestions
-                  ? () => controller.removeQuestion(q.id)
+                  ? () {
+                      appHapticLight();
+                      controller.removeQuestion(q.id);
+                      ScaffoldMessenger.of(tabCtx)
+                        ..hideCurrentSnackBar()
+                        ..showSnackBar(
+                          SnackBar(
+                            content: Text('Removed ${q.title}'),
+                            action: SnackBarAction(
+                              label: 'Undo',
+                              onPressed: controller.undoLastQuestion,
+                            ),
+                          ),
+                        );
+                    }
                   : null,
               clockTickListenable:
                   q.isWaitingForAnswer ? controller.clockTickListenable : null,
@@ -159,43 +240,93 @@ class QuestionHistoryTab extends StatelessWidget {
             showRadarRings: false,
             child: Column(
             children: [
-              if (canEditQuestions)
+              if (canEditQuestions || toggleableQuestions.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
-                      IconButton(
-                        tooltip: 'Undo last question',
-                        visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints.tightFor(
-                          width: 36,
-                          height: 36,
+                      if (toggleableQuestions.isNotEmpty)
+                        IconButton(
+                          key: const Key('questions_toggle_all_visibility_btn'),
+                          tooltip: anyVisibleOnMap
+                              ? 'Hide all on map'
+                              : 'Show all on map',
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 36,
+                            height: 36,
+                          ),
+                          padding: EdgeInsets.zero,
+                          onPressed: () {
+                            appHapticSelection();
+                            controller.setAllQuestionsActive(!anyVisibleOnMap);
+                          },
+                          icon: Icon(
+                            anyVisibleOnMap
+                                ? Icons.visibility_off_outlined
+                                : Icons.visibility_outlined,
+                            size: 20,
+                          ),
                         ),
-                        padding: EdgeInsets.zero,
-                        onPressed: controller.canUndoQuestion
-                            ? controller.undoLastQuestion
-                            : null,
-                        icon: const Icon(Icons.undo),
-                      ),
-                      IconButton(
-                        tooltip: 'Redo question',
-                        visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints.tightFor(
-                          width: 36,
-                          height: 36,
+                      if (canEditQuestions) ...[
+                        IconButton(
+                          tooltip: 'Undo last question',
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 36,
+                            height: 36,
+                          ),
+                          padding: EdgeInsets.zero,
+                          onPressed: controller.canUndoQuestion
+                              ? controller.undoLastQuestion
+                              : null,
+                          icon: const Icon(Icons.undo),
                         ),
-                        padding: EdgeInsets.zero,
-                        onPressed: controller.canRedoQuestion
-                            ? controller.redoLastQuestion
-                            : null,
-                        icon: const Icon(Icons.redo),
-                      ),
+                        IconButton(
+                          tooltip: 'Redo question',
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 36,
+                            height: 36,
+                          ),
+                          padding: EdgeInsets.zero,
+                          onPressed: controller.canRedoQuestion
+                              ? controller.redoLastQuestion
+                              : null,
+                          icon: const Icon(Icons.redo),
+                        ),
+                      ],
                     ],
                   ),
                 )
               else
                 const SizedBox(height: 8),
+              if (questions.length >= 3)
+                SizedBox(
+                  height: 38,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                    itemCount: availableFilters.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 6),
+                    itemBuilder: (_, i) {
+                      final f = availableFilters[i];
+                      final selected = effectiveFilter == f;
+                      return ChoiceChip(
+                        key: Key('question_filter_${f.name}'),
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        label: Text(_filterLabel(f)),
+                        selected: selected,
+                        onSelected: (_) {
+                          appHapticSelection();
+                          setState(() => _filter = f);
+                        },
+                      );
+                    },
+                  ),
+                ),
               if (controller.isQuestionWaitActive &&
                   !controller.hasPendingQuestionAnswer) ...[
                 Builder(
@@ -268,7 +399,7 @@ class QuestionHistoryTab extends StatelessWidget {
                   onLocateOnMap: onLocateOnMap != null &&
                           controller.activeGame.endgameStation != null
                       ? () =>
-                          onLocateOnMap!(controller.activeGame.endgameStation!)
+                          onLocateOnMap(controller.activeGame.endgameStation!)
                       : null,
                 ),
               Expanded(
@@ -291,7 +422,20 @@ class QuestionHistoryTab extends StatelessWidget {
                           ),
                         ),
                       )
-                    : ListView.builder(
+                    : displayEntries.isEmpty
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: EmptyStatePanel(
+                                inCard: false,
+                                icon: Icons.filter_list_off,
+                                title: 'No matching questions',
+                                subtitle:
+                                    'No questions match the "${_filterLabel(effectiveFilter)}" filter.',
+                              ),
+                            ),
+                          )
+                        : ListView.builder(
                         padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
                         itemCount: displayEntries.length,
                         itemBuilder: (context, itemIndex) {
@@ -310,8 +454,11 @@ class QuestionHistoryTab extends StatelessWidget {
                               key: Key('randomized_link_arrow_${topQ.id}'),
                               width: 50,
                               height: 38,
-                              child: const CustomPaint(
-                                painter: _ShuffleIntertwineUpArrowsPainter(),
+                              child: CustomPaint(
+                                painter: _ShuffleIntertwineUpArrowsPainter(
+                                  haloColor: Theme.of(context)
+                                      .scaffoldBackgroundColor,
+                                ),
                               ),
                             ),
                           );
@@ -950,7 +1097,9 @@ class _QuestionCard extends StatelessWidget {
 /// pointing up) centered on the seam between the initial randomized-out question
 /// and the replacement directly above it.
 class _ShuffleIntertwineUpArrowsPainter extends CustomPainter {
-  const _ShuffleIntertwineUpArrowsPainter();
+  const _ShuffleIntertwineUpArrowsPainter({required this.haloColor});
+
+  final Color haloColor;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -961,7 +1110,7 @@ class _ShuffleIntertwineUpArrowsPainter extends CustomPainter {
     const stemTopY = 11.0;
 
     final haloPaint = Paint()
-      ..color = JetLagPalette.canvas
+      ..color = haloColor
       ..style = PaintingStyle.stroke
       ..strokeWidth = 8.4
       ..strokeCap = StrokeCap.round
@@ -975,7 +1124,7 @@ class _ShuffleIntertwineUpArrowsPainter extends CustomPainter {
       ..strokeJoin = StrokeJoin.round;
 
     final headHalo = Paint()
-      ..color = JetLagPalette.canvas
+      ..color = haloColor
       ..style = PaintingStyle.stroke
       ..strokeWidth = 3.2
       ..strokeJoin = StrokeJoin.round;

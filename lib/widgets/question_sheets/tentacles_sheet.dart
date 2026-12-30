@@ -159,42 +159,34 @@ class _TentaclesSheetState extends State<_TentaclesSheet> {
             ),
             const SizedBox(height: 12),
             if (enabledCategories.isNotEmpty)
-              DropdownButtonFormField<TentacleCategory>(
+              QuestionOptionPickerField<TentacleCategory>(
                 key: ValueKey('tentacles_cat_${_category.name}'),
-                isExpanded: true,
-                initialValue: _category,
-                decoration: const InputDecoration(
-                  labelText: 'Tentacle Category',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-                items: [
-                  for (final c in enabledCategories)
-                    () {
-                      final isValid = isCategoryValid(c);
-                      final m = widget.controller.nextQuestionCostMultiplier(
-                        TrackedQuestion.tentacleCostKey(c),
-                      );
-                      final base =
-                          '${c.label} (${GeoMath.formatMeters(c.radiusMeters)})';
-                      final label = m > 1 ? '$base (${m}x)' : base;
-                      final disabledColor = Theme.of(context).disabledColor;
-                      return DropdownMenuItem<TentacleCategory>(
-                        value: c,
-                        enabled: isValid,
-                        child: Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: isValid
-                              ? null
-                              : TextStyle(color: disabledColor),
-                        ),
-                      );
-                    }(),
-                ],
-                onChanged: (val) {
-                  if (val != null && isCategoryValid(val)) {
+                labelText: 'Tentacle Category',
+                sheetTitle: 'Select Tentacle Category',
+                sheetIcon: Icons.hub,
+                value: _category,
+                items: enabledCategories,
+                displayLabel: () {
+                  final base =
+                      '${_category.label} (${GeoMath.formatMeters(_category.radiusMeters)})';
+                  return mult > 1 ? '$base (${mult}x)' : base;
+                }(),
+                itemLabelBuilder: (c) {
+                  final m = widget.controller.nextQuestionCostMultiplier(
+                    TrackedQuestion.tentacleCostKey(c),
+                  );
+                  final base =
+                      '${c.label} (${GeoMath.formatMeters(c.radiusMeters)})';
+                  return m > 1 ? '$base (${m}x)' : base;
+                },
+                itemEnabledBuilder: isCategoryValid,
+                itemSubtitleBuilder: (c) {
+                  if (isCategoryValid(c)) return null;
+                  final loaded = game.landmarksForCategory(c.landmarkCategory);
+                  return loaded.isEmpty ? 'No data loaded' : 'None in range';
+                },
+                onSelected: (val) {
+                  if (isCategoryValid(val)) {
                     setState(() => _category = val);
                     widget.controller.setDraftTentacleCategory(val);
                   }
@@ -209,6 +201,7 @@ class _TentaclesSheetState extends State<_TentaclesSheet> {
             QuestionPointSelectorRow(
               label: 'Seeker Position',
               point: seeker,
+              locationLabel: formatPointLocationLabel(widget.controller, seeker),
               isDraftSet: seeker != null,
               isLocating: widget.controller.isLocating,
               onUseGps: () async {

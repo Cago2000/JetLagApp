@@ -1,12 +1,34 @@
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jetlag_app/geometry/map_geometry_engine.dart';
+import 'package:jetlag_app/models/game_models.dart';
 import 'package:jetlag_app/models/geo_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
 import 'package:jetlag_app/models/station_models.dart';
+import 'package:jetlag_app/services/location_service.dart';
+import 'package:jetlag_app/state/game_controller.dart';
 import 'package:jetlag_app/widgets/fast_map_layers.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _SteppingLocationService extends LocationService {
+  int _step = 0;
+
+  @override
+  Future<bool> hasLocationPermission() async => true;
+
+  @override
+  Future<LocationResult> getCurrentLocation() async => getBackgroundLocation();
+
+  @override
+  Future<LocationResult> getBackgroundLocation() async {
+    _step++;
+    return LocationResult.success(
+      GeoPoint(51.4556 + _step * 0.0004, 7.0116 + _step * 0.0004),
+    );
+  }
+}
 
 void main() {
   group('FastRegionScene & FastStationsLayer', () {
@@ -367,6 +389,138 @@ void main() {
       // Clean 4-corner square after collapsing spike -> exactly 2 triangles (or 3 if midpoint kept)
       expect(scene.totalTriangles, lessThanOrEqualTo(3));
       expect(scene.isEmpty, isFalse);
+    });
+
+    test('hitTestFastLandmark prefers labeled pins and builds tap message', () {
+      final camera = MapCamera(
+        crs: const Epsg3857(),
+        center: const LatLng(51.45, 7.01),
+        zoom: 13.0,
+        rotation: 0.0,
+        nonRotatedSize: const Size(400, 700),
+      );
+      final compactPin = FastLandmarkPin(
+        location: const GeoPoint(51.4510, 7.0140),
+        name: 'Small Park',
+        category: MeasuringCategory.park,
+        icon: Icons.park,
+        fillColor: Colors.deepPurple.shade700,
+        showLabel: false,
+      );
+      final labeledPin = FastLandmarkPin(
+        location: const GeoPoint(51.4512, 7.0142),
+        name: 'Gruga Park',
+        category: MeasuringCategory.park,
+        icon: Icons.park,
+        fillColor: Colors.deepPurple.shade700,
+        showLabel: true,
+        seekerLoc: const GeoPoint(51.4500, 7.0100),
+      );
+
+      final hit = hitTestFastLandmark(
+        camera: camera,
+        tapLatLng: const LatLng(51.4510, 7.0140),
+        pins: [compactPin, labeledPin],
+      );
+      expect(hit?.name, 'Gruga Park');
+      expect(hit!.buildTapMessage(), contains('Park: Gruga Park'));
+      expect(hit.buildTapMessage(), contains('Seeker'));
+    });
+
+    testWidgets(
+        'FastLandmarksLayer renders 250 landmarks in single CustomPaint with rotation and taps',
+        (tester) async {
+      final pins = [
+        for (var i = 0; i < 250; i++)
+          FastLandmarkPin(
+            location: GeoPoint(
+              51.39 + (i % 15) * 0.005,
+              6.72 + (i ~/ 15) * 0.008,
+            ),
+            name: 'Landmark $i',
+            category: i.isEven
+                ? MeasuringCategory.park
+                : MeasuringCategory.museum,
+            icon: i.isEven ? Icons.park : Icons.museum,
+            fillColor: Colors.deepPurple.shade700,
+            showLabel: i < 5,
+          ),
+      ];
+      final mapController = MapController();
+      FastLandmarkPin? tapped;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 600,
+              child: FlutterMap(
+                mapController: mapController,
+                options: MapOptions(
+                  initialCenter: const LatLng(51.42, 6.78),
+                  initialZoom: 12.0,
+                  initialRotation: 20.0,
+                  onTap: (_, latLng) {
+                    tapped = hitTestFastLandmark(
+                      camera: mapController.camera,
+                      tapLatLng: latLng,
+                      pins: pins,
+                    );
+                  },
+                ),
+                children: [
+                  FastLandmarksLayer(pins: pins),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(FastLandmarksLayer), findsOneWidget);
+      expect(find.byType(MarkerLayer), findsNothing);
+
+      final target = pins.firstWhere(
+        (p) =>
+            (p.location.latitude - 51.42).abs() < 0.01 &&
+            (p.location.longitude - 6.78).abs() < 0.01,
+      );
+      final screenPt = mapController.camera.latLngToScreenOffset(
+        LatLng(target.location.latitude, target.location.longitude),
+      );
+      final mapTopLeft = tester.getTopLeft(find.byType(FlutterMap));
+      await tester.tapAt(mapTopLeft + screenPt);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(tapped?.name, target.name);
+
+      mapController.dispose();
+    });
+
+    test(
+        'Silent GPS-only updates bump gpsPinRevision without invalidating mapOverlayRevision',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = GameController(
+        locationService: _SteppingLocationService(),
+      );
+      await controller.initialize();
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(51.4556, 7.0116),
+        4000,
+      );
+      controller.setShowLandmarkPreviewsOnMap(false);
+      await controller.setGpsTrackingMode(GpsTrackingMode.whileUsingApp);
+
+      final revBefore = controller.mapOverlayRevision;
+      final gpsRevBefore = controller.gpsPinRevision;
+
+      await controller.fetchCurrentLocation(silent: true);
+
+      expect(controller.gpsPinRevision, greaterThan(gpsRevBefore));
+      expect(controller.mapOverlayRevision, revBefore);
+
+      controller.dispose();
     });
   });
 }
