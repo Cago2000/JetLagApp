@@ -170,6 +170,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   StreamSubscription<GeoPoint>? _locationStreamSub;
   Timer? _locationStreamRetryTimer;
   bool _isStartingLocationStream = false;
+  int _locationStreamGeneration = 0;
   DateTime? _lastGpsPersistAt;
   bool _fgsLocationPermSynced = false;
 
@@ -226,6 +227,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   DateTime? _lastFirebaseFallbackPollAt;
   Timer? _firebaseDebounceTimer;
   Timer? _firebaseReconnectTimer;
+  int _firebaseReconnectAttempt = 0;
   String? _lobbySyncError;
   DateTime? _lastLobbySyncAt;
   DateTime? _lobbyBackoffUntil;
@@ -1960,6 +1962,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     _firebaseStreamSub?.cancel();
     _firebaseStreamSub = null;
     _firebaseStreamKey = null;
+    _firebaseReconnectAttempt = 0;
     _isFirebaseLiveStreamConnected = false;
     _queuedStreamSnapshot = null;
   }
@@ -1987,6 +1990,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
         .listen(
       (event) {
         if (_isDisposed) return;
+        _firebaseReconnectAttempt = 0;
         if (event.hasSnapshot) {
           _isFirebaseLiveStreamConnected = true;
           sawInitialEvent = true;
@@ -2014,25 +2018,29 @@ abstract class _GameControllerBase extends ChangeNotifier {
         _firebaseStreamSub = null;
         _isFirebaseLiveStreamConnected = false;
         if (_isDisposed) return;
-        _firebaseReconnectTimer?.cancel();
-        _firebaseReconnectTimer = Timer(const Duration(seconds: 3), () {
-          if (!_isDisposed) {
-            _syncLobbyTicker();
-          }
-        });
+        _scheduleFirebaseReconnect();
       },
       onError: (_) {
         _firebaseStreamSub = null;
         _isFirebaseLiveStreamConnected = false;
         if (_isDisposed) return;
-        _firebaseReconnectTimer?.cancel();
-        _firebaseReconnectTimer = Timer(const Duration(seconds: 3), () {
-          if (!_isDisposed) {
-            _syncLobbyTicker();
-          }
-        });
+        _scheduleFirebaseReconnect();
       },
     );
+  }
+
+  void _scheduleFirebaseReconnect() {
+    const backoffSeconds = [3, 6, 12, 24, 45, 60];
+    final idx = _firebaseReconnectAttempt.clamp(0, backoffSeconds.length - 1);
+    _firebaseReconnectAttempt =
+        (_firebaseReconnectAttempt + 1).clamp(0, backoffSeconds.length);
+    final delaySecs = backoffSeconds[idx];
+    _firebaseReconnectTimer?.cancel();
+    _firebaseReconnectTimer = Timer(Duration(seconds: delaySecs), () {
+      if (!_isDisposed) {
+        _syncLobbyTicker();
+      }
+    });
   }
 
   void _persistSeenCurseIds() {
@@ -2129,7 +2137,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
           final lastFallback = _lastFirebaseFallbackPollAt;
           final fallbackRecent = lastFallback != null &&
               DateTime.now().difference(lastFallback) <
-                  const Duration(seconds: 60);
+                  const Duration(seconds: 180);
           if (fallbackRecent) {
             unawaited(_flushOutboundAndGpsOnly());
             return;

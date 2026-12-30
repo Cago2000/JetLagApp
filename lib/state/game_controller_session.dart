@@ -589,6 +589,7 @@ mixin _GameControllerSession on _GameControllerBase {
         ts: nowMs,
         eventId: _uuid.v4(),
         senderId: localPlayerId,
+        runElapsedSeconds: elapsed,
         roundHistory: _activeGame.roundHistory,
         debugModeEnabled: _activeGame.lobby.debugModeEnabled,
       ),

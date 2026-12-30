@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -755,6 +756,18 @@ class LobbySyncForegroundService : Service() {
             }
         }
 
+        private fun isLocationFresh(location: Location, maxAgeMs: Long): Boolean {
+            val elapsedNanos = location.elapsedRealtimeNanos
+            if (elapsedNanos > 0L) {
+                val ageMs = (SystemClock.elapsedRealtimeNanos() - elapsedNanos) / 1_000_000L
+                return ageMs <= maxAgeMs
+            }
+            if (location.time > 0L) {
+                return System.currentTimeMillis() - location.time <= maxAgeMs
+            }
+            return true
+        }
+
         private fun publishNativeToOpenLobbiesIfEligible(appCtx: Context, location: Location) {
             val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             if (!prefs.getBoolean(KEY_ACTIVE, false) ||
@@ -767,7 +780,7 @@ class LobbySyncForegroundService : Service() {
             val activeRoom = normalizeRoomCode(prefs.getString(KEY_ROOM_CODE, "") ?: "")
             val uiInForeground = isMainUiForeground && isMainEngineAlive
             val nowMs = System.currentTimeMillis()
-            if (location.time > 0L && nowMs - location.time > 15_000L) {
+            if (!isLocationFresh(location, 20_000L)) {
                 return
             }
 
@@ -1024,9 +1037,8 @@ class LobbySyncForegroundService : Service() {
                 result.success(null)
                 return
             }
-            val now = System.currentTimeMillis()
             val cachedNative = latestNativeLocation
-            if (cachedNative != null && now - cachedNative.time <= 20_000L) {
+            if (cachedNative != null && isLocationFresh(cachedNative, 20_000L)) {
                 result.success(mapOf("lat" to cachedNative.latitude, "lng" to cachedNative.longitude))
                 return
             }
@@ -1046,7 +1058,7 @@ class LobbySyncForegroundService : Service() {
                 } catch (_: Throwable) {
                     null
                 }
-                if (loc != null && now - loc.time <= 20_000L) {
+                if (loc != null && isLocationFresh(loc, 20_000L)) {
                     if (bestLast == null || loc.time > bestLast.time) {
                         bestLast = loc
                     }
