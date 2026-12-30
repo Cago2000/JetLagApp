@@ -20,6 +20,7 @@ typedef MapOverlayBundle = ({
   List<Polyline> polylines,
   List<CircleMarker> circles,
   List<Marker> markers,
+  List<FastLandmarkPin> landmarkPins,
 });
 
 typedef LandmarkCandidate = ({
@@ -567,11 +568,15 @@ MapOverlayBundle buildMapOverlays({
   })? onQuestionPinTap,
   bool includeRegionPolygonsAndBorders = true,
   bool includeStationOverlays = true,
+  bool includeLandmarkMarkers = true,
+  bool includeGpsMarkers = true,
 }) {
   final polygons = <Polygon>[];
   final polylines = <Polyline>[];
   final circles = <CircleMarker>[];
   final markers = <Marker>[];
+  final landmarkPins = <FastLandmarkPin>[];
+  final fastLandmarkOut = includeLandmarkMarkers ? null : landmarkPins;
 
   final game = controller.activeGame;
   final analysis = controller.analysis;
@@ -608,6 +613,7 @@ MapOverlayBundle buildMapOverlays({
     polylines: polylines,
     circles: circles,
     markers: markers,
+    fastLandmarkPins: fastLandmarkOut,
     onShowMessage: onShowMessage,
     onQuestionPinTap: onQuestionPinTap,
   );
@@ -624,6 +630,7 @@ MapOverlayBundle buildMapOverlays({
     polylines: polylines,
     circles: circles,
     markers: markers,
+    fastLandmarkPins: fastLandmarkOut,
     onShowMessage: onShowMessage,
   );
 
@@ -636,19 +643,47 @@ MapOverlayBundle buildMapOverlays({
     markers: markers,
   );
 
-  _addGpsAndTeamOverlays(
-    controller: controller,
-    game: game,
-    markers: markers,
-    onGpsPinTap: onGpsPinTap,
-  );
+  if (includeGpsMarkers) {
+    _addGpsAndTeamOverlays(
+      controller: controller,
+      game: game,
+      markers: markers,
+      onGpsPinTap: onGpsPinTap,
+    );
+  }
 
   return (
     polygons: polygons,
     polylines: polylines,
     circles: circles,
     markers: markers,
+    landmarkPins: landmarkPins,
   );
+}
+
+/// Builds only the 1–3 live GPS / team pins so [MapTrackerTab] can update GPS
+/// positions via `gpsPinListenable` without rebuilding heavy question overlays.
+List<Marker> buildGpsPinMarkers({
+  required GameController controller,
+  required void Function(
+    GeoPoint pos, {
+    GeoPoint? Function()? positionProvider,
+    required String title,
+    required Color accent,
+    DateTime? updatedAt,
+    DateTime? Function()? updatedAtProvider,
+    bool isOwnPosition,
+    PlayerRole? pinRole,
+  }) onGpsPinTap,
+}) {
+  final markers = <Marker>[];
+  _addGpsAndTeamOverlays(
+    controller: controller,
+    game: controller.activeGame,
+    markers: markers,
+    onGpsPinTap: onGpsPinTap,
+  );
+  return markers;
 }
 
 void _addRegionAndDraftAreaOverlays({
@@ -786,6 +821,7 @@ void _addActiveQuestionOverlays({
   required List<Polyline> polylines,
   required List<CircleMarker> circles,
   required List<Marker> markers,
+  List<FastLandmarkPin>? fastLandmarkPins,
   required void Function(String message) onShowMessage,
   void Function(
     TrackedQuestion question,
@@ -928,6 +964,7 @@ void _addActiveQuestionOverlays({
             matchedLocations: matchedLocations,
             polylines: polylines,
             markers: markers,
+            fastLandmarkPins: fastLandmarkPins,
             onShowMessage: onShowMessage,
           );
         }
@@ -1020,6 +1057,7 @@ void _addActiveQuestionOverlays({
               matchedLocations: matchedLocations,
               polylines: polylines,
               markers: markers,
+              fastLandmarkPins: fastLandmarkPins,
               onShowMessage: onShowMessage,
             );
           }
@@ -1063,6 +1101,7 @@ void _addActiveQuestionOverlays({
             matchedLocations: matchedLocations,
             polylines: polylines,
             markers: markers,
+            fastLandmarkPins: fastLandmarkPins,
             onShowMessage: onShowMessage,
           );
         }
@@ -1123,6 +1162,47 @@ bool _shouldSuppressRailLandmarkMarker(
   return false;
 }
 
+void _addLandmarkOverlayPin({
+  required GeoPoint location,
+  required String name,
+  required MeasuringCategory category,
+  required GeoPoint? seekerLoc,
+  required GeoPoint? hiderLoc,
+  bool compact = false,
+  required List<Marker> markers,
+  List<FastLandmarkPin>? fastLandmarkPins,
+  required void Function(String message) onShowMessage,
+}) {
+  if (fastLandmarkPins != null) {
+    fastLandmarkPins.add(
+      FastLandmarkPin(
+        location: location,
+        name: name,
+        category: category,
+        icon: _landmarkCategoryIcon(category),
+        fillColor: Colors.deepPurple.shade700,
+        radiusPx: 12.0,
+        iconSizePx: compact ? 12.0 : 13.0,
+        showLabel: !compact,
+        seekerLoc: seekerLoc,
+        hiderLoc: hiderLoc,
+      ),
+    );
+    return;
+  }
+  markers.add(
+    _landmarkPreviewMarker(
+      point: _toLatLng(location),
+      name: name,
+      category: category,
+      seekerLoc: seekerLoc,
+      hiderLoc: hiderLoc,
+      compact: compact,
+      onShowMessage: onShowMessage,
+    ),
+  );
+}
+
 void _addMatchedLandmarkOverlay({
   required JetLagGame game,
   required GeoPoint seeker,
@@ -1134,6 +1214,7 @@ void _addMatchedLandmarkOverlay({
   required List<GeoPoint> matchedLocations,
   required List<Polyline> polylines,
   required List<Marker> markers,
+  List<FastLandmarkPin>? fastLandmarkPins,
   required void Function(String message) onShowMessage,
 }) {
   final lat = target.latitude;
@@ -1150,15 +1231,15 @@ void _addMatchedLandmarkOverlay({
   if (!alreadyMatched) {
     matchedLocations.add(target);
     if (!_shouldSuppressRailLandmarkMarker(game, category, target)) {
-      markers.add(
-        _landmarkPreviewMarker(
-          point: _toLatLng(target),
-          name: name,
-          category: category,
-          seekerLoc: seeker,
-          hiderLoc: previewHiderLoc,
-          onShowMessage: onShowMessage,
-        ),
+      _addLandmarkOverlayPin(
+        location: target,
+        name: name,
+        category: category,
+        seekerLoc: seeker,
+        hiderLoc: previewHiderLoc,
+        markers: markers,
+        fastLandmarkPins: fastLandmarkPins,
+        onShowMessage: onShowMessage,
       );
     }
   }
@@ -1184,6 +1265,7 @@ void _addDraftAndPreviewOverlays({
   required List<Polyline> polylines,
   required List<CircleMarker> circles,
   required List<Marker> markers,
+  List<FastLandmarkPin>? fastLandmarkPins,
   required void Function(String message) onShowMessage,
 }) {
   final activePreview = controller.activeQuestionPreview;
@@ -1472,15 +1554,15 @@ void _addDraftAndPreviewOverlays({
             nearest.category,
             nearest.location,
           )) {
-            markers.add(
-              _landmarkPreviewMarker(
-                point: _toLatLng(nearest.location),
-                name: nearest.name,
-                category: nearest.category,
-                seekerLoc: effectiveSeeker,
-                hiderLoc: previewHiderLoc,
-                onShowMessage: onShowMessage,
-              ),
+            _addLandmarkOverlayPin(
+              location: nearest.location,
+              name: nearest.name,
+              category: nearest.category,
+              seekerLoc: effectiveSeeker,
+              hiderLoc: previewHiderLoc,
+              markers: markers,
+              fastLandmarkPins: fastLandmarkPins,
+              onShowMessage: onShowMessage,
             );
           }
         }
@@ -1515,15 +1597,15 @@ void _addDraftAndPreviewOverlays({
           hNearest.category,
           hNearest.location,
         )) {
-          markers.add(
-            _landmarkPreviewMarker(
-              point: _toLatLng(hNearest.location),
-              name: hNearest.name,
-              category: hNearest.category,
-              seekerLoc: effectiveSeeker,
-              hiderLoc: previewHiderLoc,
-              onShowMessage: onShowMessage,
-            ),
+          _addLandmarkOverlayPin(
+            location: hNearest.location,
+            name: hNearest.name,
+            category: hNearest.category,
+            seekerLoc: effectiveSeeker,
+            hiderLoc: previewHiderLoc,
+            markers: markers,
+            fastLandmarkPins: fastLandmarkPins,
+            onShowMessage: onShowMessage,
           );
         }
       }
@@ -1539,16 +1621,16 @@ void _addDraftAndPreviewOverlays({
     if (_shouldSuppressRailLandmarkMarker(game, lm.category, lm.location)) {
       continue;
     }
-    markers.add(
-      _landmarkPreviewMarker(
-        point: _toLatLng(lm.location),
-        name: lm.name,
-        category: lm.category,
-        seekerLoc: effectiveSeeker,
-        hiderLoc: previewHiderLoc,
-        compact: compactPreviewLandmarks,
-        onShowMessage: onShowMessage,
-      ),
+    _addLandmarkOverlayPin(
+      location: lm.location,
+      name: lm.name,
+      category: lm.category,
+      seekerLoc: effectiveSeeker,
+      hiderLoc: previewHiderLoc,
+      compact: compactPreviewLandmarks,
+      markers: markers,
+      fastLandmarkPins: fastLandmarkPins,
+      onShowMessage: onShowMessage,
     );
   }
 

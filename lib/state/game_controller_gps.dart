@@ -62,9 +62,10 @@ mixin _GameControllerGps on _GameControllerBase {
       _locationError = res.errorMessage;
     }
     if (!silent) {
+      _gpsPinRevisionNotifier.value++;
       notifyListeners();
     } else if (res.isSuccess) {
-      notifyListeners();
+      _notifyGpsPinChanged();
     }
     return res.point;
   }
@@ -279,7 +280,7 @@ mixin _GameControllerGps on _GameControllerBase {
       }
     }
     unawaited(_broadcastToSecondaryOpenLobbies(point));
-    notifyListeners();
+    _notifyGpsPinChanged();
   }
 
   void _scheduleLocationStreamRetry() {

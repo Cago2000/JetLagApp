@@ -68,6 +68,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
 
   MapOverlayBundle? _cachedOverlays;
   int? _cachedOverlayRevision;
+  int? _cachedOverlayGpsRevision;
   MapOverlayBundle? _cachedDynamicOverlays;
   int? _cachedDynamicOverlayRevision;
 
@@ -372,7 +373,10 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
 
   MapOverlayBundle _getOrBuildOverlays(BuildContext context) {
     final rev = widget.controller.mapOverlayRevision;
-    if (_cachedOverlays != null && _cachedOverlayRevision == rev) {
+    final gpsRev = widget.controller.gpsPinRevision;
+    if (_cachedOverlays != null &&
+        _cachedOverlayRevision == rev &&
+        _cachedOverlayGpsRevision == gpsRev) {
       return _cachedOverlays!;
     }
     final built = buildMapOverlays(
@@ -387,6 +391,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     );
     _cachedOverlays = built;
     _cachedOverlayRevision = rev;
+    _cachedOverlayGpsRevision = gpsRev;
     return built;
   }
 
@@ -400,6 +405,8 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
       controller: widget.controller,
       includeRegionPolygonsAndBorders: false,
       includeStationOverlays: false,
+      includeLandmarkMarkers: false,
+      includeGpsMarkers: false,
       onGpsPinTap: _onGpsPinTap,
       onQuestionPinTap: _onQuestionPinTap,
       onShowMessage: (msg) {
@@ -585,20 +592,38 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                           onTap: (_, latLng) {
                             if (widget.controller.activeTool ==
                                     MapPlacementTool.none &&
-                                stationPins.isNotEmpty &&
                                 _mapReady) {
-                              final hit = hitTestFastStation(
-                                camera: _mapController.camera,
-                                tapLatLng: latLng,
-                                pins: stationPins,
-                              );
-                              if (hit != null) {
-                                showStationDetailSheet(
-                                  context,
-                                  widget.controller,
-                                  hit,
+                              if (stationPins.isNotEmpty) {
+                                final hit = hitTestFastStation(
+                                  camera: _mapController.camera,
+                                  tapLatLng: latLng,
+                                  pins: stationPins,
                                 );
-                                return;
+                                if (hit != null) {
+                                  showStationDetailSheet(
+                                    context,
+                                    widget.controller,
+                                    hit,
+                                  );
+                                  return;
+                                }
+                              }
+                              if (dynamicOverlays!.landmarkPins.isNotEmpty) {
+                                final hitLandmark = hitTestFastLandmark(
+                                  camera: _mapController.camera,
+                                  tapLatLng: latLng,
+                                  pins: dynamicOverlays.landmarkPins,
+                                );
+                                if (hitLandmark != null) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        hitLandmark.buildTapMessage(),
+                                      ),
+                                    ),
+                                  );
+                                  return;
+                                }
                               }
                             }
                             _onMapTap(latLng);
@@ -643,8 +668,26 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                             ),
                           if (stationPins.isNotEmpty)
                             FastStationsLayer(pins: stationPins),
+                          if (dynamicOverlays.landmarkPins.isNotEmpty)
+                            FastLandmarksLayer(
+                              pins: dynamicOverlays.landmarkPins,
+                            ),
                           if (dynamicOverlays.markers.isNotEmpty)
                             MarkerLayer(markers: dynamicOverlays.markers),
+                          ValueListenableBuilder<int>(
+                            valueListenable:
+                                widget.controller.gpsPinListenable,
+                            builder: (context, _, _) {
+                              final gpsMarkers = buildGpsPinMarkers(
+                                controller: widget.controller,
+                                onGpsPinTap: _onGpsPinTap,
+                              );
+                              if (gpsMarkers.isEmpty) {
+                                return const SizedBox.shrink();
+                              }
+                              return MarkerLayer(markers: gpsMarkers);
+                            },
+                          ),
                         ],
                       ),
               ),

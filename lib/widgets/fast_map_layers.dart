@@ -8,6 +8,7 @@ import 'package:latlong2/latlong.dart' hide Path;
 import 'package:material_ui/material_ui.dart';
 
 import '../models/geo_models.dart';
+import '../models/question_models.dart';
 import '../models/station_models.dart';
 import 'map_overlays_builder.dart';
 
@@ -1265,4 +1266,327 @@ class _FastRailTracksPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _FastRailTracksPainter oldDelegate) =>
       !identical(oldDelegate.scene, scene) || oldDelegate.camera != camera;
+}
+
+// =============================================================================
+// 4. Single-Canvas Landmark Pins Layer (replaces 100-600+ Marker widgets)
+// =============================================================================
+
+/// Styling & metadata specification for one canvas-painted landmark pin.
+@immutable
+class FastLandmarkPin {
+  const FastLandmarkPin({
+    required this.location,
+    required this.name,
+    required this.category,
+    required this.icon,
+    required this.fillColor,
+    this.borderColor = Colors.white,
+    this.radiusPx = 12.0,
+    this.iconSizePx = 12.0,
+    this.showLabel = false,
+    this.seekerLoc,
+    this.hiderLoc,
+  });
+
+  final GeoPoint location;
+  final String name;
+  final MeasuringCategory category;
+  final IconData icon;
+  final Color fillColor;
+  final Color borderColor;
+  final double radiusPx;
+  final double iconSizePx;
+  final bool showLabel;
+  final GeoPoint? seekerLoc;
+  final GeoPoint? hiderLoc;
+
+  String buildTapMessage() {
+    final seekerPart = seekerLoc == null
+        ? ''
+        : ' · Seeker ${GeoMath.formatMeters(GeoMath.haversineMeters(seekerLoc!, location))}';
+    final hiderPart = hiderLoc == null
+        ? ''
+        : ' · Hider ${GeoMath.formatMeters(GeoMath.haversineMeters(hiderLoc!, location))}';
+    return '${category.label}: $name$seekerPart$hiderPart';
+  }
+}
+
+/// Returns the closest [FastLandmarkPin] hit by [tapLatLng] within
+/// [minHitRadiusPx] screen pixels, preferring labeled pins on overlap.
+FastLandmarkPin? hitTestFastLandmark({
+  required MapCamera camera,
+  required LatLng tapLatLng,
+  required List<FastLandmarkPin> pins,
+  double minHitRadiusPx = 22.0,
+}) {
+  if (pins.isEmpty) return null;
+  final zoomScale = camera.crs.scale(camera.zoom);
+  final (tapX, tapY) = camera.crs.latLngToXY(tapLatLng, zoomScale);
+
+  FastLandmarkPin? best;
+  var bestLabeled = false;
+  var bestDistSq = double.infinity;
+
+  for (final pin in pins) {
+    final (px, py) = camera.crs.latLngToXY(
+      LatLng(pin.location.latitude, pin.location.longitude),
+      zoomScale,
+    );
+    final hitR = math.max(minHitRadiusPx, pin.radiusPx + 6.0);
+    final dx = px - tapX;
+    final dy = py - tapY;
+    final dSq = dx * dx + dy * dy;
+    if (dSq > hitR * hitR) continue;
+    final isHigherPriority = best == null ||
+        (pin.showLabel && !bestLabeled) ||
+        (pin.showLabel == bestLabeled && dSq < bestDistSq);
+    if (isHigherPriority) {
+      best = pin;
+      bestLabeled = pin.showLabel;
+      bestDistSq = dSq;
+    }
+  }
+  return best;
+}
+
+class _ProjectedLandmarkPin {
+  const _ProjectedLandmarkPin({
+    required this.pin,
+    required this.wx,
+    required this.wy,
+    this.labelPainter,
+  });
+
+  final FastLandmarkPin pin;
+  final double wx;
+  final double wy;
+  final TextPainter? labelPainter;
+}
+
+/// High-performance `FlutterMap` layer that paints hundreds of landmark preview
+/// and matched landmark pins in a single `CustomPaint` pass with viewport
+/// culling, eliminating hundreds of `Marker` widget subtrees during pan/zoom.
+class FastLandmarksLayer extends StatefulWidget {
+  const FastLandmarksLayer({
+    super.key,
+    required this.pins,
+  });
+
+  final List<FastLandmarkPin> pins;
+
+  @override
+  State<FastLandmarksLayer> createState() => _FastLandmarksLayerState();
+}
+
+class _FastLandmarksLayerState extends State<FastLandmarksLayer> {
+  List<_ProjectedLandmarkPin>? _projected;
+  Crs? _projectedCrs;
+
+  static bool _samePins(List<FastLandmarkPin> a, List<FastLandmarkPin> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final pa = a[i];
+      final pb = b[i];
+      if (pa.location != pb.location ||
+          pa.name != pb.name ||
+          pa.category != pb.category ||
+          pa.showLabel != pb.showLabel ||
+          pa.fillColor != pb.fillColor ||
+          pa.radiusPx != pb.radiusPx) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  @override
+  void didUpdateWidget(covariant FastLandmarksLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_samePins(oldWidget.pins, widget.pins)) {
+      _projected = null;
+    }
+  }
+
+  void _ensureProjected(Crs crs) {
+    if (_projected != null && _projectedCrs == crs) return;
+    _projectedCrs = crs;
+    final list = <_ProjectedLandmarkPin>[];
+    for (final pin in widget.pins) {
+      final (wx, wy) = crs.latLngToXY(
+        LatLng(pin.location.latitude, pin.location.longitude),
+        1.0,
+      );
+      TextPainter? labelPainter;
+      if (pin.showLabel && pin.name.isNotEmpty) {
+        labelPainter = TextPainter(
+          text: TextSpan(
+            text: pin.name,
+            style: TextStyle(
+              fontSize: 9.5,
+              fontWeight: FontWeight.w700,
+              color: Colors.deepPurple.shade900,
+            ),
+          ),
+          maxLines: 1,
+          ellipsis: '…',
+          textDirection: TextDirection.ltr,
+        )..layout(maxWidth: 132);
+      }
+      list.add(
+        _ProjectedLandmarkPin(
+          pin: pin,
+          wx: wx,
+          wy: wy,
+          labelPainter: labelPainter,
+        ),
+      );
+    }
+    // Paint compact unlabeled pins underneath labeled/matched pins.
+    list.sort((a, b) {
+      if (a.pin.showLabel == b.pin.showLabel) return 0;
+      return a.pin.showLabel ? 1 : -1;
+    });
+    _projected = list;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.pins.isEmpty) return const SizedBox.shrink();
+    final camera = MapCamera.of(context);
+    _ensureProjected(camera.crs);
+    return _MapLayerTransform(
+      camera: camera,
+      child: CustomPaint(
+        size: camera.size,
+        isComplex: true,
+        painter: _FastLandmarksPainter(
+          pins: _projected!,
+          camera: camera,
+        ),
+      ),
+    );
+  }
+}
+
+class _FastLandmarksPainter extends CustomPainter {
+  _FastLandmarksPainter({
+    required this.pins,
+    required this.camera,
+  });
+
+  final List<_ProjectedLandmarkPin> pins;
+  final MapCamera camera;
+
+  static final Map<int, TextPainter> _iconPainters = {};
+  static final Paint _fillPaint = Paint()
+    ..style = PaintingStyle.fill
+    ..isAntiAlias = true;
+  static final Paint _borderPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.5
+    ..isAntiAlias = true;
+  static final Paint _shadowPaint = Paint()
+    ..style = PaintingStyle.fill
+    ..color = Colors.black.withValues(alpha: 0.22)
+    ..isAntiAlias = true;
+  static final Paint _labelBgPaint = Paint()
+    ..style = PaintingStyle.fill
+    ..color = Colors.white.withValues(alpha: 0.92)
+    ..isAntiAlias = true;
+  static final Paint _labelBorderPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.0
+    ..color = Colors.deepPurple.shade400
+    ..isAntiAlias = true;
+
+  static TextPainter _iconPainterFor(IconData icon, double fontSize) {
+    final key = Object.hash(icon.codePoint, icon.fontFamily, fontSize);
+    return _iconPainters.putIfAbsent(key, () {
+      return TextPainter(
+        text: TextSpan(
+          text: String.fromCharCode(icon.codePoint),
+          style: TextStyle(
+            fontSize: fontSize,
+            fontFamily: icon.fontFamily,
+            package: icon.fontPackage,
+            color: Colors.white,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+    });
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (pins.isEmpty) return;
+    final zoomScale = camera.crs.scale(camera.zoom);
+    final ox = camera.pixelOrigin.dx;
+    final oy = camera.pixelOrigin.dy;
+    final width = size.width;
+    final height = size.height;
+
+    for (final entry in pins) {
+      final pin = entry.pin;
+      final r = pin.radiusPx;
+      final sx = entry.wx * zoomScale - ox;
+      final sy = entry.wy * zoomScale - oy;
+      final cullX = pin.showLabel ? 76.0 : r + 4.0;
+      final cullY = pin.showLabel ? 32.0 : r + 4.0;
+      if (sx + cullX < 0 ||
+          sx - cullX > width ||
+          sy + cullY < 0 ||
+          sy - cullY > height) {
+        continue;
+      }
+
+      // Labeled pins offset the circle slightly upward so the pill sits cleanly
+      // beneath, matching the legacy Column-based _landmarkPreviewMarker.
+      final circleY = pin.showLabel ? sy - 8.0 : sy;
+      final center = Offset(sx, circleY);
+
+      if (pin.showLabel) {
+        canvas.drawCircle(Offset(sx, circleY + 1.2), r + 0.5, _shadowPaint);
+      }
+
+      final innerR = r - 0.75;
+      _fillPaint.color = pin.fillColor;
+      canvas.drawCircle(center, innerR, _fillPaint);
+      _borderPaint.color = pin.borderColor;
+      canvas.drawCircle(center, innerR, _borderPaint);
+
+      final iconTp = _iconPainterFor(pin.icon, pin.iconSizePx);
+      iconTp.paint(
+        canvas,
+        Offset(sx - iconTp.width * 0.5, circleY - iconTp.height * 0.5),
+      );
+
+      final labelTp = entry.labelPainter;
+      if (labelTp != null) {
+        final pillW = labelTp.width + 10.0;
+        final pillH = labelTp.height + 3.0;
+        final pillRect = RRect.fromRectAndRadius(
+          Rect.fromLTWH(
+            sx - pillW * 0.5,
+            circleY + r + 1.5,
+            pillW,
+            pillH,
+          ),
+          const Radius.circular(6),
+        );
+        canvas.drawRRect(pillRect, _labelBgPaint);
+        canvas.drawRRect(pillRect, _labelBorderPaint);
+        labelTp.paint(
+          canvas,
+          Offset(sx - labelTp.width * 0.5, circleY + r + 3.0),
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _FastLandmarksPainter oldDelegate) =>
+      !identical(oldDelegate.pins, pins) || oldDelegate.camera != camera;
 }

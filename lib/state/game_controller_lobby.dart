@@ -1640,9 +1640,11 @@ mixin _GameControllerLobby on _GameControllerBase {
       while (!_isDisposed &&
           sessionEpoch == _lobbySessionEpoch &&
           _activeGame.lobby.enabled) {
-        await _applySuccessfulLobbyPoll(current);
+        final hadSyncError = _lobbySyncError != null;
+        final hasNonGpsChange = await _applySuccessfulLobbyPoll(current);
         _awaitingInitialLobbyQuestionPull = false;
         _lastFirebaseFallbackPollAt ??= DateTime.now();
+        var revealed = false;
         if (!_isDisposed &&
             _activeGame.questions.any(
               (q) =>
@@ -1651,8 +1653,13 @@ mixin _GameControllerLobby on _GameControllerBase {
                       q.answerAvailableAtEpochMs!,
             )) {
           await revealPendingQuestionAnswersNow();
+          revealed = true;
         }
-        notifyListeners();
+        if (hasNonGpsChange || revealed || hadSyncError) {
+          notifyListeners();
+        } else {
+          _notifyGpsPinChanged();
+        }
         final next = _queuedStreamSnapshot;
         _queuedStreamSnapshot = null;
         if (next == null) break;
@@ -1720,8 +1727,9 @@ mixin _GameControllerLobby on _GameControllerBase {
         return poll;
       }
 
+      var hasNonGpsChange = true;
       if (poll.isSuccess) {
-        await _applySuccessfulLobbyPoll(
+        hasNonGpsChange = await _applySuccessfulLobbyPoll(
           poll,
           ignoreStaleQuestions:
               _localQuestionsMutationEpoch != _pollStartedQuestionsEpoch,
@@ -1735,6 +1743,7 @@ mixin _GameControllerLobby on _GameControllerBase {
         _lobbySyncError = poll.errorMessage;
       }
 
+      var revealed = false;
       if (!_isDisposed &&
           _activeGame.questions.any(
             (q) =>
@@ -1743,9 +1752,14 @@ mixin _GameControllerLobby on _GameControllerBase {
                     q.answerAvailableAtEpochMs!,
           )) {
         await revealPendingQuestionAnswersNow();
+        revealed = true;
       }
 
-      notifyListeners();
+      if (hasNonGpsChange || revealed || manual) {
+        notifyListeners();
+      } else {
+        _notifyGpsPinChanged();
+      }
       if (_firebaseResyncPending &&
           !_isDisposed &&
           sessionEpoch == _lobbySessionEpoch &&
@@ -1923,7 +1937,7 @@ mixin _GameControllerLobby on _GameControllerBase {
     return null;
   }
 
-  Future<void> _applySuccessfulLobbyPoll(
+  Future<bool> _applySuccessfulLobbyPoll(
     LobbyPollResult poll, {
     bool forceRecompute = false,
     bool suppressHistoricalResolvedNotifications = false,
@@ -2547,9 +2561,11 @@ mixin _GameControllerLobby on _GameControllerBase {
         poll.sharedGameJson != null;
     final shouldPersistPoll = hasDurableChange ||
         _lastGpsPersistAt == null ||
-        now.difference(_lastGpsPersistAt!) >= const Duration(seconds: 15);
+        now.difference(_lastGpsPersistAt!) >= const Duration(seconds: 60);
     if (shouldPersistPoll) {
       _lastGpsPersistAt = now;
+    } else {
+      _hasUnpersistedGpsUpdate = true;
     }
     await _updateActiveGame(
       _activeGame.copyWith(
@@ -2709,6 +2725,10 @@ mixin _GameControllerLobby on _GameControllerBase {
         (_activeGame.lobby.isHost || _activeGame.lobby.players.length <= 1)) {
       unawaited(endRoundAndPrepareNextRound(bonusMinutes: 0));
     }
+    return hasDurableChange ||
+        shouldRecomputeForPreview ||
+        emittedEndgameAlert ||
+        syncedQuestionTimer != null;
   }
 
   static GamePhase _effectiveTargetPhase(LobbyControlEvent control) =>

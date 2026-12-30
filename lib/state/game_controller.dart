@@ -337,9 +337,12 @@ abstract class _GameControllerBase extends ChangeNotifier {
   final ValueNotifier<AppThemeMode> _themeModeNotifier =
       ValueNotifier<AppThemeMode>(AppThemeMode.jetLag);
   final ValueNotifier<int> _clockTickNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<int> _gpsPinRevisionNotifier = ValueNotifier<int>(0);
 
   bool get isInitialized => _isInitialized;
   int get mapOverlayRevision => _mapOverlayRevision;
+  int get gpsPinRevision => _gpsPinRevisionNotifier.value;
+  ValueListenable<int> get gpsPinListenable => _gpsPinRevisionNotifier;
   ValueListenable<int> get clockTickListenable => _clockTickNotifier;
   AppThemeMode get themeMode => _themeModeNotifier.value;
   ValueListenable<AppThemeMode> get themeModeListenable => _themeModeNotifier;
@@ -367,6 +370,44 @@ abstract class _GameControllerBase extends ChangeNotifier {
 
   void _notifyWithoutOverlayInvalidation() {
     super.notifyListeners();
+  }
+
+  bool get _hasGpsDependentMapOverlays =>
+      _activeQuestionPreview != null ||
+      _activeTool != MapPlacementTool.none ||
+      _draftRadarCenter != null ||
+      _draftRadarRadiusMeters != null ||
+      _draftThermoStart != null ||
+      _draftThermoEnd != null ||
+      _draftMeasuringSeeker != null ||
+      _draftPreviewCity != null ||
+      _draftPreviewDistrict != null ||
+      _draftPreviewTentacleCategory != null ||
+      _showLandmarkPreviewsOnMap ||
+      (_activeGame.role == PlayerRole.hider &&
+          _hiderPreviewPendingQuestionIds.isNotEmpty) ||
+      (_showQuestionIcons &&
+          _activeGame.questions.any(
+            (q) =>
+                q.isActive &&
+                q.isAnswerRevealed &&
+                (q is MeasuringQuestion ||
+                    (q is MatchingQuestion &&
+                        !q.isAdministrativeBoundaryMatch)),
+          ));
+
+  /// Notifies listeners of a GPS-only position update.
+  ///
+  /// Always increments [gpsPinListenable] so decoupled GPS map markers update
+  /// immediately, while avoiding a full [_mapOverlayRevision] invalidation
+  /// whenever no active preview/tool/landmark overlay depends on live GPS.
+  void _notifyGpsPinChanged() {
+    _gpsPinRevisionNotifier.value++;
+    if (_hasGpsDependentMapOverlays) {
+      notifyListeners();
+    } else {
+      _notifyWithoutOverlayInvalidation();
+    }
   }
   List<JetLagGame> get games => List.unmodifiable(_games);
   JetLagGame get activeGame => _activeGame;
@@ -1608,6 +1649,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     _stopFirebaseStream();
     unawaited(_stopBackgroundLocationTracking());
     _clockTickNotifier.dispose();
+    _gpsPinRevisionNotifier.dispose();
     _themeModeNotifier.dispose();
     super.dispose();
   }
