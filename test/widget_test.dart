@@ -8815,12 +8815,29 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      final activeVoronoiPolys = capturedPolygons
+          .where((p) =>
+              p.borderColor == Colors.teal.shade700 && p.points.length >= 3)
+          .toList();
+      final otherVoronoiPolys = capturedPolygons
+          .where((p) =>
+              p.borderColor == Colors.indigo.shade500.withValues(alpha: 0.65) &&
+              p.points.length >= 3)
+          .toList();
       expect(
-        capturedPolygons.any(
-          (p) => p.borderColor == Colors.teal.shade700 && p.points.length >= 3,
-        ),
-        isTrue,
-        reason: 'Matching landmark preview must render a Voronoi cell polygon',
+        activeVoronoiPolys,
+        isNotEmpty,
+        reason: 'Matching landmark preview must highlight the Seeker Voronoi cell in teal',
+      );
+      expect(
+        otherVoronoiPolys,
+        isNotEmpty,
+        reason: 'Matching landmark preview must render non-seeker Voronoi cells in a distinct color',
+      );
+      expect(
+        capturedPolygons.lastIndexOf(activeVoronoiPolys.first),
+        greaterThan(capturedPolygons.indexOf(otherVoronoiPolys.first)),
+        reason: 'Active Seeker Voronoi cell must draw on top of non-seeker cells',
       );
       expect(
         capturedCircles,
@@ -8829,6 +8846,22 @@ void main() {
       );
       expect(find.text('Match: Near Hospital'), findsOneWidget);
       expect(capturedMarkers, isNotEmpty);
+
+      // Moving the Seeker into the other Voronoi cell flips which cell is highlighted
+      controller.setDraftMeasuringSeeker(hospFar);
+      await tester.pumpAndSettle();
+      expect(find.text('Match: Far Hospital'), findsOneWidget);
+      expect(
+        capturedPolygons.any((p) =>
+            p.borderColor == Colors.teal.shade700 && p.points.length >= 3),
+        isTrue,
+      );
+      expect(
+        capturedPolygons.any((p) =>
+            p.borderColor == Colors.indigo.shade500.withValues(alpha: 0.65) &&
+            p.points.length >= 3),
+        isTrue,
+      );
 
       // 3. Matching (Station Name Length) highlights the 2 stations matching length 9 (excludes 8-char Oerlikon)
       controller.setDraftMatchingContext(

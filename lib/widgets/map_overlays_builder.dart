@@ -1718,8 +1718,10 @@ void _addDraftAndPreviewOverlays({
 
   final isCityPreview = controller.draftPreviewCity != null ||
       (controller.draftMatchingMode == MatchingPreviewMode.city &&
-          activePreview == QuestionMapPreviewType.matching &&
-          effectiveSeeker != null);
+          activePreview == QuestionMapPreviewType.matching);
+  final isDistrictPreview = controller.draftPreviewDistrict != null ||
+      (controller.draftMatchingMode == MatchingPreviewMode.district &&
+          activePreview == QuestionMapPreviewType.matching);
   final previewBoundary = controller.draftPreviewCity ??
       controller.draftPreviewDistrict ??
       ((activePreview == QuestionMapPreviewType.matching &&
@@ -1730,6 +1732,44 @@ void _addDraftAndPreviewOverlays({
                   ? controller.findDistrictForPoint(effectiveSeeker)
                   : null)
           : null);
+  if (isCityPreview || isDistrictPreview) {
+    final analysis = controller.analysis;
+    final validPolysForClip = analysis.eliminatedPolygons.isNotEmpty
+        ? analysis.validPolygons
+        : const <GeoPolygon>[];
+    final allBoundaries = isCityPreview
+        ? (game.cities.isNotEmpty
+            ? game.cities
+            : game.effectiveCitiesForMatching)
+        : game.districts;
+    for (final boundary in allBoundaries) {
+      if (boundary.points.length < 3) continue;
+      if (previewBoundary != null &&
+          (boundary.id == previewBoundary.id ||
+              boundary.name == previewBoundary.name)) {
+        continue;
+      }
+      final clippedOther = MapGeometryEngine.clipRingToRegion(
+        ring: boundary.points,
+        validPolygons: validPolysForClip,
+        fallbackRegionPolygons: game.effectiveRegionPolygons,
+      );
+      for (final poly in clippedOther) {
+        if (poly.outer.length < 3) continue;
+        polygons.add(
+          Polygon(
+            points: poly.outer.map(_toLatLng).toList(),
+            holePointsList: poly.holes.isEmpty
+                ? null
+                : [for (final hole in poly.holes) hole.map(_toLatLng).toList()],
+            color: Colors.indigo.withValues(alpha: 0.08),
+            borderColor: Colors.indigo.shade500.withValues(alpha: 0.65),
+            borderStrokeWidth: 1.4,
+          ),
+        );
+      }
+    }
+  }
   if (previewBoundary != null && previewBoundary.points.length >= 3) {
     final analysis = controller.analysis;
     final clippedPreview = MapGeometryEngine.clipRingToRegion(
@@ -1751,7 +1791,7 @@ void _addDraftAndPreviewOverlays({
           holePointsList: poly.holes.isEmpty
               ? null
               : [for (final hole in poly.holes) hole.map(_toLatLng).toList()],
-          color: Colors.teal.withValues(alpha: 0.20),
+          color: Colors.teal.withValues(alpha: 0.24),
           borderColor: Colors.teal.shade700,
           borderStrokeWidth: 2.5,
         ),
@@ -1794,10 +1834,10 @@ void _addDraftAndPreviewOverlays({
     );
   }
 
-  if (activePreview == QuestionMapPreviewType.matching &&
-      effectiveSeeker != null) {
+  if (activePreview == QuestionMapPreviewType.matching) {
     final mode = controller.draftMatchingMode;
-    if (mode == MatchingPreviewMode.transitStationNameLength) {
+    if (mode == MatchingPreviewMode.transitStationNameLength &&
+        effectiveSeeker != null) {
       final nearest = controller.findNearestStation(effectiveSeeker);
       if (nearest != null) {
         final len = MatchingQuestion.stationNameLength(nearest.name);
@@ -2172,81 +2212,124 @@ void _addGpsAndTeamOverlays({
 void _addMatchingVoronoiPreview({
   required JetLagGame game,
   required RegionAnalysis analysis,
-  required GeoPoint seeker,
+  required GeoPoint? seeker,
   required List<LandmarkCandidate> landmarks,
   required List<Polygon> polygons,
   required List<Polyline> polylines,
   required List<Marker> markers,
 }) {
-  var targetIdx = 0;
-  var minDist = GeoMath.haversineMeters(seeker, landmarks.first.location);
-  for (var i = 1; i < landmarks.length; i++) {
-    final d = GeoMath.haversineMeters(seeker, landmarks[i].location);
-    if (d < minDist) {
-      minDist = d;
-      targetIdx = i;
+  var targetIdx = -1;
+  if (seeker != null) {
+    targetIdx = 0;
+    var minDist = GeoMath.haversineMeters(seeker, landmarks.first.location);
+    for (var i = 1; i < landmarks.length; i++) {
+      final d = GeoMath.haversineMeters(seeker, landmarks[i].location);
+      if (d < minDist) {
+        minDist = d;
+        targetIdx = i;
+      }
     }
   }
-  final matched = landmarks[targetIdx];
-  final voronoiPolys = MapGeometryEngine.matchingVoronoiPreviewPolygons(
+  final matched = targetIdx >= 0 ? landmarks[targetIdx] : null;
+  final allCells = MapGeometryEngine.matchingAllVoronoiPreviewPolygons(
     gameAreaPolygons: game.effectiveRegionPolygons,
     validPolygons: analysis.eliminatedPolygons.isNotEmpty
         ? analysis.validPolygons
         : const [],
     landmarks: [for (final lm in landmarks) lm.location],
-    targetIndex: targetIdx,
   );
-  for (final poly in voronoiPolys) {
-    if (poly.outer.length < 3) continue;
-    final outerLatLng = poly.outer.map(_toLatLng).toList();
-    polygons.add(
-      Polygon(
-        points: outerLatLng,
-        holePointsList: poly.holes.isEmpty
-            ? null
-            : [for (final hole in poly.holes) hole.map(_toLatLng).toList()],
-        color: Colors.teal.withValues(alpha: 0.22),
-        borderColor: Colors.teal.shade700,
-        borderStrokeWidth: 2.4,
-      ),
-    );
-    polylines.add(
-      Polyline(
-        points: [...outerLatLng, outerLatLng.first],
-        color: Colors.teal.shade700,
-        strokeWidth: 2.5,
-        pattern: StrokePattern.dashed(segments: const [8, 5]),
-      ),
-    );
-    for (final hole in poly.holes) {
-      if (hole.length < 3) continue;
-      final holeLatLng = hole.map(_toLatLng).toList();
+
+  // Draw all non-seeker Voronoi cells first in a secondary slate/indigo tint
+  // so every partition boundary is visible without competing with the active cell.
+  final drawnNonTargetLocs = <GeoPoint>[];
+  for (var i = 0; i < allCells.length; i++) {
+    if (i == targetIdx) continue;
+    final loc = landmarks[i].location;
+    if (matched != null && GeoMath.haversineMeters(loc, matched.location) < 1.0) {
+      continue;
+    }
+    var isDuplicate = false;
+    for (final seen in drawnNonTargetLocs) {
+      if (GeoMath.haversineMeters(loc, seen) < 1.0) {
+        isDuplicate = true;
+        break;
+      }
+    }
+    if (isDuplicate) continue;
+    drawnNonTargetLocs.add(loc);
+    for (final poly in allCells[i]) {
+      if (poly.outer.length < 3) continue;
+      polygons.add(
+        Polygon(
+          points: poly.outer.map(_toLatLng).toList(),
+          holePointsList: poly.holes.isEmpty
+              ? null
+              : [for (final hole in poly.holes) hole.map(_toLatLng).toList()],
+          color: Colors.indigo.withValues(alpha: 0.08),
+          borderColor: Colors.indigo.shade500.withValues(alpha: 0.65),
+          borderStrokeWidth: 1.4,
+        ),
+      );
+    }
+  }
+
+  // Draw the Voronoi cell the Seeker is currently in on top in bright teal.
+  if (targetIdx >= 0 && targetIdx < allCells.length) {
+    for (final poly in allCells[targetIdx]) {
+      if (poly.outer.length < 3) continue;
+      final outerLatLng = poly.outer.map(_toLatLng).toList();
+      polygons.add(
+        Polygon(
+          points: outerLatLng,
+          holePointsList: poly.holes.isEmpty
+              ? null
+              : [for (final hole in poly.holes) hole.map(_toLatLng).toList()],
+          color: Colors.teal.withValues(alpha: 0.26),
+          borderColor: Colors.teal.shade700,
+          borderStrokeWidth: 2.6,
+        ),
+      );
       polylines.add(
         Polyline(
-          points: [...holeLatLng, holeLatLng.first],
+          points: [...outerLatLng, outerLatLng.first],
           color: Colors.teal.shade700,
           strokeWidth: 2.5,
           pattern: StrokePattern.dashed(segments: const [8, 5]),
         ),
       );
+      for (final hole in poly.holes) {
+        if (hole.length < 3) continue;
+        final holeLatLng = hole.map(_toLatLng).toList();
+        polylines.add(
+          Polyline(
+            points: [...holeLatLng, holeLatLng.first],
+            color: Colors.teal.shade700,
+            strokeWidth: 2.5,
+            pattern: StrokePattern.dashed(segments: const [8, 5]),
+          ),
+        );
+      }
     }
   }
-  polylines.add(
-    Polyline(
-      points: [_toLatLng(seeker), _toLatLng(matched.location)],
-      color: Colors.teal.shade600,
-      strokeWidth: 2.2,
-      pattern: StrokePattern.dashed(segments: const [6, 5]),
-    ),
-  );
-  markers.add(
-    _pillLabelMarker(
-      point: _toLatLng(matched.location),
-      label: 'Match: ${matched.name}',
-      color: Colors.teal.shade800,
-      yOffset: 28,
-    ),
-  );
+
+  if (seeker != null && matched != null) {
+    polylines.add(
+      Polyline(
+        points: [_toLatLng(seeker), _toLatLng(matched.location)],
+        color: Colors.teal.shade600,
+        strokeWidth: 2.2,
+        pattern: StrokePattern.dashed(segments: const [6, 5]),
+      ),
+    );
+    markers.add(
+      _pillLabelMarker(
+        point: _toLatLng(matched.location),
+        label: 'Match: ${matched.name}',
+        color: Colors.teal.shade800,
+        yOffset: 28,
+      ),
+    );
+  }
 }
 
 void _addLandmarkClosestDistancePreview({

@@ -1182,5 +1182,63 @@ void main() {
         }
       }
     });
+
+    test(
+        'matchingAllVoronoiPreviewPolygons partitions region for all sites on both spherical and fast-local paths',
+        () {
+      // 1. Spherical path (<= 24 sites)
+      final fourSites = [
+        const GeoPoint(47.35, 8.51),
+        const GeoPoint(47.35, 8.57),
+        const GeoPoint(47.40, 8.51),
+        const GeoPoint(47.40, 8.57),
+      ];
+      final cells = MapGeometryEngine.matchingAllVoronoiPreviewPolygons(
+        gameAreaPolygons: [squareArea],
+        landmarks: fourSites,
+      );
+      expect(cells.length, 4);
+      for (var i = 0; i < fourSites.length; i++) {
+        expect(cells[i], isNotEmpty);
+        expect(
+          cells[i].any((p) => MapGeometryEngine.isPointInPolygon(fourSites[i], p)),
+          isTrue,
+        );
+        for (var j = 0; j < fourSites.length; j++) {
+          if (i == j) continue;
+          expect(
+            cells[i]
+                .any((p) => MapGeometryEngine.isPointInPolygon(fourSites[j], p)),
+            isFalse,
+          );
+        }
+      }
+
+      // 2. Fast-local convex-clipping path (> 24 sites)
+      final denseSites = <GeoPoint>[
+        for (var r = 0; r < 5; r++)
+          for (var c = 0; c < 6; c++)
+            GeoPoint(47.34 + r * 0.015, 8.49 + c * 0.02),
+      ];
+      final denseCells = MapGeometryEngine.matchingAllVoronoiPreviewPolygons(
+        gameAreaPolygons: [squareArea],
+        landmarks: denseSites,
+      );
+      expect(denseCells.length, 30);
+      for (var i = 0; i < denseSites.length; i++) {
+        expect(denseCells[i], isNotEmpty);
+        expect(
+          denseCells[i]
+              .any((p) => MapGeometryEngine.isPointInPolygon(denseSites[i], p)),
+          isTrue,
+        );
+      }
+      // Cached identical lookup returns same list instance
+      final cachedDense = MapGeometryEngine.matchingAllVoronoiPreviewPolygons(
+        gameAreaPolygons: [squareArea],
+        landmarks: denseSites,
+      );
+      expect(identical(cachedDense, denseCells), isTrue);
+    });
   });
 }
