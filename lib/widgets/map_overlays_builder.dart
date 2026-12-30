@@ -1072,6 +1072,26 @@ void _addActiveQuestionOverlays({
   }
 }
 
+final Expando<Map<int, List<GeoPoint>>> _stationSpatialGridCache =
+    Expando<Map<int, List<GeoPoint>>>('stationSpatialGrid');
+
+const double _stationGridCellDeg = 0.002; // ~220 m lat / ~140 m lng
+
+int _stationGridKey(int row, int col) => (row * 73856093) ^ (col * 19349663);
+
+Map<int, List<GeoPoint>> _stationSpatialGridFor(List<TrainStation> stations) {
+  final cached = _stationSpatialGridCache[stations];
+  if (cached != null) return cached;
+  final grid = <int, List<GeoPoint>>{};
+  for (final s in stations) {
+    final r = (s.location.latitude / _stationGridCellDeg).floor();
+    final c = (s.location.longitude / _stationGridCellDeg).floor();
+    grid.putIfAbsent(_stationGridKey(r, c), () => <GeoPoint>[]).add(s.location);
+  }
+  _stationSpatialGridCache[stations] = grid;
+  return grid;
+}
+
 bool _shouldSuppressRailLandmarkMarker(
   JetLagGame game,
   MeasuringCategory category,
@@ -1080,13 +1100,24 @@ bool _shouldSuppressRailLandmarkMarker(
   if (category != MeasuringCategory.railStation || !game.showStationsOnMap) {
     return false;
   }
+  final stations = game.activeStations;
+  if (stations.isEmpty) return false;
+  final grid = _stationSpatialGridFor(stations);
   final lat = target.latitude;
   final lng = target.longitude;
-  for (final s in game.activeStations) {
-    if ((s.location.latitude - lat).abs() < 0.0003 &&
-        (s.location.longitude - lng).abs() < 0.0006 &&
-        GeoMath.haversineMeters(s.location, target) < 25.0) {
-      return true;
+  final baseRow = (lat / _stationGridCellDeg).floor();
+  final baseCol = (lng / _stationGridCellDeg).floor();
+  for (var dr = -1; dr <= 1; dr++) {
+    for (var dc = -1; dc <= 1; dc++) {
+      final bucket = grid[_stationGridKey(baseRow + dr, baseCol + dc)];
+      if (bucket == null) continue;
+      for (final loc in bucket) {
+        if ((loc.latitude - lat).abs() < 0.0003 &&
+            (loc.longitude - lng).abs() < 0.0006 &&
+            GeoMath.haversineMeters(loc, target) < 25.0) {
+          return true;
+        }
+      }
     }
   }
   return false;

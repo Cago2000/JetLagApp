@@ -681,48 +681,45 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  ValueListenableBuilder<double>(
-                    valueListenable: _mapRotationNotifier,
-                    builder: (context, mapRotationDegrees, _) => AreaStatusCard(
-                      gameAreaDefined: game.hasGameArea,
-                      analysis: analysis,
-                      totalStationCount: game.activeStations.length,
-                      validStationCount:
-                          widget.controller.validActiveStationCount,
-                      isFetchingStations: widget.controller.isFetchingStations,
-                      mapRotationDegrees: mapRotationDegrees,
-                      onResetNorth: _resetNorth,
-                      onCenterSeekerGps: _centerOnSeekerGps,
-                      onCenterHiderGps: _centerOnHiderGps,
-                      showHiderGpsButton: game.role == PlayerRole.hider,
-                      useMockGps: widget.controller.useMockGps,
-                      isLocating: widget.controller.isLocating,
-                      isLocatingSeeker: game.role == PlayerRole.seeker &&
-                          widget.controller.isLocating,
-                      isLocatingHider: game.role == PlayerRole.hider &&
-                          widget.controller.isLocating,
-                      mockGpsLocation: widget.controller.mockGpsLocation,
-                      mockGpsExpanded: _mockGpsExpanded,
-                      onToggleMockGpsExpanded: () {
-                        setState(() => _mockGpsExpanded = !_mockGpsExpanded);
-                      },
-                      onTapMapToMoveMock: () {
-                        widget.controller
-                            .setActiveTool(MapPlacementTool.mockGps);
-                      },
-                      showSyncButton: widget.controller.lobby.enabled,
-                      isSyncingLobby: widget.controller.isManualSyncingLobby,
-                      onSyncLobby: () => widget.controller.syncLobbyNow(
-                        forcePoll: true,
-                        manual: true,
-                      ),
-                      roundElapsedSecondsProvider: () =>
-                          widget.controller.effectiveRunElapsedSeconds,
-                      clockTickListenable:
-                          widget.controller.clockTickListenable,
-                      showRoundTime: game.phase == GamePhase.selectingZone ||
-                          game.phase == GamePhase.playing,
+                  AreaStatusCard(
+                    gameAreaDefined: game.hasGameArea,
+                    analysis: analysis,
+                    totalStationCount: game.activeStations.length,
+                    validStationCount:
+                        widget.controller.validActiveStationCount,
+                    isFetchingStations: widget.controller.isFetchingStations,
+                    mapRotationListenable: _mapRotationNotifier,
+                    onResetNorth: _resetNorth,
+                    onCenterSeekerGps: _centerOnSeekerGps,
+                    onCenterHiderGps: _centerOnHiderGps,
+                    showHiderGpsButton: game.role == PlayerRole.hider,
+                    useMockGps: widget.controller.useMockGps,
+                    isLocating: widget.controller.isLocating,
+                    isLocatingSeeker: game.role == PlayerRole.seeker &&
+                        widget.controller.isLocating,
+                    isLocatingHider: game.role == PlayerRole.hider &&
+                        widget.controller.isLocating,
+                    mockGpsLocation: widget.controller.mockGpsLocation,
+                    mockGpsExpanded: _mockGpsExpanded,
+                    onToggleMockGpsExpanded: () {
+                      setState(() => _mockGpsExpanded = !_mockGpsExpanded);
+                    },
+                    onTapMapToMoveMock: () {
+                      widget.controller
+                          .setActiveTool(MapPlacementTool.mockGps);
+                    },
+                    showSyncButton: widget.controller.lobby.enabled,
+                    isSyncingLobby: widget.controller.isManualSyncingLobby,
+                    onSyncLobby: () => widget.controller.syncLobbyNow(
+                      forcePoll: true,
+                      manual: true,
                     ),
+                    roundElapsedSecondsProvider: () =>
+                        widget.controller.effectiveRunElapsedSeconds,
+                    clockTickListenable:
+                        widget.controller.clockTickListenable,
+                    showRoundTime: game.phase == GamePhase.selectingZone ||
+                        game.phase == GamePhase.playing,
                   ),
                   if (isHidingPeriod && tool == MapPlacementTool.none) ...[
                     const SizedBox(height: 6),

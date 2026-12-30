@@ -1410,50 +1410,69 @@ abstract class _GameControllerBase extends ChangeNotifier {
   Future<void> initialize({bool restorePendingNotifications = true}) async {
     if (_isInitialized) return;
     unawaited(_notificationService.initialize());
-    await _firebaseSecurityService.initialize();
+    // Start Firebase Auth/AppCheck initialization concurrently so slow outdoor
+    // networks never stall cold startup; LobbySyncService awaits initialize()
+    // before issuing any authenticated Firebase request.
+    unawaited(_firebaseSecurityService.initialize());
     try {
-      _themeModeNotifier.value = await _storage.loadThemeMode();
-      try {
-        _gpsTrackingMode = await _storage.loadGpsTrackingMode();
-      } catch (_) {
-        _gpsTrackingMode = GpsTrackingMode.off;
-      }
-      final savedRecentCities = await _storage.loadRecentRegionSearches();
+      final (
+        (
+          themeMode,
+          gpsMode,
+          savedRecentCities,
+          seenCurses,
+          seenClearedCurses,
+        ),
+        (
+          seenEndgameEvents,
+          savedRelay,
+          savedDefaultName,
+          cachedRegions,
+          loaded,
+        ),
+      ) = await (
+        (
+          _storage.loadThemeMode(),
+          _storage.loadGpsTrackingMode().catchError((_) => GpsTrackingMode.off),
+          _storage
+              .loadRecentRegionSearches()
+              .catchError((_) => const <String>[]),
+          _storage.loadSeenSeekerCurseIds().catchError((_) => const <String>{}),
+          _storage
+              .loadSeenClearedCurseIds()
+              .catchError((_) => const <String>{}),
+        ).wait,
+        (
+          _storage
+              .loadSeenEndgameEventIds()
+              .catchError((_) => const <String>{}),
+          _storage.loadDefaultRelayUrl().catchError((_) => null),
+          _storage.loadDefaultPlayerName().catchError((_) => null),
+          _storage
+              .loadCachedRegions()
+              .catchError((_) => const <CachedRegionData>[]),
+          _storage.loadAll().timeout(
+                const Duration(seconds: 5),
+                onTimeout: () => (games: <JetLagGame>[], activeGameId: null),
+              ),
+        ).wait,
+      ).wait;
+
+      _themeModeNotifier.value = themeMode;
+      _gpsTrackingMode = gpsMode;
       if (savedRecentCities.isNotEmpty) {
         _recentRegionSearches = savedRecentCities.take(7).toList();
       }
-      try {
-        _notifiedSeekerCurseIds.addAll(
-          await _storage.loadSeenSeekerCurseIds(),
-        );
-        _acknowledgedClearedCurseIds.addAll(
-          await _storage.loadSeenClearedCurseIds(),
-        );
-        _notifiedEndgameEventIds.addAll(
-          await _storage.loadSeenEndgameEventIds(),
-        );
-      } catch (_) {
-        // Ignore seen-curse cache load errors cleanly.
-      }
-      final savedRelay = await _storage.loadDefaultRelayUrl();
+      _notifiedSeekerCurseIds.addAll(seenCurses);
+      _acknowledgedClearedCurseIds.addAll(seenClearedCurses);
+      _notifiedEndgameEventIds.addAll(seenEndgameEvents);
       if (savedRelay != null && savedRelay.isNotEmpty) {
         _defaultRelayBaseUrl = savedRelay;
       }
-      final savedDefaultName = await _storage.loadDefaultPlayerName();
       if (savedDefaultName != null && savedDefaultName.isNotEmpty) {
         _defaultPlayerName = savedDefaultName;
       }
-      try {
-        _cachedRegions = List<CachedRegionData>.from(
-          await _storage.loadCachedRegions(),
-        );
-      } catch (_) {
-        _cachedRegions = <CachedRegionData>[];
-      }
-      final loaded = await _storage.loadAll().timeout(
-            const Duration(seconds: 5),
-            onTimeout: () => (games: <JetLagGame>[], activeGameId: null),
-          );
+      _cachedRegions = List<CachedRegionData>.from(cachedRegions);
       if (loaded.games.isEmpty) {
         final starter = JetLagGame.createDefault(
           id: _uuid.v4(),
@@ -1597,6 +1616,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   void onAppPaused() {
     if (_isDisposed || !_isInitialized) return;
     _isAppInBackground = true;
+    _syncTicker();
     if (_hasUnpersistedGpsUpdate) {
       unawaited(_persist());
     }
@@ -1922,12 +1942,16 @@ abstract class _GameControllerBase extends ChangeNotifier {
             _activeGame.phase == GamePhase.playing);
     final hidingExpired = _activeGame.phase == GamePhase.hiding &&
         _activeGame.hidingTimer.effectiveRemainingSeconds() <= 0;
-    final needsTick = _activeGame.questionTimer.isRunning ||
+    final hasCountdownNeedingTick = _activeGame.questionTimer.isRunning ||
         hasActiveQuestionCountdown ||
         hasTimedActiveCurse ||
-        isActiveRoundRunning ||
         (_activeGame.phase == GamePhase.hiding &&
             (_activeGame.hidingTimer.isRunning || hidingExpired));
+    // While backgrounded, the round stopwatch computes wall-clock elapsed time
+    // on resume without needing 1 Hz wakeups; only keep ticking for active
+    // expirations (hiding timer, question wait, timed curses).
+    final needsTick = hasCountdownNeedingTick ||
+        (!_isAppInBackground && !isHeadlessBackground && isActiveRoundRunning);
     if (needsTick && _ticker == null) {
       _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
         if (_activeGame.phase == GamePhase.hiding &&
@@ -1948,7 +1972,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
         );
         if (readyToReveal) {
           unawaited(revealPendingQuestionAnswersNow(fromAutoTick: true));
-        } else if (!hasExpiredCurse) {
+        } else if (!hasExpiredCurse &&
+            !_isAppInBackground &&
+            !isHeadlessBackground) {
           _clockTickNotifier.value = _clockTickNotifier.value + 1;
         }
       });

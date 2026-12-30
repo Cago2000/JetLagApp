@@ -942,7 +942,21 @@ class MapGeometryEngine {
   }
 
   static int? _lastVoronoiPreviewKey;
+  static List<GeoPoint>? _lastVoronoiLandmarksRef;
+  static int? _lastVoronoiTargetIndex;
+  static List<GeoPolygon>? _lastVoronoiValidPolysRef;
+  static List<List<GeoPoint>>? _lastVoronoiAreaPolysRef;
   static List<GeoPolygon> _lastVoronoiPreviewResult = const [];
+
+  static final List<
+      ({
+        List<GeoPoint> ringRef,
+        List<GeoPolygon> validPolysRef,
+        List<List<GeoPoint>> fallbackPolysRef,
+        int key,
+        List<GeoPolygon> result,
+      })> _clipRingCache = [];
+  static const int _maxClipRingCacheEntries = 16;
 
   static int _geoPolygonsHash(List<GeoPolygon> polys) => Object.hashAll(
         polys.map(
@@ -976,6 +990,41 @@ class MapGeometryEngine {
     List<List<GeoPoint>> fallbackRegionPolygons = const [],
   }) {
     if (ring.length < 3) return const [];
+    // O(1) identity fast-path avoids hashing & DTS overlay on GPS/UI rebuilds.
+    for (var i = _clipRingCache.length - 1; i >= 0; i--) {
+      final entry = _clipRingCache[i];
+      if (identical(entry.ringRef, ring) &&
+          identical(entry.validPolysRef, validPolygons) &&
+          identical(entry.fallbackPolysRef, fallbackRegionPolygons)) {
+        if (i != _clipRingCache.length - 1) {
+          _clipRingCache.removeAt(i);
+          _clipRingCache.add(entry);
+        }
+        return entry.result;
+      }
+    }
+    final contentKey = Object.hash(
+      Object.hashAll(ring),
+      validPolygons.isEmpty ? 0 : _geoPolygonsHash(validPolygons),
+      validPolygons.isNotEmpty || fallbackRegionPolygons.isEmpty
+          ? 0
+          : _ringsHash(fallbackRegionPolygons),
+    );
+    for (var i = _clipRingCache.length - 1; i >= 0; i--) {
+      final entry = _clipRingCache[i];
+      if (entry.key == contentKey) {
+        _clipRingCache.removeAt(i);
+        _clipRingCache.add((
+          ringRef: ring,
+          validPolysRef: validPolygons,
+          fallbackPolysRef: fallbackRegionPolygons,
+          key: contentKey,
+          result: entry.result,
+        ));
+        return entry.result;
+      }
+    }
+
     late final GeoPoint targetOrigin;
     late final dts.Geometry clipGeom;
     if (validPolygons.isNotEmpty) {
@@ -1000,10 +1049,22 @@ class MapGeometryEngine {
     final raw = _ringToDtsPolygon(ring, targetOrigin);
     if (raw == null) return const [];
     final clipped = _safeIntersection(clipGeom, _ensureValid(raw));
-    if (clipped == null || clipped.isEmpty()) return const [];
-    return List<GeoPolygon>.unmodifiable(
-      _extractPolygons(_ensureValid(clipped), targetOrigin),
-    );
+    final result = (clipped == null || clipped.isEmpty())
+        ? const <GeoPolygon>[]
+        : List<GeoPolygon>.unmodifiable(
+            _extractPolygons(_ensureValid(clipped), targetOrigin),
+          );
+    if (_clipRingCache.length >= _maxClipRingCacheEntries) {
+      _clipRingCache.removeAt(0);
+    }
+    _clipRingCache.add((
+      ringRef: ring,
+      validPolysRef: validPolygons,
+      fallbackPolysRef: fallbackRegionPolygons,
+      key: contentKey,
+      result: result,
+    ));
+    return result;
   }
 
   /// Computes the Voronoi cell polygons for [landmarks][targetIndex] clipped to
@@ -1021,6 +1082,12 @@ class MapGeometryEngine {
         targetIndex >= landmarks.length) {
       return const [];
     }
+    if (_lastVoronoiTargetIndex == targetIndex &&
+        identical(_lastVoronoiLandmarksRef, landmarks) &&
+        identical(_lastVoronoiValidPolysRef, validPolygons) &&
+        identical(_lastVoronoiAreaPolysRef, gameAreaPolygons)) {
+      return _lastVoronoiPreviewResult;
+    }
     final rawRings = gameAreaPolygons.where((r) => r.length >= 3).toList();
     final cacheKey = Object.hash(
       targetIndex,
@@ -1031,6 +1098,10 @@ class MapGeometryEngine {
       Object.hashAll(landmarks),
     );
     if (_lastVoronoiPreviewKey == cacheKey) {
+      _lastVoronoiLandmarksRef = landmarks;
+      _lastVoronoiTargetIndex = targetIndex;
+      _lastVoronoiValidPolysRef = validPolygons;
+      _lastVoronoiAreaPolysRef = gameAreaPolygons;
       return _lastVoronoiPreviewResult;
     }
 
@@ -1086,6 +1157,10 @@ class MapGeometryEngine {
             _extractPolygons(voronoiCell, origin),
           );
     _lastVoronoiPreviewKey = cacheKey;
+    _lastVoronoiLandmarksRef = landmarks;
+    _lastVoronoiTargetIndex = targetIndex;
+    _lastVoronoiValidPolysRef = validPolygons;
+    _lastVoronoiAreaPolysRef = gameAreaPolygons;
     _lastVoronoiPreviewResult = result;
     return result;
   }
@@ -2097,65 +2172,73 @@ class MapGeometryEngine {
     return raw == null ? null : _cleanDtsSpikes(raw);
   }
 
+  static bool _isLocalHairpin(
+    dts.Coordinate prev,
+    dts.Coordinate curr,
+    dts.Coordinate next,
+  ) {
+    final ax = prev.x - curr.x;
+    final ay = prev.y - curr.y;
+    final bx = next.x - curr.x;
+    final by = next.y - curr.y;
+    final laSq = ax * ax + ay * ay;
+    final lbSq = bx * bx + by * by;
+    if (laSq < 1e-8 || lbSq < 1e-8) return true;
+    final dot = ax * bx + ay * by;
+    if (dot <= 0) return false;
+    final la = math.sqrt(laSq);
+    final lb = math.sqrt(lbSq);
+    final cross = (ax * by - ay * bx).abs();
+    final sinTheta = cross / (la * lb);
+    final perpMeters = cross / math.max(la, lb);
+    return sinTheta < 1e-4 && perpMeters < 0.05;
+  }
+
   /// Removes consecutive duplicate vertices and 180° zero-width backtracking
   /// hairpin spikes (`prev -> curr -> next` doubling back along the same line)
-  /// that `dts` `OverlayNG` can emit along shared clipped boundaries.
+  /// that `dts` `OverlayNG` can emit along shared clipped boundaries in O(N).
   static List<dts.Coordinate> _stripHairpinSpikesLocal(
     List<dts.Coordinate> raw,
   ) {
     if (raw.length < 3) return raw;
-    final pts = <dts.Coordinate>[];
+    final stack = <dts.Coordinate>[];
     for (final c in raw) {
-      if (pts.isEmpty ||
-          (c.x - pts.last.x).abs() > 1e-4 ||
-          (c.y - pts.last.y).abs() > 1e-4) {
-        pts.add(c);
+      if (stack.isNotEmpty &&
+          (c.x - stack.last.x).abs() <= 1e-4 &&
+          (c.y - stack.last.y).abs() <= 1e-4) {
+        continue;
+      }
+      while (stack.length >= 2 &&
+          _isLocalHairpin(stack[stack.length - 2], stack.last, c)) {
+        stack.removeLast();
+      }
+      if (stack.isNotEmpty &&
+          (c.x - stack.last.x).abs() <= 1e-4 &&
+          (c.y - stack.last.y).abs() <= 1e-4) {
+        continue;
+      }
+      stack.add(c);
+    }
+    while (stack.length > 1 &&
+        (stack.first.x - stack.last.x).abs() <= 1e-4 &&
+        (stack.first.y - stack.last.y).abs() <= 1e-4) {
+      stack.removeLast();
+    }
+    var start = 0;
+    while (stack.length - start >= 3) {
+      final first = stack[start];
+      final second = stack[start + 1];
+      final last = stack.last;
+      final prevLast = stack[stack.length - 2];
+      if (_isLocalHairpin(prevLast, last, first)) {
+        stack.removeLast();
+      } else if (_isLocalHairpin(last, first, second)) {
+        start++;
+      } else {
+        break;
       }
     }
-    while (pts.length > 1 &&
-        (pts.first.x - pts.last.x).abs() <= 1e-4 &&
-        (pts.first.y - pts.last.y).abs() <= 1e-4) {
-      pts.removeLast();
-    }
-    if (pts.length < 3) return pts;
-
-    var changed = true;
-    while (changed && pts.length >= 3) {
-      changed = false;
-      for (var i = 0; i < pts.length; i++) {
-        final n = pts.length;
-        if (n < 3) break;
-        final prev = pts[(i - 1 + n) % n];
-        final curr = pts[i];
-        final next = pts[(i + 1) % n];
-        final ax = prev.x - curr.x;
-        final ay = prev.y - curr.y;
-        final bx = next.x - curr.x;
-        final by = next.y - curr.y;
-        final laSq = ax * ax + ay * ay;
-        final lbSq = bx * bx + by * by;
-        if (laSq < 1e-8 || lbSq < 1e-8) {
-          pts.removeAt(i);
-          changed = true;
-          i = i > 0 ? i - 2 : -1;
-          continue;
-        }
-        final dot = ax * bx + ay * by;
-        if (dot > 0) {
-          final la = math.sqrt(laSq);
-          final lb = math.sqrt(lbSq);
-          final cross = (ax * by - ay * bx).abs();
-          final sinTheta = cross / (la * lb);
-          final perpMeters = cross / math.max(la, lb);
-          if (sinTheta < 1e-4 && perpMeters < 0.05) {
-            pts.removeAt(i);
-            changed = true;
-            i = i > 0 ? i - 2 : -1;
-          }
-        }
-      }
-    }
-    return pts;
+    return start == 0 ? stack : stack.sublist(start);
   }
 
   static List<dts.Coordinate> _openRingCoords(dts.LinearRing ring) {

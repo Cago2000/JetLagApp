@@ -186,6 +186,28 @@ class FastRegionScene {
     return (refWx: (minX + maxX) * 0.5, refWy: (minY + maxY) * 0.5);
   }
 
+  static bool _isProjectedHairpin(
+    ({double x, double y}) prev,
+    ({double x, double y}) curr,
+    ({double x, double y}) next,
+  ) {
+    final ax = prev.x - curr.x;
+    final ay = prev.y - curr.y;
+    final bx = next.x - curr.x;
+    final by = next.y - curr.y;
+    final laSq = ax * ax + ay * ay;
+    final lbSq = bx * bx + by * by;
+    if (laSq < 1e-12 || lbSq < 1e-12) return true;
+    final dot = ax * bx + ay * by;
+    if (dot <= 0) return false;
+    final la = math.sqrt(laSq);
+    final lb = math.sqrt(lbSq);
+    final cross = (ax * by - ay * bx).abs();
+    final sinTheta = cross / (la * lb);
+    final perpPx = cross / math.max(la, lb);
+    return sinTheta < 1e-4 && perpPx < 1e-3;
+  }
+
   static List<({double x, double y})> _projectCleanRing(
     List<GeoPoint> ring,
     Crs crs,
@@ -194,64 +216,51 @@ class FastRegionScene {
   ) {
     final len = _effectiveRingLength(ring);
     if (len < 3) return const [];
-    final pts = <({double x, double y})>[];
+    // Single-pass O(N) stack collapse of consecutive duplicates and 180°
+    // backtracking hairpin spikes so Earcut never emits stray triangles.
+    final stack = <({double x, double y})>[];
     for (var i = 0; i < len; i++) {
       final p = ring[i];
       final (wx, wy) = crs.latLngToXY(LatLng(p.latitude, p.longitude), 1.0);
-      final x = (wx - refWx) * refScale;
-      final y = (wy - refWy) * refScale;
-      if (pts.isEmpty ||
-          (x - pts.last.x).abs() > 1e-6 ||
-          (y - pts.last.y).abs() > 1e-6) {
-        pts.add((x: x, y: y));
+      final pt = (x: (wx - refWx) * refScale, y: (wy - refWy) * refScale);
+      if (stack.isNotEmpty &&
+          (pt.x - stack.last.x).abs() <= 1e-6 &&
+          (pt.y - stack.last.y).abs() <= 1e-6) {
+        continue;
+      }
+      while (stack.length >= 2 &&
+          _isProjectedHairpin(stack[stack.length - 2], stack.last, pt)) {
+        stack.removeLast();
+      }
+      if (stack.isNotEmpty &&
+          (pt.x - stack.last.x).abs() <= 1e-6 &&
+          (pt.y - stack.last.y).abs() <= 1e-6) {
+        continue;
+      }
+      stack.add(pt);
+    }
+    while (stack.length > 1 &&
+        (stack.first.x - stack.last.x).abs() <= 1e-6 &&
+        (stack.first.y - stack.last.y).abs() <= 1e-6) {
+      stack.removeLast();
+    }
+    var start = 0;
+    while (stack.length - start >= 3) {
+      final first = stack[start];
+      final second = stack[start + 1];
+      final last = stack.last;
+      final prevLast = stack[stack.length - 2];
+      if (_isProjectedHairpin(prevLast, last, first)) {
+        stack.removeLast();
+      } else if (_isProjectedHairpin(last, first, second)) {
+        start++;
+      } else {
+        break;
       }
     }
-    while (pts.length > 1 &&
-        (pts.first.x - pts.last.x).abs() <= 1e-6 &&
-        (pts.first.y - pts.last.y).abs() <= 1e-6) {
-      pts.removeLast();
-    }
-    if (pts.length < 3) return const [];
-
-    // Collapse any 180° backtracking hairpin spikes so Earcut never emits
-    // stray triangles across concave bays.
-    var changed = true;
-    while (changed && pts.length >= 3) {
-      changed = false;
-      for (var i = 0; i < pts.length; i++) {
-        final n = pts.length;
-        if (n < 3) break;
-        final prev = pts[(i - 1 + n) % n];
-        final curr = pts[i];
-        final next = pts[(i + 1) % n];
-        final ax = prev.x - curr.x;
-        final ay = prev.y - curr.y;
-        final bx = next.x - curr.x;
-        final by = next.y - curr.y;
-        final laSq = ax * ax + ay * ay;
-        final lbSq = bx * bx + by * by;
-        if (laSq < 1e-12 || lbSq < 1e-12) {
-          pts.removeAt(i);
-          changed = true;
-          i = i > 0 ? i - 2 : -1;
-          continue;
-        }
-        final dot = ax * bx + ay * by;
-        if (dot > 0) {
-          final la = math.sqrt(laSq);
-          final lb = math.sqrt(lbSq);
-          final cross = (ax * by - ay * bx).abs();
-          final sinTheta = cross / (la * lb);
-          final perpPx = cross / math.max(la, lb);
-          if (sinTheta < 1e-4 && perpPx < 1e-3) {
-            pts.removeAt(i);
-            changed = true;
-            i = i > 0 ? i - 2 : -1;
-          }
-        }
-      }
-    }
-    return pts.length >= 3 ? pts : const [];
+    final remaining = stack.length - start;
+    if (remaining < 3) return const [];
+    return start == 0 ? stack : stack.sublist(start);
   }
 
   static void _addPolygonToAccumulator(
