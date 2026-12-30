@@ -901,7 +901,8 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
                   : null,
             );
           }
-          if (game.phase == GamePhase.selectingZone) {
+          if (game.phase == GamePhase.selectingZone &&
+              (!game.lobby.enabled || game.role != PlayerRole.seeker)) {
             return HidingZoneSelectScreen(
               controller: _controller,
               mapBuilder: widget.mapBuilder,

@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jetlag_app/geometry/map_geometry_engine.dart';
+import 'package:jetlag_app/main.dart';
 import 'package:jetlag_app/models/cached_region_models.dart';
 import 'package:jetlag_app/models/game_models.dart';
 import 'package:jetlag_app/models/geo_models.dart';
@@ -906,6 +907,129 @@ void main() {
       await tester.pumpAndSettle();
       expect(selected, 'Gamma');
       expect(find.text('Select Category'), findsNothing);
+    });
+
+    testWidgets(
+        'Seekers stay on Map during selectingZone with preview access and lock banners instead of blocker UI',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      const pos = GeoPoint(51.4556, 7.0116);
+      final silentMock = MockClient((_) async => http.Response('{}', 200));
+      final store = GameStorageService();
+      final game = JetLagGame.createDefault(
+        id: 'sel-zone-1',
+        name: 'Zone Wait Test',
+        size: GameSize.small,
+      ).copyWith(
+        phase: GamePhase.selectingZone,
+        role: PlayerRole.seeker,
+        isSetupComplete: true,
+        customStations: const [
+          TrainStation(
+            id: 'st-1',
+            name: 'Essen Hbf',
+            location: pos,
+            source: StationSource.custom,
+          ),
+        ],
+        stationSourceMode: StationSourceMode.custom,
+        lobby: const GameLobbyState(
+          enabled: true,
+          liveSyncEnabled: false,
+          roomCode: 'ZONE1',
+          playerName: 'SeekerSam',
+          localPlayerId: 'p1',
+          players: [
+            LobbyPlayer(
+              id: 'p1',
+              name: 'SeekerSam',
+              role: PlayerRole.seeker,
+              isHost: true,
+            ),
+          ],
+        ),
+      );
+      await store.saveAll([game], 'sel-zone-1');
+      final controller = GameController(
+        storage: store,
+        locationService: _FixedLocationService(pos),
+        elevationService: ElevationService(client: silentMock),
+        regionSearchService: RegionSearchService(client: silentMock),
+      );
+      await controller.initialize();
+      await controller.setPresetCircleGameArea(pos, 4000);
+
+      await tester.pumpWidget(
+        JetLagApp(
+          controller: controller,
+          startOnMainMenu: false,
+          mapBuilder: (
+            context, {
+            required mapController,
+            required initialCenter,
+            required polygons,
+            required polylines,
+            required circles,
+            required markers,
+            required onCameraCenterChanged,
+            required onTap,
+          }) =>
+              const SizedBox.expand(key: Key('mock_selecting_zone_map')),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Seeker stays on the Map instead of the "Waiting for Hiding Zone" blocker UI
+      expect(find.byKey(const Key('mock_selecting_zone_map')), findsOneWidget);
+      expect(find.text('Waiting for Hiding Zone'), findsNothing);
+      expect(find.byKey(const Key('selecting_zone_banner')), findsOneWidget);
+      expect(find.text('Hider is selecting Hiding Zone…'), findsOneWidget);
+      expect(
+        find.byKey(const Key('selecting_zone_question_notch')),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Selecting Hiding Zone — cannot send questions'),
+        findsOneWidget,
+      );
+      expect(controller.isQuestionSendingLocked, isTrue);
+
+      // Seeker can still open a question sheet to preview, while sending stays blocked
+      await tester.tap(find.text('Radar'));
+      await tester.pumpAndSettle();
+      expect(find.text('Radar Question'), findsOneWidget);
+      expect(
+        find.text('Hider is selecting Hiding Zone — cannot send questions yet'),
+        findsOneWidget,
+      );
+      final sendBtn = tester.widget<FilledButton>(
+        find.ancestor(
+          of: find.text('Send Question'),
+          matching: find.byType(FilledButton),
+        ),
+      );
+      expect(sendBtn.onPressed, isNull);
+      Navigator.of(tester.element(find.text('Radar Question'))).pop();
+      await tester.pumpAndSettle();
+
+      // Hider still gets HidingZoneSelectScreen during selectingZone
+      await controller.setRole(PlayerRole.hider, forceDebug: true);
+      await tester.pumpAndSettle();
+      expect(find.byType(HidingZoneSelectScreen), findsOneWidget);
+
+      // Confirming Hiding Zone unlocks normal playing Map for Seekers cleanly
+      await controller.confirmHidingZoneAndStartPlaying(station: pos);
+      await controller.setRole(PlayerRole.seeker, forceDebug: true);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('mock_selecting_zone_map')), findsOneWidget);
+      expect(find.byKey(const Key('selecting_zone_banner')), findsNothing);
+      expect(
+        find.byKey(const Key('selecting_zone_question_notch')),
+        findsNothing,
+      );
+      expect(controller.isQuestionSendingLocked, isFalse);
+
+      controller.dispose();
     });
   });
 }

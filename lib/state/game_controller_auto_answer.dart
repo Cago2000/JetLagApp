@@ -210,7 +210,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     String notes = '',
     bool isCustomRadius = false,
   }) async {
-    if (isCursedQuestionBlocked || isHidingPeriod) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod || isSelectingHidingZone) {
+      return null;
+    }
     final hiderPos = effectiveHiderGroupLocation;
     if (hiderPos == null) {
       await addRadarQuestion(
@@ -251,7 +253,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     double? targetDistanceMeters,
     String notes = '',
   }) async {
-    if (isCursedQuestionBlocked || isHidingPeriod) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod || isSelectingHidingZone) {
+      return null;
+    }
     final hiderPos = effectiveHiderGroupLocation;
     if (hiderPos == null) {
       await addThermometerQuestion(
@@ -296,7 +300,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     String customLabel = '',
     String notes = '',
   }) async {
-    if (isCursedQuestionBlocked || isHidingPeriod) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod || isSelectingHidingZone) {
+      return null;
+    }
     if (category == MeasuringCategory.seaLevel) {
       final grid = await ensureElevationGridLoaded();
       final hiderPos = effectiveHiderGroupLocation;
@@ -425,7 +431,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     String customLabel = '',
     String notes = '',
   }) async {
-    if (isCursedQuestionBlocked || isHidingPeriod) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod || isSelectingHidingZone) {
+      return null;
+    }
     if (landmarks.isEmpty) return null;
     final hiderPos = effectiveHiderGroupLocation;
     if (hiderPos == null) {
@@ -504,7 +512,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     DistrictBoundary? boundaryOverride,
     String notes = '',
   }) async {
-    if (isCursedQuestionBlocked || isHidingPeriod) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod || isSelectingHidingZone) {
+      return null;
+    }
     final seekerBoundary = boundaryOverride ??
         (isCityMatch
             ? findCityForPoint(seekerPosition)
@@ -568,7 +578,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     List<TrainStation>? stations,
     String notes = '',
   }) async {
-    if (isCursedQuestionBlocked || isHidingPeriod) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod || isSelectingHidingZone) {
+      return null;
+    }
     final list = stations ?? _activeGame.activeStations;
     if (list.isEmpty) return null;
     final hiderPos = effectiveHiderGroupLocation;
@@ -614,7 +626,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     List<LandmarkPin>? inRangeCandidates,
     String notes = '',
   }) async {
-    if (isCursedQuestionBlocked || isHidingPeriod) return null;
+    if (isCursedQuestionBlocked || isHidingPeriod || isSelectingHidingZone) {
+      return null;
+    }
     final candidates = inRangeCandidates ??
         tentacleCandidatesInRange(
           seekerPosition: seekerPosition,
@@ -1848,7 +1862,9 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
 
   @override
   Future<void> _appendQuestion(TrackedQuestion question) async {
-    if (isCursedQuestionBlocked || isHidingPeriod) return;
+    if (isCursedQuestionBlocked || isHidingPeriod || isSelectingHidingZone) {
+      return;
+    }
     _draftQuestionNotes.remove(question.type);
     final prevQuestions = _activeGame.questions;
     final nextUndo = _pushBoundedHistory(

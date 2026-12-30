@@ -249,6 +249,36 @@ class QuestionSendLockBanners extends StatelessWidget {
             ),
             const SizedBox(height: 10),
           ],
+          if (controller.isSelectingHidingZone) ...[
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.deepOrange.shade700,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: const Row(
+                children: [
+                  Icon(
+                    Icons.train_rounded,
+                    size: 16,
+                    color: Colors.white,
+                  ),
+                  SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Hider is selecting Hiding Zone — cannot send questions yet',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
           if (controller.isCursedQuestionBlocked) ...[
             Container(
               padding: const EdgeInsets.all(10),

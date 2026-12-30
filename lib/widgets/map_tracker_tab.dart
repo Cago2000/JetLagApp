@@ -492,6 +492,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
             tool == MapPlacementTool.measuringSeeker ||
             tool == MapPlacementTool.measuringLandmark;
         final isHidingPeriod = widget.controller.isHidingPeriod;
+        final isSelectingZone = widget.controller.isSelectingHidingZone;
         final hideBottomPanel = tool == MapPlacementTool.drawGameArea ||
             isPreviewing ||
             isQuestionPlacement ||
@@ -514,7 +515,12 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
             !hideBottomPanel && widget.controller.isCursedQuestionBlocked;
         final showHidingNotch =
             !hideBottomPanel && !isCursedBlocked && isHidingPeriod;
-        final hasQuestionBarNotch = isCursedBlocked || showHidingNotch;
+        final showSelectingZoneNotch = !hideBottomPanel &&
+            !isCursedBlocked &&
+            !showHidingNotch &&
+            isSelectingZone;
+        final hasQuestionBarNotch =
+            isCursedBlocked || showHidingNotch || showSelectingZoneNotch;
         final isJetLagTheme =
             widget.controller.themeMode == AppThemeMode.jetLag;
         final questionPanelInvert = isJetLagTheme;
@@ -771,6 +777,10 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                     const SizedBox(height: 6),
                     HidingPeriodBanner(controller: widget.controller),
                   ],
+                  if (isSelectingZone && tool == MapPlacementTool.none) ...[
+                    const SizedBox(height: 6),
+                    SelectingHidingZoneBanner(controller: widget.controller),
+                  ],
                   if ((widget.controller.isQuestionWaitActive ||
                           widget.controller.hasQuestionHeldForGps) &&
                       tool == MapPlacementTool.none) ...[
@@ -873,7 +883,13 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                   child: Container(
                                     key: isCursedBlocked
                                         ? const Key('cursed_question_notch')
-                                        : const Key('hiding_question_notch'),
+                                        : (showSelectingZoneNotch
+                                            ? const Key(
+                                                'selecting_zone_question_notch',
+                                              )
+                                            : const Key(
+                                                'hiding_question_notch',
+                                              )),
                                     padding: const EdgeInsets.fromLTRB(
                                       12,
                                       5,
@@ -908,7 +924,10 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                         Icon(
                                           isCursedBlocked
                                               ? Icons.auto_fix_high
-                                              : Icons.directions_run_rounded,
+                                              : (showSelectingZoneNotch
+                                                  ? Icons.train_rounded
+                                                  : Icons
+                                                      .directions_run_rounded),
                                           size: 13,
                                           color: Colors.white,
                                         ),
@@ -917,7 +936,9 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                                           child: Text(
                                             isCursedBlocked
                                                 ? 'Cursed! Cannot send questions'
-                                                : 'Hiding Period — cannot send questions',
+                                                : (showSelectingZoneNotch
+                                                    ? 'Selecting Hiding Zone — cannot send questions'
+                                                    : 'Hiding Period — cannot send questions'),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: Theme.of(context)
