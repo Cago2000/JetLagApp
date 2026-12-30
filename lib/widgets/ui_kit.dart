@@ -317,6 +317,19 @@ class TransitStatCell extends StatelessWidget {
   }
 }
 
+/// Lightweight tactile haptics for outdoor one-handed gameplay.
+void appHapticSelection() {
+  unawaited(HapticFeedback.selectionClick());
+}
+
+void appHapticLight() {
+  unawaited(HapticFeedback.lightImpact());
+}
+
+void appHapticConfirm() {
+  unawaited(HapticFeedback.mediumImpact());
+}
+
 /// Returns true when the enclosing theme uses the JetLag dark-navy chrome.
 bool isJetLagHudTheme(ThemeData theme) =>
     theme.appBarTheme.backgroundColor == JetLagPalette.navy;
@@ -347,6 +360,10 @@ ThemeData jetLagDarkBlueTheme(
     onSurfaceVariant: JetLagPalette.textMuted,
     outline: JetLagPalette.borderMuted,
     outlineVariant: JetLagPalette.borderSubtle,
+    error: const Color(0xFFFF8A80),
+    onError: const Color(0xFF410002),
+    errorContainer: const Color(0xFF7F1D1D),
+    onErrorContainer: const Color(0xFFFFDAD6),
   );
   return byColor[colorKey] = base.copyWith(
     brightness: Brightness.dark,

@@ -287,6 +287,23 @@ class _QuestionPinInfoSheet extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
                 ...detailRows,
+                if (question.isAnswerRevealed && question is! PhotoQuestion) ...[
+                  const Divider(height: 18),
+                  SwitchListTile.adaptive(
+                    key: Key('pin_info_visibility_switch_${question.id}'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: const Text(
+                      'Show on map',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    value: question.isActive,
+                    onChanged: (_) {
+                      appHapticSelection();
+                      controller.toggleQuestionActive(question.id);
+                    },
+                  ),
+                ],
               ],
             ),
           ),

@@ -11,6 +11,7 @@ import '../models/map_layer_models.dart';
 import '../models/question_models.dart';
 import '../models/station_models.dart';
 import '../state/game_controller.dart';
+import 'app_osm_tile_layer.dart';
 import 'fast_map_layers.dart';
 import 'gps_info_popup.dart';
 import 'map_hud_widgets.dart';
@@ -39,11 +40,13 @@ class MapTrackerTab extends StatefulWidget {
     required this.controller,
     this.mapBuilder,
     this.focusRequestListenable,
+    this.onOpenCursesTab,
   });
 
   final GameController controller;
   final MapCanvasBuilder? mapBuilder;
   final ValueListenable<({GeoPoint point, int seq})?>? focusRequestListenable;
+  final VoidCallback? onOpenCursesTab;
 
   @override
   State<MapTrackerTab> createState() => _MapTrackerTabState();
@@ -65,6 +68,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
 
   MapOverlayBundle? _cachedOverlays;
   int? _cachedOverlayRevision;
+  int? _cachedOverlayGpsRevision;
   MapOverlayBundle? _cachedDynamicOverlays;
   int? _cachedDynamicOverlayRevision;
 
@@ -369,7 +373,10 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
 
   MapOverlayBundle _getOrBuildOverlays(BuildContext context) {
     final rev = widget.controller.mapOverlayRevision;
-    if (_cachedOverlays != null && _cachedOverlayRevision == rev) {
+    final gpsRev = widget.controller.gpsPinRevision;
+    if (_cachedOverlays != null &&
+        _cachedOverlayRevision == rev &&
+        _cachedOverlayGpsRevision == gpsRev) {
       return _cachedOverlays!;
     }
     final built = buildMapOverlays(
@@ -384,6 +391,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     );
     _cachedOverlays = built;
     _cachedOverlayRevision = rev;
+    _cachedOverlayGpsRevision = gpsRev;
     return built;
   }
 
@@ -397,6 +405,8 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
       controller: widget.controller,
       includeRegionPolygonsAndBorders: false,
       includeStationOverlays: false,
+      includeLandmarkMarkers: false,
+      includeGpsMarkers: false,
       onGpsPinTap: _onGpsPinTap,
       onQuestionPinTap: _onQuestionPinTap,
       onShowMessage: (msg) {
@@ -482,6 +492,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
             tool == MapPlacementTool.measuringSeeker ||
             tool == MapPlacementTool.measuringLandmark;
         final isHidingPeriod = widget.controller.isHidingPeriod;
+        final isSelectingZone = widget.controller.isSelectingHidingZone;
         final hideBottomPanel = tool == MapPlacementTool.drawGameArea ||
             isPreviewing ||
             isQuestionPlacement ||
@@ -504,7 +515,12 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
             !hideBottomPanel && widget.controller.isCursedQuestionBlocked;
         final showHidingNotch =
             !hideBottomPanel && !isCursedBlocked && isHidingPeriod;
-        final hasQuestionBarNotch = isCursedBlocked || showHidingNotch;
+        final showSelectingZoneNotch = !hideBottomPanel &&
+            !isCursedBlocked &&
+            !showHidingNotch &&
+            isSelectingZone;
+        final hasQuestionBarNotch =
+            isCursedBlocked || showHidingNotch || showSelectingZoneNotch;
         final isJetLagTheme =
             widget.controller.themeMode == AppThemeMode.jetLag;
         final questionPanelInvert = isJetLagTheme;
@@ -582,31 +598,45 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                           onTap: (_, latLng) {
                             if (widget.controller.activeTool ==
                                     MapPlacementTool.none &&
-                                stationPins.isNotEmpty &&
                                 _mapReady) {
-                              final hit = hitTestFastStation(
-                                camera: _mapController.camera,
-                                tapLatLng: latLng,
-                                pins: stationPins,
-                              );
-                              if (hit != null) {
-                                showStationDetailSheet(
-                                  context,
-                                  widget.controller,
-                                  hit,
+                              if (stationPins.isNotEmpty) {
+                                final hit = hitTestFastStation(
+                                  camera: _mapController.camera,
+                                  tapLatLng: latLng,
+                                  pins: stationPins,
                                 );
-                                return;
+                                if (hit != null) {
+                                  showStationDetailSheet(
+                                    context,
+                                    widget.controller,
+                                    hit,
+                                  );
+                                  return;
+                                }
+                              }
+                              if (dynamicOverlays!.landmarkPins.isNotEmpty) {
+                                final hitLandmark = hitTestFastLandmark(
+                                  camera: _mapController.camera,
+                                  tapLatLng: latLng,
+                                  pins: dynamicOverlays.landmarkPins,
+                                );
+                                if (hitLandmark != null) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        hitLandmark.buildTapMessage(),
+                                      ),
+                                    ),
+                                  );
+                                  return;
+                                }
                               }
                             }
                             _onMapTap(latLng);
                           },
                         ),
                         children: [
-                          TileLayer(
-                            urlTemplate:
-                                'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                            userAgentPackageName: 'com.example.jetlag_app',
-                          ),
+                          const AppOsmTileLayer(),
                           if (showSeaLevelOverlay)
                             SeaLevelOverlayLayer(
                               grid: game.elevationGrid!,
@@ -644,8 +674,26 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                             ),
                           if (stationPins.isNotEmpty)
                             FastStationsLayer(pins: stationPins),
+                          if (dynamicOverlays.landmarkPins.isNotEmpty)
+                            FastLandmarksLayer(
+                              pins: dynamicOverlays.landmarkPins,
+                            ),
                           if (dynamicOverlays.markers.isNotEmpty)
                             MarkerLayer(markers: dynamicOverlays.markers),
+                          ValueListenableBuilder<int>(
+                            valueListenable:
+                                widget.controller.gpsPinListenable,
+                            builder: (context, _, _) {
+                              final gpsMarkers = buildGpsPinMarkers(
+                                controller: widget.controller,
+                                onGpsPinTap: _onGpsPinTap,
+                              );
+                              if (gpsMarkers.isEmpty) {
+                                return const SizedBox.shrink();
+                              }
+                              return MarkerLayer(markers: gpsMarkers);
+                            },
+                          ),
                         ],
                       ),
               ),
@@ -681,58 +729,120 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  ValueListenableBuilder<double>(
-                    valueListenable: _mapRotationNotifier,
-                    builder: (context, mapRotationDegrees, _) => AreaStatusCard(
-                      gameAreaDefined: game.hasGameArea,
-                      analysis: analysis,
-                      totalStationCount: game.activeStations.length,
-                      validStationCount:
-                          widget.controller.validActiveStationCount,
-                      isFetchingStations: widget.controller.isFetchingStations,
-                      mapRotationDegrees: mapRotationDegrees,
-                      onResetNorth: _resetNorth,
-                      onCenterSeekerGps: _centerOnSeekerGps,
-                      onCenterHiderGps: _centerOnHiderGps,
-                      showHiderGpsButton: game.role == PlayerRole.hider,
-                      useMockGps: widget.controller.useMockGps,
-                      isLocating: widget.controller.isLocating,
-                      isLocatingSeeker: game.role == PlayerRole.seeker &&
-                          widget.controller.isLocating,
-                      isLocatingHider: game.role == PlayerRole.hider &&
-                          widget.controller.isLocating,
-                      mockGpsLocation: widget.controller.mockGpsLocation,
-                      mockGpsExpanded: _mockGpsExpanded,
-                      onToggleMockGpsExpanded: () {
-                        setState(() => _mockGpsExpanded = !_mockGpsExpanded);
-                      },
-                      onTapMapToMoveMock: () {
-                        widget.controller
-                            .setActiveTool(MapPlacementTool.mockGps);
-                      },
-                      showSyncButton: widget.controller.lobby.enabled,
-                      isSyncingLobby: widget.controller.isManualSyncingLobby,
-                      onSyncLobby: () => widget.controller.syncLobbyNow(
-                        forcePoll: true,
-                        manual: true,
-                      ),
-                      roundElapsedSecondsProvider: () =>
-                          widget.controller.effectiveRunElapsedSeconds,
-                      clockTickListenable:
-                          widget.controller.clockTickListenable,
-                      showRoundTime: game.phase == GamePhase.selectingZone ||
-                          game.phase == GamePhase.playing,
+                  AreaStatusCard(
+                    gameAreaDefined: game.hasGameArea,
+                    analysis: analysis,
+                    totalStationCount: game.activeStations.length,
+                    validStationCount:
+                        widget.controller.validActiveStationCount,
+                    isFetchingStations: widget.controller.isFetchingStations,
+                    mapRotationListenable: _mapRotationNotifier,
+                    onResetNorth: _resetNorth,
+                    onFitGameArea: () {
+                      appHapticLight();
+                      _fitGameArea();
+                    },
+                    onCenterSeekerGps: _centerOnSeekerGps,
+                    onCenterHiderGps: _centerOnHiderGps,
+                    showHiderGpsButton: game.role == PlayerRole.hider,
+                    useMockGps: widget.controller.useMockGps,
+                    isLocating: widget.controller.isLocating,
+                    isLocatingSeeker: game.role == PlayerRole.seeker &&
+                        widget.controller.isLocating,
+                    isLocatingHider: game.role == PlayerRole.hider &&
+                        widget.controller.isLocating,
+                    mockGpsLocation: widget.controller.mockGpsLocation,
+                    mockGpsExpanded: _mockGpsExpanded,
+                    onToggleMockGpsExpanded: () {
+                      setState(() => _mockGpsExpanded = !_mockGpsExpanded);
+                    },
+                    onTapMapToMoveMock: () {
+                      widget.controller
+                          .setActiveTool(MapPlacementTool.mockGps);
+                    },
+                    showSyncButton: widget.controller.lobby.enabled,
+                    isSyncingLobby: widget.controller.isManualSyncingLobby,
+                    onSyncLobby: () => widget.controller.syncLobbyNow(
+                      forcePoll: true,
+                      manual: true,
                     ),
+                    roundElapsedSecondsProvider: () =>
+                        widget.controller.effectiveRunElapsedSeconds,
+                    clockTickListenable:
+                        widget.controller.clockTickListenable,
+                    showRoundTime: game.phase == GamePhase.selectingZone ||
+                        game.phase == GamePhase.playing,
                   ),
                   if (isHidingPeriod && tool == MapPlacementTool.none) ...[
                     const SizedBox(height: 6),
                     HidingPeriodBanner(controller: widget.controller),
+                  ],
+                  if (isSelectingZone && tool == MapPlacementTool.none) ...[
+                    const SizedBox(height: 6),
+                    SelectingHidingZoneBanner(controller: widget.controller),
                   ],
                   if ((widget.controller.isQuestionWaitActive ||
                           widget.controller.hasQuestionHeldForGps) &&
                       tool == MapPlacementTool.none) ...[
                     const SizedBox(height: 6),
                     QuestionWaitBanner(controller: widget.controller),
+                  ],
+                  if (widget.controller.isInEndgame &&
+                      tool == MapPlacementTool.none) ...[
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Material(
+                        color: Colors.deepOrange.shade700.withValues(
+                          alpha: 0.94,
+                        ),
+                        borderRadius: BorderRadius.circular(999),
+                        elevation: 2,
+                        child: InkWell(
+                          key: const Key('map_endgame_shortcut_chip'),
+                          borderRadius: BorderRadius.circular(999),
+                          onTap: () {
+                            final st = game.endgameStation;
+                            if (st != null && _mapReady) {
+                              appHapticLight();
+                              _mapController.move(
+                                LatLng(st.latitude, st.longitude),
+                                math.max(_mapController.camera.zoom, 14.5),
+                              );
+                            }
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.flag_circle,
+                                  size: 14,
+                                  color: Colors.white,
+                                ),
+                                const SizedBox(width: 5),
+                                Flexible(
+                                  child: Text(
+                                    'Endgame: ${widget.controller.endgameStationDisplayName}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   ],
                   if (tool != MapPlacementTool.none && !isQuestionPlacement) ...[
                     const SizedBox(height: 8),
@@ -762,66 +872,86 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                               right: 16,
                               child: Align(
                                 alignment: Alignment.topLeft,
-                                child: Container(
-                                  key: isCursedBlocked
-                                      ? const Key('cursed_question_notch')
-                                      : const Key('hiding_question_notch'),
-                                  padding: const EdgeInsets.fromLTRB(
-                                    12,
-                                    5,
-                                    12,
-                                    14,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: isCursedBlocked
-                                        ? Colors.deepPurple.shade700
-                                        : Colors.deepOrange.shade700,
-                                    borderRadius: const BorderRadius.vertical(
-                                      top: Radius.circular(14),
+                                child: GestureDetector(
+                                  onTap: isCursedBlocked &&
+                                          widget.onOpenCursesTab != null
+                                      ? () {
+                                          appHapticSelection();
+                                          widget.onOpenCursesTab!();
+                                        }
+                                      : null,
+                                  child: Container(
+                                    key: isCursedBlocked
+                                        ? const Key('cursed_question_notch')
+                                        : (showSelectingZoneNotch
+                                            ? const Key(
+                                                'selecting_zone_question_notch',
+                                              )
+                                            : const Key(
+                                                'hiding_question_notch',
+                                              )),
+                                    padding: const EdgeInsets.fromLTRB(
+                                      12,
+                                      5,
+                                      12,
+                                      14,
                                     ),
-                                    border: Border.all(
-                                      color: (isCursedBlocked
-                                              ? Colors.deepPurple.shade200
-                                              : Colors.orange.shade200)
-                                          .withValues(alpha: 0.65),
-                                      width: 1.2,
-                                    ),
-                                    boxShadow: const [
-                                      BoxShadow(
-                                        color: Colors.black26,
-                                        blurRadius: 6,
-                                        offset: Offset(0, -1),
+                                    decoration: BoxDecoration(
+                                      color: isCursedBlocked
+                                          ? Colors.deepPurple.shade700
+                                          : Colors.deepOrange.shade700,
+                                      borderRadius: const BorderRadius.vertical(
+                                        top: Radius.circular(14),
                                       ),
-                                    ],
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        isCursedBlocked
-                                            ? Icons.auto_fix_high
-                                            : Icons.directions_run_rounded,
-                                        size: 13,
-                                        color: Colors.white,
+                                      border: Border.all(
+                                        color: (isCursedBlocked
+                                                ? Colors.deepPurple.shade200
+                                                : Colors.orange.shade200)
+                                            .withValues(alpha: 0.65),
+                                        width: 1.2,
                                       ),
-                                      const SizedBox(width: 5),
-                                      Flexible(
-                                        child: Text(
-                                          isCursedBlocked
-                                              ? 'Cursed! Cannot send questions'
-                                              : 'Hiding Period — cannot send questions',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .labelSmall
-                                              ?.copyWith(
-                                                color: Colors.white,
-                                                fontWeight: FontWeight.w700,
-                                              ),
+                                      boxShadow: const [
+                                        BoxShadow(
+                                          color: Colors.black26,
+                                          blurRadius: 6,
+                                          offset: Offset(0, -1),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          isCursedBlocked
+                                              ? Icons.auto_fix_high
+                                              : (showSelectingZoneNotch
+                                                  ? Icons.train_rounded
+                                                  : Icons
+                                                      .directions_run_rounded),
+                                          size: 13,
+                                          color: Colors.white,
+                                        ),
+                                        const SizedBox(width: 5),
+                                        Flexible(
+                                          child: Text(
+                                            isCursedBlocked
+                                                ? 'Cursed! Cannot send questions'
+                                                : (showSelectingZoneNotch
+                                                    ? 'Selecting Hiding Zone — cannot send questions'
+                                                    : 'Hiding Period — cannot send questions'),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .labelSmall
+                                                ?.copyWith(
+                                                  color: Colors.white,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),

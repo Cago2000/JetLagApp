@@ -160,6 +160,7 @@ class _RadarSheetState extends State<_RadarSheet> {
             QuestionPointSelectorRow(
               label: 'Center Point',
               point: center,
+              locationLabel: formatPointLocationLabel(widget.controller, center),
               isDraftSet: hasExplicitCenter,
               isLocating: widget.controller.isLocating,
               onUseGps: () async {

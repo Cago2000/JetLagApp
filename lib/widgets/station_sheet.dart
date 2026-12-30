@@ -94,6 +94,26 @@ Future<void> showStationDetailSheet(
                 ),
               ],
               const SizedBox(height: 12),
+              Builder(
+                builder: (_) {
+                  final role = controller.activeGame.role;
+                  final myPos = controller.currentLocation ??
+                      (role == PlayerRole.hider
+                          ? controller.lobby.hiderGroupGps?.location
+                          : controller.lobby.seekerGroupGps?.location);
+                  if (myPos == null) return const SizedBox.shrink();
+                  final dist =
+                      GeoMath.haversineMeters(myPos, station.location);
+                  final insideZone = dist <=
+                      controller.activeGame.effectiveHidingZoneRadiusMeters;
+                  return PinInfoRow(
+                    icon: Icons.straighten,
+                    label: 'Distance from you',
+                    value:
+                        '${GeoMath.formatMeters(dist)}${insideZone ? ' • Inside zone' : ''}',
+                  );
+                },
+              ),
               LocationInfoRows(
                 controller: controller,
                 position: station.location,

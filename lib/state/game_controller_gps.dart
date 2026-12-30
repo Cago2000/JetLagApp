@@ -62,9 +62,10 @@ mixin _GameControllerGps on _GameControllerBase {
       _locationError = res.errorMessage;
     }
     if (!silent) {
+      _gpsPinRevisionNotifier.value++;
       notifyListeners();
     } else if (res.isSuccess) {
-      notifyListeners();
+      _notifyGpsPinChanged();
     }
     return res.point;
   }
@@ -103,7 +104,8 @@ mixin _GameControllerGps on _GameControllerBase {
 
     final bgModeChanged = (prev == GpsTrackingMode.background) !=
         (mode == GpsTrackingMode.background);
-    if (bgModeChanged && _locationStreamSub != null) {
+    if (bgModeChanged &&
+        (_locationStreamSub != null || _isStartingLocationStream)) {
       await _stopBackgroundLocationTracking();
     }
 
@@ -257,7 +259,10 @@ mixin _GameControllerGps on _GameControllerBase {
     _fgsLocationPermSynced = true;
     if (_activeGame.lobby.enabled && _shouldTrackGameLocation(_activeGame)) {
       final persistNow = _lastGpsPersistAt == null ||
-          now.difference(_lastGpsPersistAt!) >= const Duration(seconds: 15);
+          now.difference(_lastGpsPersistAt!) >= const Duration(seconds: 60);
+      if (!persistNow) {
+        _hasUnpersistedGpsUpdate = true;
+      }
       unawaited(
         _recordOwnGroupLocation(
           point,
@@ -265,26 +270,47 @@ mixin _GameControllerGps on _GameControllerBase {
           persist: persistNow,
         ),
       );
-      final lastSync = _lastLobbySyncAt;
-      final syncDue = lastSync == null ||
-          now.difference(lastSync) >= const Duration(seconds: 20);
-      if (syncDue && !_isSyncingLobby && !_isLobbyBackedOff) {
-        unawaited(syncLobbyNow(fetchLocationFirst: false));
+      if (!_isFirebaseLiveStreamConnected) {
+        final lastSync = _lastLobbySyncAt;
+        final syncDue = lastSync == null ||
+            now.difference(lastSync) >= const Duration(seconds: 20);
+        if (syncDue && !_isSyncingLobby && !_isLobbyBackedOff) {
+          unawaited(syncLobbyNow(fetchLocationFirst: false));
+        }
       }
     }
     unawaited(_broadcastToSecondaryOpenLobbies(point));
-    notifyListeners();
+    _notifyGpsPinChanged();
+  }
+
+  void _scheduleLocationStreamRetry() {
+    if (_shouldRunBackgroundLocationTracking &&
+        _locationStreamRetryTimer == null) {
+      _locationStreamRetryTimer = Timer(
+        const Duration(seconds: 15),
+        () {
+          _locationStreamRetryTimer = null;
+          if (!_isDisposed && _shouldRunBackgroundLocationTracking) {
+            _syncBackgroundLocationTracking();
+          }
+        },
+      );
+    }
   }
 
   Future<void> _startBackgroundLocationTracking({
     required bool requestPermission,
   }) async {
+    final generation = ++_locationStreamGeneration;
     try {
       final stream = await _locationService.watchPositionStream(
         enableBackground: _gpsTrackingMode == GpsTrackingMode.background,
         requestPermissionIfDenied: requestPermission,
       );
-      if (_isDisposed || !_shouldRunBackgroundLocationTracking || stream == null) {
+      if (_isDisposed ||
+          !_shouldRunBackgroundLocationTracking ||
+          generation != _locationStreamGeneration ||
+          stream == null) {
         return;
       }
       _locationStreamRetryTimer?.cancel();
@@ -295,23 +321,14 @@ mixin _GameControllerGps on _GameControllerBase {
           if (_isDisposed) return;
           _locationError = 'Background GPS interrupted: $err';
           unawaited(_stopBackgroundLocationTracking(cancelRetry: false));
-          if (_shouldRunBackgroundLocationTracking &&
-              _locationStreamRetryTimer == null) {
-            _locationStreamRetryTimer = Timer(
-              const Duration(seconds: 15),
-              () {
-                _locationStreamRetryTimer = null;
-                if (!_isDisposed && _shouldRunBackgroundLocationTracking) {
-                  _syncBackgroundLocationTracking();
-                }
-              },
-            );
-          }
+          _scheduleLocationStreamRetry();
           notifyListeners();
         },
         onDone: () {
           _locationStreamSub = null;
-          if (!_isDisposed) notifyListeners();
+          if (_isDisposed) return;
+          _scheduleLocationStreamRetry();
+          notifyListeners();
         },
       );
       _syncForegroundLobbyService(
@@ -324,7 +341,9 @@ mixin _GameControllerGps on _GameControllerBase {
       );
       notifyListeners();
     } finally {
-      _isStartingLocationStream = false;
+      if (generation == _locationStreamGeneration) {
+        _isStartingLocationStream = false;
+      }
     }
   }
 
@@ -332,6 +351,8 @@ mixin _GameControllerGps on _GameControllerBase {
   Future<void> _stopBackgroundLocationTracking({
     bool cancelRetry = true,
   }) async {
+    _locationStreamGeneration++;
+    _isStartingLocationStream = false;
     if (cancelRetry) {
       _locationStreamRetryTimer?.cancel();
       _locationStreamRetryTimer = null;

@@ -85,16 +85,26 @@ class GameStorageService {
     if (raw == null || raw.isEmpty) return const [];
     try {
       final decoded = jsonDecode(raw) as List<dynamic>;
-      return decoded
-          .whereType<Map<String, dynamic>>()
-          .map(CachedRegionData.fromJson)
-          .where((r) => r.id.isNotEmpty)
-          .toList()
-        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      final regions = <CachedRegionData>[];
+      for (final entry in decoded) {
+        if (entry is! Map<String, dynamic>) continue;
+        try {
+          final parsed = CachedRegionData.fromJson(entry);
+          if (parsed.id.isNotEmpty) {
+            regions.add(parsed);
+          }
+        } catch (_) {
+          // Skip a single malformed cached region instead of losing all regions.
+        }
+      }
+      regions.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      return regions;
     } catch (_) {
       return const [];
     }
   }
+
+  Future<void> _regionsSaveQueue = Future<void>.value();
 
   final Map<String, ({CachedRegionData ref, int updatedAtUs, String jsonChunk})>
       _serializedRegionCache = {};
@@ -116,12 +126,17 @@ class GameStorageService {
     return encoded;
   }
 
-  Future<void> saveCachedRegions(List<CachedRegionData> regions) async {
-    final prefs = await SharedPreferences.getInstance();
-    final activeIds = {for (final r in regions) r.id};
-    _serializedRegionCache.removeWhere((id, _) => !activeIds.contains(id));
-    final encoded = '[${regions.map(_encodeRegionCached).join(',')}]';
-    await prefs.setString(_cachedRegionsKey, encoded);
+  Future<void> saveCachedRegions(List<CachedRegionData> regions) {
+    final snapshot = List<CachedRegionData>.of(regions);
+    final next = _regionsSaveQueue.catchError((_) {}).then((_) async {
+      final prefs = await SharedPreferences.getInstance();
+      final activeIds = {for (final r in snapshot) r.id};
+      _serializedRegionCache.removeWhere((id, _) => !activeIds.contains(id));
+      final encoded = '[${snapshot.map(_encodeRegionCached).join(',')}]';
+      await prefs.setString(_cachedRegionsKey, encoded);
+    });
+    _regionsSaveQueue = next;
+    return next;
   }
 
   Future<GpsTrackingMode> loadGpsTrackingMode() async {
@@ -217,15 +232,23 @@ class GameStorageService {
 
     try {
       final decoded = jsonDecode(raw) as List<dynamic>;
-      final games = decoded
-          .map((e) => JetLagGame.fromJson(e as Map<String, dynamic>))
-          .toList()
-        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      final games = <JetLagGame>[];
+      for (final entry in decoded) {
+        if (entry is! Map<String, dynamic>) continue;
+        try {
+          games.add(JetLagGame.fromJson(entry));
+        } catch (_) {
+          // Skip a single malformed saved game instead of wiping all lobbies.
+        }
+      }
+      games.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
       return (games: games, activeGameId: activeId);
     } catch (_) {
       return (games: <JetLagGame>[], activeGameId: null);
     }
   }
+
+  Future<void> _gamesSaveQueue = Future<void>.value();
 
   final Map<String, ({JetLagGame ref, int updatedAtUs, String jsonChunk})>
       _serializedGameCache = {};
@@ -247,12 +270,17 @@ class GameStorageService {
     return encoded;
   }
 
-  Future<void> saveAll(List<JetLagGame> games, String activeGameId) async {
-    final prefs = await SharedPreferences.getInstance();
-    final activeIds = {for (final g in games) g.id};
-    _serializedGameCache.removeWhere((id, _) => !activeIds.contains(id));
-    final encoded = '[${games.map(_encodeGameCached).join(',')}]';
-    await prefs.setString(_gamesKey, encoded);
-    await prefs.setString(_activeGameIdKey, activeGameId);
+  Future<void> saveAll(List<JetLagGame> games, String activeGameId) {
+    final snapshot = List<JetLagGame>.of(games);
+    final next = _gamesSaveQueue.catchError((_) {}).then((_) async {
+      final prefs = await SharedPreferences.getInstance();
+      final activeIds = {for (final g in snapshot) g.id};
+      _serializedGameCache.removeWhere((id, _) => !activeIds.contains(id));
+      final encoded = '[${snapshot.map(_encodeGameCached).join(',')}]';
+      await prefs.setString(_gamesKey, encoded);
+      await prefs.setString(_activeGameIdKey, activeGameId);
+    });
+    _gamesSaveQueue = next;
+    return next;
   }
 }

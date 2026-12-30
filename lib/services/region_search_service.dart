@@ -337,14 +337,13 @@ class RegionSearchService {
   ) =>
       (bbox.maxLat - bbox.minLat) > 0.35 || (bbox.maxLng - bbox.minLng) > 0.45;
 
-  Future<(Map<String, dynamic>?, int elapsedMs)> _postOverpassJson(
-    String query,
-  ) async {
+  Future<(Map<String, dynamic>?, int elapsedMs, bool fromCache)>
+      _postOverpassJson(String query) async {
     final totalSw = Stopwatch()..start();
-    const transientCodes = {429, 502, 503, 504};
+    const transientCodes = {429, 500, 502, 503, 504};
     var sawTransientBusy = false;
 
-    Future<Map<String, dynamic>?> tryAllEndpoints() async {
+    Future<(Map<String, dynamic>?, bool)> tryAllEndpoints() async {
       for (final endpoint in _overpassEndpoints) {
         try {
           final response = await _client
@@ -369,29 +368,34 @@ class RegionSearchService {
 
           final decoded = jsonDecode(text);
           if (decoded is! Map<String, dynamic>) continue;
+          if (decoded['error'] != null) {
+            sawTransientBusy = true;
+            continue;
+          }
           if (decoded['remark'] is String &&
               (decoded['remark'] as String).toLowerCase().contains('error')) {
             sawTransientBusy = true;
             continue;
           }
-          return decoded;
+          final fromCache = response.headers['x-api-cache'] == 'hit';
+          return (decoded, fromCache);
         } catch (_) {
           // Try fallback Overpass mirror
         }
       }
-      return null;
+      return (null, false);
     }
 
-    final first = await tryAllEndpoints();
-    if (first != null) return (first, totalSw.elapsedMilliseconds);
+    final (first, firstFromCache) = await tryAllEndpoints();
+    if (first != null) return (first, totalSw.elapsedMilliseconds, firstFromCache);
 
     // If real network endpoints were transiently busy (e.g. 502/429), pause briefly and retry once.
     if (sawTransientBusy && totalSw.elapsedMilliseconds > 250) {
       await Future<void>.delayed(const Duration(milliseconds: 1500));
-      final retry = await tryAllEndpoints();
-      return (retry, totalSw.elapsedMilliseconds);
+      final (retry, retryFromCache) = await tryAllEndpoints();
+      return (retry, totalSw.elapsedMilliseconds, retryFromCache);
     }
-    return (null, totalSw.elapsedMilliseconds);
+    return (null, totalSw.elapsedMilliseconds, false);
   }
 
   /// Splits [items] spatially into compact clusters whose bounding boxes stay small enough
@@ -462,8 +466,13 @@ class RegionSearchService {
   /// cities/municipalities inside [regionPolygons] from the Overpass API.
   /// For large regions (e.g. Ruhrgebiet), first loads constituent cities and
   /// then fetches districts across compact city clusters to avoid Overpass timeouts.
-  Future<({List<DistrictBoundary> districts, List<DistrictBoundary> cities})>
-      fetchDistrictsAndCitiesInRegions(
+  Future<
+      ({
+        List<DistrictBoundary> districts,
+        List<DistrictBoundary> cities,
+        String? errorMessage,
+        bool fromCache,
+      })> fetchDistrictsAndCitiesInRegions(
     List<List<GeoPoint>> regionPolygons, {
     void Function(String status)? onProgress,
   }) async {
@@ -473,6 +482,8 @@ class RegionSearchService {
       return (
         districts: const <DistrictBoundary>[],
         cities: const <DistrictBoundary>[],
+        errorMessage: null,
+        fromCache: true,
       );
     }
 
@@ -482,6 +493,8 @@ class RegionSearchService {
       return (
         districts: const <DistrictBoundary>[],
         cities: const <DistrictBoundary>[],
+        errorMessage: null,
+        fromCache: true,
       );
     }
 
@@ -490,25 +503,39 @@ class RegionSearchService {
           '${_districtsClauses(bbox)}'
           '${_citiesClauses(bbox)}'
           ');out geom qt;';
-      final (decoded, _) = await _postOverpassJson(query);
+      final (decoded, _, fromCache) = await _postOverpassJson(query);
       if (decoded == null) {
         return (
           districts: const <DistrictBoundary>[],
           cities: const <DistrictBoundary>[],
+          errorMessage:
+              'Could not load districts from OpenStreetMap (Overpass timed out or unavailable).',
+          fromCache: false,
         );
       }
       final cities = parseOverpassCities(decoded, validPolys);
       final districtTargets =
           cities.length >= 2 ? [for (final c in cities) c.points] : validPolys;
       final districts = parseOverpassDistricts(decoded, districtTargets);
-      return (districts: districts, cities: cities);
+      return (
+        districts: districts,
+        cities: cities,
+        errorMessage: null,
+        fromCache: fromCache,
+      );
     }
 
     // Large region (e.g. Ruhrgebiet): Step 1 — load constituent cities inside region
+    var allFromCache = true;
+    var failedDistrictQueries = 0;
+    var totalDistrictQueries = 0;
     onProgress?.call('Loading cities in region...');
     final citiesQuery =
         '[out:json][timeout:60];(${_citiesClauses(bbox)});out geom qt;';
-    var (citiesDecoded, citiesElapsedMs) = await _postOverpassJson(citiesQuery);
+    var (citiesDecoded, citiesElapsedMs, citiesFromCache) =
+        await _postOverpassJson(citiesQuery);
+    if (!citiesFromCache) allFromCache = false;
+    var citiesQueryFailed = citiesDecoded == null;
     if (citiesDecoded == null) {
       // Fallback for very large bboxes where a single-shot city query times out:
       // query coarse tiles and merge elements before parent-county filtering.
@@ -519,15 +546,20 @@ class RegionSearchService {
       );
       final mergedElements = <dynamic>[];
       final seenElementKeys = <String>{};
+      var anyTileSucceeded = false;
       for (var i = 0; i < tiles.length; i++) {
-        if (i > 0 && citiesElapsedMs > 50) {
+        if (i > 0 && !citiesFromCache && citiesElapsedMs > 50) {
           await Future<void>.delayed(const Duration(milliseconds: 1100));
         }
         onProgress?.call('Loading cities (${i + 1}/${tiles.length})...');
         final tileQuery =
             '[out:json][timeout:45];(${_citiesClauses(tiles[i])});out geom qt;';
-        final (tileDecoded, elapsedMs) = await _postOverpassJson(tileQuery);
+        final (tileDecoded, elapsedMs, tileFromCache) =
+            await _postOverpassJson(tileQuery);
         citiesElapsedMs = elapsedMs;
+        citiesFromCache = tileFromCache;
+        if (!tileFromCache) allFromCache = false;
+        if (tileDecoded != null) anyTileSucceeded = true;
         final tileEls = tileDecoded?['elements'];
         if (tileEls is List) {
           for (final el in tileEls) {
@@ -539,6 +571,9 @@ class RegionSearchService {
             }
           }
         }
+      }
+      if (anyTileSucceeded) {
+        citiesQueryFailed = false;
       }
       if (mergedElements.isNotEmpty) {
         citiesDecoded = <String, dynamic>{'elements': mergedElements};
@@ -559,6 +594,7 @@ class RegionSearchService {
 
     // Step 2 — load districts for the discovered cities in compact spatial clusters
     var lastCallMs = citiesElapsedMs;
+    var lastCallFromCache = citiesFromCache;
     if (cities.isNotEmpty) {
       final clusters = _clusterBoundaries(cities);
       for (var i = 0; i < clusters.length; i++) {
@@ -568,7 +604,7 @@ class RegionSearchService {
           [for (final poly in clusterPolys) ...poly],
         );
         if (cBox == null) continue;
-        if (lastCallMs > 50) {
+        if (!lastCallFromCache && lastCallMs > 50) {
           await Future<void>.delayed(const Duration(milliseconds: 1100));
         }
         onProgress?.call(
@@ -576,9 +612,16 @@ class RegionSearchService {
         );
         final dQuery =
             '[out:json][timeout:45];(${_districtsClauses(cBox)});out geom qt;';
-        final (dDecoded, elapsedMs) = await _postOverpassJson(dQuery);
+        totalDistrictQueries++;
+        final (dDecoded, elapsedMs, dFromCache) =
+            await _postOverpassJson(dQuery);
         lastCallMs = elapsedMs;
-        if (dDecoded == null) continue;
+        lastCallFromCache = dFromCache;
+        if (!dFromCache) allFromCache = false;
+        if (dDecoded == null) {
+          failedDistrictQueries++;
+          continue;
+        }
         for (final d in parseOverpassDistricts(dDecoded, clusterPolys)) {
           byId[d.id] = d;
         }
@@ -587,15 +630,22 @@ class RegionSearchService {
       // Fallback for large custom regions without OSM city polygons: query coarse tiles.
       final tiles = _tileBboxForLargeRegion(bbox);
       for (var i = 0; i < tiles.length; i++) {
-        if (lastCallMs > 50) {
+        if (!lastCallFromCache && lastCallMs > 50) {
           await Future<void>.delayed(const Duration(milliseconds: 1100));
         }
         onProgress?.call('Loading districts (${i + 1}/${tiles.length})...');
         final dQuery =
             '[out:json][timeout:45];(${_districtsClauses(tiles[i])});out geom qt;';
-        final (dDecoded, elapsedMs) = await _postOverpassJson(dQuery);
+        totalDistrictQueries++;
+        final (dDecoded, elapsedMs, dFromCache) =
+            await _postOverpassJson(dQuery);
         lastCallMs = elapsedMs;
-        if (dDecoded == null) continue;
+        lastCallFromCache = dFromCache;
+        if (!dFromCache) allFromCache = false;
+        if (dDecoded == null) {
+          failedDistrictQueries++;
+          continue;
+        }
         for (final d in parseOverpassDistricts(dDecoded, validPolys)) {
           byId[d.id] = d;
         }
@@ -603,7 +653,24 @@ class RegionSearchService {
     }
 
     final merged = byId.values.toList()..sort((a, b) => a.name.compareTo(b.name));
-    return (districts: merged, cities: cities);
+    String? errorMessage;
+    if (merged.isEmpty &&
+        cities.isEmpty &&
+        (citiesQueryFailed ||
+            (totalDistrictQueries > 0 &&
+                failedDistrictQueries == totalDistrictQueries))) {
+      errorMessage =
+          'Could not load districts from OpenStreetMap (Overpass timed out or unavailable).';
+    } else if (failedDistrictQueries > 0) {
+      errorMessage =
+          'Some district queries timed out ($failedDistrictQueries/$totalDistrictQueries failed); retry to load missing districts.';
+    }
+    return (
+      districts: merged,
+      cities: cities,
+      errorMessage: errorMessage,
+      fromCache: allFromCache,
+    );
   }
 
   /// Fetches city districts (Stadtteile / suburbs / quarters) inside [regionPolygons]

@@ -850,68 +850,101 @@ class JetLagGame {
     bool clearElevationGrid = false,
     Map<String, List<LandmarkPin>>? cachedLandmarks,
     GameLobbyState? lobby,
-  }) =>
-      JetLagGame(
-        id: id ?? this.id,
-        name: name ?? this.name,
-        updatedAt: updatedAt ?? this.updatedAt,
-        size: size ?? this.size,
-        customHidingPeriodMinutes:
-            customHidingPeriodMinutes ?? this.customHidingPeriodMinutes,
-        customHidingZoneRadiusMeters:
-            customHidingZoneRadiusMeters ?? this.customHidingZoneRadiusMeters,
-        disabledQuestionKeys: disabledQuestionKeys ?? this.disabledQuestionKeys,
-        customQuestionCosts: customQuestionCosts ?? this.customQuestionCosts,
-        expertModeEnabled: expertModeEnabled ?? this.expertModeEnabled,
-        role: role ?? this.role,
-        gameAreaPoints: gameAreaPoints ?? this.gameAreaPoints,
-        questions: questions ?? this.questions,
-        undoQuestionHistory: undoQuestionHistory ?? this.undoQuestionHistory,
-        redoQuestionHistory: redoQuestionHistory ?? this.redoQuestionHistory,
-        undoCardHistory: undoCardHistory ?? this.undoCardHistory,
-        redoCardHistory: redoCardHistory ?? this.redoCardHistory,
-        roundHistory: roundHistory ?? this.roundHistory,
-        vetoTokens: vetoTokens ?? this.vetoTokens,
-        randomizeTokens: randomizeTokens ?? this.randomizeTokens,
-        hidingTimer: hidingTimer ?? this.hidingTimer,
-        questionTimer: questionTimer ?? this.questionTimer,
-        runElapsedSeconds: runElapsedSeconds ?? this.runElapsedSeconds,
-        runTimerRunning: runTimerRunning ?? this.runTimerRunning,
-        runLastStartedAtEpochMs: clearRunStart
-            ? null
-            : (runLastStartedAtEpochMs ?? this.runLastStartedAtEpochMs),
-        cards: cards ?? this.cards,
-        hidingStation: clearHidingStation
-            ? null
-            : (hidingStation ?? this.hidingStation),
-        endgameStation:
-            clearEndgame ? null : (endgameStation ?? this.endgameStation),
-        endgameBeforeQuestionIds:
-            endgameBeforeQuestionIds ?? this.endgameBeforeQuestionIds,
-        stationSourceMode: stationSourceMode ?? this.stationSourceMode,
-        apiStations: apiStations ?? this.apiStations,
-        customStations: customStations ?? this.customStations,
-        showStationsOnMap: showStationsOnMap ?? this.showStationsOnMap,
-        showStationHidingZones:
-            showStationHidingZones ?? this.showStationHidingZones,
-        showRailsOnMap: showRailsOnMap ?? this.showRailsOnMap,
-        stationsFetchedAt: clearStationsFetchedAt
-            ? null
-            : (stationsFetchedAt ?? this.stationsFetchedAt),
-        isSetupComplete: isSetupComplete ?? this.isSetupComplete,
-        phase: phase ?? this.phase,
-        roundNumber: roundNumber ?? this.roundNumber,
-        selectedRegions: selectedRegions ?? this.selectedRegions,
-        cities: cities ?? this.cities,
-        districts: districts ?? this.districts,
-        waterFeatures: waterFeatures ?? this.waterFeatures,
-        railTracks: railTracks ?? this.railTracks,
-        elevationGrid: clearElevationGrid
-            ? null
-            : (elevationGrid ?? this.elevationGrid),
-        cachedLandmarks: cachedLandmarks ?? this.cachedLandmarks,
-        lobby: lobby ?? this.lobby,
-      );
+  }) {
+    final next = JetLagGame(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      updatedAt: updatedAt ?? this.updatedAt,
+      size: size ?? this.size,
+      customHidingPeriodMinutes:
+          customHidingPeriodMinutes ?? this.customHidingPeriodMinutes,
+      customHidingZoneRadiusMeters:
+          customHidingZoneRadiusMeters ?? this.customHidingZoneRadiusMeters,
+      disabledQuestionKeys: disabledQuestionKeys ?? this.disabledQuestionKeys,
+      customQuestionCosts: customQuestionCosts ?? this.customQuestionCosts,
+      expertModeEnabled: expertModeEnabled ?? this.expertModeEnabled,
+      role: role ?? this.role,
+      gameAreaPoints: gameAreaPoints ?? this.gameAreaPoints,
+      questions: questions ?? this.questions,
+      undoQuestionHistory: undoQuestionHistory ?? this.undoQuestionHistory,
+      redoQuestionHistory: redoQuestionHistory ?? this.redoQuestionHistory,
+      undoCardHistory: undoCardHistory ?? this.undoCardHistory,
+      redoCardHistory: redoCardHistory ?? this.redoCardHistory,
+      roundHistory: roundHistory ?? this.roundHistory,
+      vetoTokens: vetoTokens ?? this.vetoTokens,
+      randomizeTokens: randomizeTokens ?? this.randomizeTokens,
+      hidingTimer: hidingTimer ?? this.hidingTimer,
+      questionTimer: questionTimer ?? this.questionTimer,
+      runElapsedSeconds: runElapsedSeconds ?? this.runElapsedSeconds,
+      runTimerRunning: runTimerRunning ?? this.runTimerRunning,
+      runLastStartedAtEpochMs: clearRunStart
+          ? null
+          : (runLastStartedAtEpochMs ?? this.runLastStartedAtEpochMs),
+      cards: cards ?? this.cards,
+      hidingStation:
+          clearHidingStation ? null : (hidingStation ?? this.hidingStation),
+      endgameStation:
+          clearEndgame ? null : (endgameStation ?? this.endgameStation),
+      endgameBeforeQuestionIds:
+          endgameBeforeQuestionIds ?? this.endgameBeforeQuestionIds,
+      stationSourceMode: stationSourceMode ?? this.stationSourceMode,
+      apiStations: apiStations ?? this.apiStations,
+      customStations: customStations ?? this.customStations,
+      showStationsOnMap: showStationsOnMap ?? this.showStationsOnMap,
+      showStationHidingZones:
+          showStationHidingZones ?? this.showStationHidingZones,
+      showRailsOnMap: showRailsOnMap ?? this.showRailsOnMap,
+      stationsFetchedAt: clearStationsFetchedAt
+          ? null
+          : (stationsFetchedAt ?? this.stationsFetchedAt),
+      isSetupComplete: isSetupComplete ?? this.isSetupComplete,
+      phase: phase ?? this.phase,
+      roundNumber: roundNumber ?? this.roundNumber,
+      selectedRegions: selectedRegions ?? this.selectedRegions,
+      cities: cities ?? this.cities,
+      districts: districts ?? this.districts,
+      waterFeatures: waterFeatures ?? this.waterFeatures,
+      railTracks: railTracks ?? this.railTracks,
+      elevationGrid: clearElevationGrid
+          ? null
+          : (elevationGrid ?? this.elevationGrid),
+      cachedLandmarks: cachedLandmarks ?? this.cachedLandmarks,
+      lobby: lobby ?? this.lobby,
+    );
+    // Preserve expensive derived geometry/station caches across copyWith calls
+    // (such as frequent GPS/lobby/question updates) so downstream map layers
+    // hit O(1) reference identity instead of reallocating and re-hashing.
+    if (identical(next.selectedRegions, this.selectedRegions) &&
+        identical(next.cities, this.cities)) {
+      final cachedCities = _effectiveCityRegionsCache[this];
+      if (cachedCities != null) {
+        _effectiveCityRegionsCache[next] = cachedCities;
+      }
+      if (identical(next.gameAreaPoints, this.gameAreaPoints)) {
+        final cachedPolys = _effectiveRegionPolygonsCache[this];
+        if (cachedPolys != null) {
+          _effectiveRegionPolygonsCache[next] = cachedPolys;
+        }
+      }
+    }
+    if (identical(next.apiStations, this.apiStations) &&
+        identical(next.customStations, this.customStations) &&
+        next.stationSourceMode == this.stationSourceMode) {
+      final cachedStations = _activeStationsCache[this];
+      if (cachedStations != null) {
+        _activeStationsCache[next] = cachedStations;
+      }
+    }
+    if (identical(next.railTracks, this.railTracks) &&
+        identical(next.apiStations, this.apiStations) &&
+        next.stationSourceMode == this.stationSourceMode) {
+      final cachedRails = _visibleRailTracksCache[this];
+      if (cachedRails != null) {
+        _visibleRailTracksCache[next] = cachedRails;
+      }
+    }
+    return next;
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,

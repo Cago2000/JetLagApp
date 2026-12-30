@@ -15,6 +15,7 @@ abstract class ApiCacheStore {
   Future<void> delete(String name);
   Future<void> clearAll();
   Future<void> prune({required int maxBytes});
+  Future<int> totalBytes();
 }
 
 /// A cached successful HTTP response.
@@ -104,6 +105,10 @@ class ApiCache {
   }
 
   bool _isFresh(CachedApiResponse e) => _now().difference(e.storedAt) < ttl;
+
+  int get memoryBytes => _memoryBytes;
+
+  Future<int> diskBytes() => _store?.totalBytes() ?? Future.value(0);
 
   Future<void> clearAll() async {
     _memory.clear();

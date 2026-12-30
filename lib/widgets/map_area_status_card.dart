@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
 import '../models/game_models.dart';
@@ -15,8 +16,10 @@ class AreaStatusCard extends StatelessWidget {
     required this.totalStationCount,
     required this.validStationCount,
     required this.isFetchingStations,
-    required this.mapRotationDegrees,
+    this.mapRotationDegrees = 0.0,
+    this.mapRotationListenable,
     required this.onResetNorth,
+    this.onFitGameArea,
     this.onCenterGps,
     this.onCenterSeekerGps,
     this.onCenterHiderGps,
@@ -44,7 +47,9 @@ class AreaStatusCard extends StatelessWidget {
   final int validStationCount;
   final bool isFetchingStations;
   final double mapRotationDegrees;
+  final ValueListenable<double>? mapRotationListenable;
   final VoidCallback onResetNorth;
+  final VoidCallback? onFitGameArea;
   final VoidCallback? onCenterGps;
   final VoidCallback? onCenterSeekerGps;
   final VoidCallback? onCenterHiderGps;
@@ -129,9 +134,12 @@ class AreaStatusCard extends StatelessWidget {
             Row(
               children: [
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: gameAreaDefined ? onFitGameArea : null,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
                       ScaledSingleLineText(
                         gameAreaDefined
                             ? '${analysis.remainingAreaSqKm.toStringAsFixed(1)} km² area left (${analysis.remainingPercent.toStringAsFixed(1)}%)'
@@ -241,6 +249,7 @@ class AreaStatusCard extends StatelessWidget {
                       ],
                     ],
                   ),
+                  ),
                 ),
                 const SizedBox(width: 4),
                 if (showSyncButton)
@@ -273,22 +282,42 @@ class AreaStatusCard extends StatelessWidget {
                   ),
                   padding: EdgeInsets.zero,
                   onPressed: onResetNorth,
-                  icon: Transform.rotate(
-                    angle: mapRotationDegrees * math.pi / 180.0,
-                    child: _NorthCompassIcon(
-                      ringColor: mapRotationDegrees.abs() > 0.5
-                          ? (isJetLag
-                              ? JetLagPalette.gold
-                              : theme.colorScheme.primary)
-                          : (isJetLag
-                              ? Colors.white
-                              : theme.colorScheme.onSurfaceVariant),
-                      southColor: (isJetLag
-                              ? Colors.white
-                              : theme.colorScheme.onSurfaceVariant)
-                          .withValues(alpha: 0.45),
-                    ),
-                  ),
+                  icon: mapRotationListenable != null
+                      ? ValueListenableBuilder<double>(
+                          valueListenable: mapRotationListenable!,
+                          builder: (_, deg, _) => Transform.rotate(
+                            angle: deg * math.pi / 180.0,
+                            child: _NorthCompassIcon(
+                              ringColor: deg.abs() > 0.5
+                                  ? (isJetLag
+                                      ? JetLagPalette.gold
+                                      : theme.colorScheme.primary)
+                                  : (isJetLag
+                                      ? Colors.white
+                                      : theme.colorScheme.onSurfaceVariant),
+                              southColor: (isJetLag
+                                      ? Colors.white
+                                      : theme.colorScheme.onSurfaceVariant)
+                                  .withValues(alpha: 0.45),
+                            ),
+                          ),
+                        )
+                      : Transform.rotate(
+                          angle: mapRotationDegrees * math.pi / 180.0,
+                          child: _NorthCompassIcon(
+                            ringColor: mapRotationDegrees.abs() > 0.5
+                                ? (isJetLag
+                                    ? JetLagPalette.gold
+                                    : theme.colorScheme.primary)
+                                : (isJetLag
+                                    ? Colors.white
+                                    : theme.colorScheme.onSurfaceVariant),
+                            southColor: (isJetLag
+                                    ? Colors.white
+                                    : theme.colorScheme.onSurfaceVariant)
+                                .withValues(alpha: 0.45),
+                          ),
+                        ),
                 ),
                 if (showHiderGpsButton && onCenterHiderGps != null)
                   IconButton(

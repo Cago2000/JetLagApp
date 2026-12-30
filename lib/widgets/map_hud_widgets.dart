@@ -753,3 +753,65 @@ class HidingPeriodBanner extends StatelessWidget {
     );
   }
 }
+
+/// Compact status banner displayed over the Map for Seekers while the Hider is
+/// picking their Hiding Zone, letting Seekers stay on the Map and preview
+/// questions instead of being locked on a full-screen blocker page.
+class SelectingHidingZoneBanner extends StatelessWidget {
+  const SelectingHidingZoneBanner({
+    super.key,
+    required this.controller,
+  });
+
+  final GameController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isJetLag = isJetLagHudTheme(theme);
+    final isDark = theme.brightness == Brightness.dark;
+    final accent =
+        isJetLag ? JetLagPalette.activeOrange : Colors.deepOrange.shade700;
+    final fg = (isJetLag || isDark) ? Colors.white : Colors.deepOrange.shade900;
+
+    return Card(
+      key: const Key('selecting_zone_banner'),
+      color: isJetLag
+          ? JetLagPalette.navy
+          : (isDark
+              ? Colors.deepOrange.shade900.withValues(alpha: 0.45)
+              : Colors.orange.shade50),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(
+          color: accent.withValues(alpha: (isJetLag || isDark) ? 0.7 : 0.45),
+          width: 1.2,
+        ),
+      ),
+      elevation: 4,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        child: Row(
+          children: [
+            Icon(
+              Icons.train_rounded,
+              size: 19,
+              color: accent,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: ScaledSingleLineText(
+                'Hider is selecting Hiding Zone…',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: fg,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

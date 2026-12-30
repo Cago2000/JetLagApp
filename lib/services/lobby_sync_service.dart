@@ -599,6 +599,17 @@ class LobbySyncService {
         );
         if (closed) return;
         for (final entry in responses) {
+          if (entry.response.statusCode == 401 ||
+              entry.response.statusCode == 403) {
+            _invalidateRoomMembershipCache(relayBaseUrl, roomCode);
+            final security = firebaseSecurityService;
+            if (security != null) {
+              unawaited(security.getAuthIdToken(forceRefresh: true));
+              unawaited(security.getAppCheckToken(forceRefresh: true));
+            }
+            closeAll();
+            return;
+          }
           if (entry.response.statusCode < 200 ||
               entry.response.statusCode >= 300) {
             closeAll();
@@ -646,8 +657,15 @@ class LobbySyncService {
                   if (!controller.isClosed) {
                     controller.add(const FirebaseRoomStreamEvent.needsPoll());
                   }
-                } else if (currentEvent == 'cancel' ||
-                    currentEvent == 'auth_revoked') {
+                } else if (currentEvent == 'auth_revoked') {
+                  _invalidateRoomMembershipCache(relayBaseUrl, roomCode);
+                  final security = firebaseSecurityService;
+                  if (security != null) {
+                    unawaited(security.getAuthIdToken(forceRefresh: true));
+                    unawaited(security.getAppCheckToken(forceRefresh: true));
+                  }
+                  closeAll();
+                } else if (currentEvent == 'cancel') {
                   closeAll();
                 }
               }
@@ -1293,7 +1311,6 @@ class LobbySyncService {
           'controls',
           'questions',
           'cards',
-          'members',
           'hostUid',
         };
         return decoded.keys.any((k) => liveRoomKeys.contains(k));

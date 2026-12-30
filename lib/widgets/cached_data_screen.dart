@@ -1,11 +1,13 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/cached_region_models.dart';
 import '../models/game_models.dart';
 import '../models/geo_models.dart';
 import '../models/question_models.dart';
+import '../services/app_tile_provider.dart';
 import '../services/lobby_sync_service.dart';
 import '../state/game_controller.dart';
 import 'ui_kit.dart';
@@ -35,6 +37,8 @@ class CachedDataScreen extends StatefulWidget {
 
 class _CachedDataScreenState extends State<CachedDataScreen> {
   GameController get controller => widget.controller;
+  int? _offlineCacheBytes;
+  bool _clearingOfflineCache = false;
 
   @override
   void initState() {
@@ -42,7 +46,14 @@ class _CachedDataScreenState extends State<CachedDataScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(controller.syncActiveLobbiesWithFirebase());
+      unawaited(_refreshOfflineCacheBytes());
     });
+  }
+
+  Future<void> _refreshOfflineCacheBytes() async {
+    final bytes = await controller.offlineDiskCacheBytes();
+    if (!mounted) return;
+    setState(() => _offlineCacheBytes = bytes);
   }
 
   Future<bool> _confirmAction(
@@ -124,6 +135,31 @@ class _CachedDataScreenState extends State<CachedDataScreen> {
                         onPromptEdit: _promptEditItem,
                       ),
                     ],
+                  const SizedBox(height: 12),
+                  _OfflineStorageCard(
+                    bytes: _offlineCacheBytes,
+                    isClearing: _clearingOfflineCache,
+                    isJetLag: isJetLag,
+                    onClear: () async {
+                      final ok = await _confirmAction(
+                        themedCtx,
+                        title: 'Clear Map Tiles & HTTP Cache?',
+                        message:
+                            'Clears downloaded map tiles and raw Overpass/Nominatim HTTP responses. Your saved Cached Regions stay intact.',
+                        confirmLabel: 'Clear Cache',
+                      );
+                      if (!ok || !mounted) return;
+                      setState(() => _clearingOfflineCache = true);
+                      await controller.clearOfflineHttpAndTileCaches();
+                      await _refreshOfflineCacheBytes();
+                      if (!mounted || !themedCtx.mounted) return;
+                      setState(() => _clearingOfflineCache = false);
+                      showAppSnackBar(
+                        themedCtx,
+                        'Offline map tiles & HTTP cache cleared.',
+                      );
+                    },
+                  ),
                 ],
               ),
             ),
@@ -141,11 +177,12 @@ class _CachedDataScreenState extends State<CachedDataScreen> {
                           themedCtx,
                           title: 'Clear All Cached Data?',
                           message:
-                              'This will remove all cached regions, stations, districts, landmarks, elevation grids, and offline HTTP caches.',
+                              'This will remove all cached regions, stations, districts, landmarks, elevation grids, map tiles, and offline HTTP caches.',
                           confirmLabel: 'Clear All',
                         );
                         if (!ok || !themedCtx.mounted) return;
                         await controller.clearAllCachedData();
+                        await _refreshOfflineCacheBytes();
                         if (!themedCtx.mounted) return;
                         showAppSnackBar(
                           themedCtx,
@@ -166,6 +203,80 @@ class _CachedDataScreenState extends State<CachedDataScreen> {
               )
             : buildBody(context);
       },
+    );
+  }
+}
+
+class _OfflineStorageCard extends StatelessWidget {
+  const _OfflineStorageCard({
+    required this.bytes,
+    required this.isClearing,
+    required this.isJetLag,
+    required this.onClear,
+  });
+
+  final int? bytes;
+  final bool isClearing;
+  final bool isJetLag;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final accent = isJetLag ? Colors.white : cs.primary;
+    final subtitleStyle = theme.textTheme.bodySmall?.copyWith(
+      color: isJetLag ? const Color(0xFFD1D5DB) : cs.onSurfaceVariant,
+    );
+    final sizeLabel = bytes == null ? 'Checking…' : formatByteCount(bytes!);
+
+    return Card(
+      key: const Key('offline_storage_cache_card'),
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            Icon(Icons.layers_outlined, color: accent),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Map Tiles & API Cache',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: isJetLag ? Colors.white : null,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Offline tiles & queries: $sizeLabel',
+                    style: subtitleStyle,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(
+              key: const Key('clear_offline_tile_cache_btn'),
+              onPressed: (isClearing || (bytes ?? 0) == 0) ? null : onClear,
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+              ),
+              child: isClearing
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Text('Clear'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -262,8 +373,28 @@ class _ActiveLobbiesCard extends StatelessWidget {
                 _ActiveLobbyTile(
                   lobbyGame: activeLobbies[i],
                   isMostRecent: i == 0,
+                  isActiveGame: activeLobbies[i].id == controller.activeGame.id,
                   isJetLag: isJetLag,
                   dangerColor: dangerColor,
+                  onOpen: activeLobbies[i].id == controller.activeGame.id
+                      ? null
+                      : () async {
+                          appHapticSelection();
+                          await controller.switchGame(activeLobbies[i].id);
+                          if (context.mounted && Navigator.of(context).canPop()) {
+                            Navigator.of(context).pop();
+                          }
+                        },
+                  onCopyCode: () async {
+                    final code = LobbySyncService.normalizeRoomCode(
+                      activeLobbies[i].lobby.roomCode,
+                    );
+                    await Clipboard.setData(ClipboardData(text: code));
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Copied room code $code')),
+                    );
+                  },
                   onLeave: () async {
                     final game = activeLobbies[i];
                     final code =
@@ -290,16 +421,22 @@ class _ActiveLobbyTile extends StatelessWidget {
   const _ActiveLobbyTile({
     required this.lobbyGame,
     required this.isMostRecent,
+    required this.isActiveGame,
     required this.isJetLag,
     required this.dangerColor,
+    required this.onCopyCode,
     required this.onLeave,
+    this.onOpen,
   });
 
   final JetLagGame lobbyGame;
   final bool isMostRecent;
+  final bool isActiveGame;
   final bool isJetLag;
   final Color dangerColor;
+  final VoidCallback onCopyCode;
   final VoidCallback onLeave;
+  final VoidCallback? onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -386,7 +523,33 @@ class _ActiveLobbyTile extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 4),
+          IconButton(
+            key: Key('copy_lobby_code_$code'),
+            tooltip: 'Copy room code',
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+            padding: EdgeInsets.zero,
+            onPressed: onCopyCode,
+            icon: Icon(
+              Icons.copy,
+              size: 16,
+              color: isJetLag ? Colors.white70 : cs.onSurfaceVariant,
+            ),
+          ),
+          if (!isActiveGame && onOpen != null) ...[
+            const SizedBox(width: 4),
+            OutlinedButton(
+              key: Key('open_lobby_$code'),
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              ),
+              onPressed: onOpen,
+              child: const Text('Open'),
+            ),
+          ],
+          const SizedBox(width: 6),
           OutlinedButton.icon(
             style: OutlinedButton.styleFrom(
               foregroundColor: dangerColor,

@@ -14,24 +14,36 @@ export '../models/geo_models.dart' show LandmarkPin;
 
 /// Result returned when fetching landmarks for a Measuring category.
 class LandmarkFetchResult {
-  const LandmarkFetchResult.success(this.landmarks) : errorMessage = null;
+  const LandmarkFetchResult.success(
+    this.landmarks, {
+    this.fromCache = false,
+  }) : errorMessage = null;
 
-  const LandmarkFetchResult.failure(this.errorMessage) : landmarks = const [];
+  const LandmarkFetchResult.failure(this.errorMessage)
+      : landmarks = const [],
+        fromCache = false;
 
   final List<LandmarkPin> landmarks;
   final String? errorMessage;
+  final bool fromCache;
 
   bool get isSuccess => errorMessage == null;
 }
 
 /// Result returned when fetching coastlines, lakes, and major rivers via Overpass.
 class WaterFetchResult {
-  const WaterFetchResult.success(this.features) : errorMessage = null;
+  const WaterFetchResult.success(
+    this.features, {
+    this.fromCache = false,
+  }) : errorMessage = null;
 
-  const WaterFetchResult.failure(this.errorMessage) : features = const [];
+  const WaterFetchResult.failure(this.errorMessage)
+      : features = const [],
+        fromCache = false;
 
   final List<WaterFeature> features;
   final String? errorMessage;
+  final bool fromCache;
 
   bool get isSuccess => errorMessage == null;
 }
@@ -186,6 +198,7 @@ class LandmarkSearchService {
     final collected = <LandmarkPin>[];
     String? lastError;
     var anyNominatimSuccess = false;
+    var allNominatimSucceeded = queries.isNotEmpty && boxes.isNotEmpty;
     var allNominatimFromCache = queries.isNotEmpty && boxes.isNotEmpty;
 
     var requestCount = 0;
@@ -208,6 +221,7 @@ class LandmarkSearchService {
           anyNominatimSuccess = true;
           collected.addAll(res.landmarks);
         } else {
+          allNominatimSucceeded = false;
           lastError = res.errorMessage;
         }
       }
@@ -219,15 +233,18 @@ class LandmarkSearchService {
       sortOrigin: sortOrigin,
     );
     if (filteredNominatim.isNotEmpty) {
-      return LandmarkFetchResult.success(filteredNominatim);
+      return LandmarkFetchResult.success(
+        filteredNominatim,
+        fromCache: allNominatimFromCache,
+      );
     }
 
     final emptyKey = _emptyLookupKey(category, boxes, customQuery);
-    if (anyNominatimSuccess &&
+    if (allNominatimSucceeded &&
         allNominatimFromCache &&
         _emptyResultCache != null &&
         await _emptyResultCache.get(emptyKey) != null) {
-      return const LandmarkFetchResult.success([]);
+      return const LandmarkFetchResult.success([], fromCache: true);
     }
 
     // Overpass node fallback if Nominatim failed or returned empty
@@ -247,25 +264,35 @@ class LandmarkSearchService {
           sortOrigin: sortOrigin,
         );
         if (filteredOv.isNotEmpty) {
-          return LandmarkFetchResult.success(filteredOv);
+          return LandmarkFetchResult.success(
+            filteredOv,
+            fromCache: allNominatimFromCache && ovRes.fromCache,
+          );
         }
-        if (_emptyResultCache != null) {
+        if (allNominatimSucceeded && _emptyResultCache != null) {
           await _emptyResultCache.put(emptyKey, utf8.encode('empty'));
         }
-        return const LandmarkFetchResult.success([]);
+        return LandmarkFetchResult.success(
+          const [],
+          fromCache: allNominatimFromCache && ovRes.fromCache,
+        );
       } else {
         lastError ??= ovRes.errorMessage;
       }
     }
 
-    // If Nominatim succeeded cleanly (HTTP 200) and found 0 matching landmarks
-    // in the region, treat an Overpass fallback failure (e.g. HTTP 504) as
-    // "no landmarks in region" rather than failing repeatedly.
-    if (anyNominatimSuccess) {
+    // Only treat an Overpass outage as an empty success (and cache empty) when
+    // EVERY Nominatim query succeeded cleanly; partial Nominatim failures
+    // (e.g. HTTP 429 on 1 of 2 boxes) must surface an error instead of
+    // poisoning the 30-day cache.
+    if (allNominatimSucceeded && anyNominatimSuccess) {
       if (_emptyResultCache != null) {
         await _emptyResultCache.put(emptyKey, utf8.encode('empty'));
       }
-      return const LandmarkFetchResult.success([]);
+      return LandmarkFetchResult.success(
+        const [],
+        fromCache: allNominatimFromCache,
+      );
     }
 
     if (collected.isNotEmpty || lastError == null) {
@@ -395,6 +422,15 @@ class LandmarkSearchService {
           lastError = 'Unexpected Overpass fallback response.';
           continue;
         }
+        if (decoded['error'] != null) {
+          lastError = 'Overpass fallback error: ${decoded['error']}';
+          continue;
+        }
+        final remark = decoded['remark'];
+        if (remark is String && remark.toLowerCase().contains('error')) {
+          lastError = 'Overpass fallback timed out: $remark';
+          continue;
+        }
         final elements = decoded['elements'] as List<dynamic>? ?? const [];
         final pins = <LandmarkPin>[];
         var unnamedIdx = 1;
@@ -414,7 +450,10 @@ class LandmarkSearchService {
             ),
           );
         }
-        return LandmarkFetchResult.success(pins);
+        return LandmarkFetchResult.success(
+          pins,
+          fromCache: response.headers['x-api-cache'] == 'hit',
+        );
       } catch (e) {
         lastError = 'Overpass fallback failed: $e';
       }
@@ -650,11 +689,23 @@ class LandmarkSearchService {
           lastError = 'Unexpected Overpass response for water bodies.';
           continue;
         }
+        if (decoded['error'] != null) {
+          lastError = 'Overpass water query error: ${decoded['error']}';
+          continue;
+        }
+        final remark = decoded['remark'];
+        if (remark is String && remark.toLowerCase().contains('error')) {
+          lastError = 'Overpass water query timed out: $remark';
+          continue;
+        }
         final features = parseOverpassWaterResponse(
           decoded,
           regionPolygons: validPolygons,
         );
-        return WaterFetchResult.success(features);
+        return WaterFetchResult.success(
+          features,
+          fromCache: response.headers['x-api-cache'] == 'hit',
+        );
       } catch (e) {
         lastError = 'Could not load bodies of water: $e';
       }
@@ -674,7 +725,42 @@ class LandmarkSearchService {
     final elements = decoded['elements'];
     if (elements is! List<dynamic>) return const [];
 
+    final validRegionPolys =
+        regionPolygons.where((p) => p.length >= 3).toList();
+    final regionBoxes = [
+      for (final ring in validRegionPolys)
+        MapGeometryEngine.boundingBox(ring),
+    ];
     final groupedByName = <String, ({String name, List<List<GeoPoint>> lines})>{};
+
+    bool touchesRegion(List<GeoPoint> line) {
+      if (validRegionPolys.isEmpty) return true;
+      // Fast padded bbox reject first (~300m margin for coastlines/border rivers).
+      const padDeg = 0.003;
+      for (final p in line) {
+        for (var i = 0; i < validRegionPolys.length; i++) {
+          final b = regionBoxes[i];
+          if (b != null &&
+              (p.latitude < b.minLat - padDeg ||
+                  p.latitude > b.maxLat + padDeg ||
+                  p.longitude < b.minLng - padDeg ||
+                  p.longitude > b.maxLng + padDeg)) {
+            continue;
+          }
+          final ring = validRegionPolys[i];
+          if (MapGeometryEngine.isPointInRing(p, ring)) {
+            return true;
+          }
+          // Allow coastlines / border rivers closely hugging the region boundary.
+          for (final v in ring) {
+            if (GeoMath.haversineMeters(p, v) <= 250.0) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    }
 
     void addLine(String name, List<GeoPoint> rawLine, {required bool isWaterPolygon}) {
       if (rawLine.length < 2) return;
@@ -690,6 +776,7 @@ class LandmarkSearchService {
         maxPoints: 48,
       );
       if (simplified.length < 2) return;
+      if (!touchesRegion(simplified)) return;
 
       final key = name.toLowerCase().trim();
       final bucket = groupedByName.putIfAbsent(

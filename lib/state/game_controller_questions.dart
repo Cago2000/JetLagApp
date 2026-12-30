@@ -197,7 +197,7 @@ mixin _GameControllerQuestions on _GameControllerBase {
     final GpsAreaStatus status;
     if (polygons.isEmpty) {
       status = GpsAreaStatus.noArea;
-    } else if (MapGeometryEngine.isPointInValidRegion(point, _analysis)) {
+    } else if (MapGeometryEngine.isPointInValidRegion(point, analysis)) {
       status = GpsAreaStatus.remaining;
     } else if (polygons.any(
       (ring) => ring.length >= 3 && MapGeometryEngine.isPointInRing(point, ring),
@@ -229,19 +229,22 @@ mixin _GameControllerQuestions on _GameControllerBase {
     GpsLocationInfo base, {
     bool reverseGeocode = true,
   }) async {
-    String? city = base.city;
-    String? district = base.district;
-    if (reverseGeocode && (city == null || district == null)) {
-      final rev = await _regionSearchService.reverseGeocode(base.position);
-      city ??= rev?.city;
-      district ??= rev?.district;
-    }
-    double? elevation = base.elevationMeters;
-    elevation ??= await _elevationService.fetchSingleElevation(base.position);
+    final needGeo =
+        reverseGeocode && (base.city == null || base.district == null);
+    final needElev = base.elevationMeters == null;
+    if (!needGeo && !needElev) return base;
+
+    final geoFuture = needGeo
+        ? _regionSearchService.reverseGeocode(base.position)
+        : Future<({String? city, String? district})?>.value(null);
+    final elevFuture = needElev
+        ? _elevationService.fetchSingleElevation(base.position)
+        : Future<double?>.value(base.elevationMeters);
+    final (rev, elev) = await (geoFuture, elevFuture).wait;
     return base.copyWith(
-      city: city,
-      district: district,
-      elevationMeters: elevation,
+      city: base.city ?? rev?.city,
+      district: base.district ?? rev?.district,
+      elevationMeters: base.elevationMeters ?? elev,
     );
   }
 

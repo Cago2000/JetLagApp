@@ -8,6 +8,7 @@ import '../models/question_models.dart';
 import '../models/station_models.dart';
 import '../services/landmark_search_service.dart';
 import '../state/game_controller.dart';
+import 'app_osm_tile_layer.dart';
 import 'custom_questions_screen.dart';
 import 'debug_menu_sheet.dart';
 import 'fast_map_layers.dart';
@@ -563,12 +564,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                   },
                                 ),
                                 children: [
-                                  TileLayer(
-                                    urlTemplate:
-                                        'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                                    userAgentPackageName:
-                                        'com.example.jetlag_app',
-                                  ),
+                                  const AppOsmTileLayer(),
                                   FastRegionOverlayLayer(
                                     cityRegions: regionsSrc,
                                     fallbackPolygons: polysSrc,
@@ -698,6 +694,15 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                               fillColor: fieldFill,
                               border: const OutlineInputBorder(),
                               isDense: true,
+                              errorText: () {
+                                final raw =
+                                    _customHidingMinController.text.trim();
+                                if (raw.isEmpty) return 'Min 1 min';
+                                final p = int.tryParse(raw);
+                                return (p == null || p < 1)
+                                    ? 'Min 1 min'
+                                    : null;
+                              }(),
                               contentPadding: const EdgeInsets.symmetric(
                                 horizontal: 10,
                                 vertical: 12,
@@ -710,6 +715,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                   hidingMinutes: parsed,
                                 );
                               }
+                              setState(() {});
                             },
                           ),
                         ),
@@ -731,6 +737,18 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                               fillColor: fieldFill,
                               border: const OutlineInputBorder(),
                               isDense: true,
+                              errorText: () {
+                                final raw = _customZoneRadiusMetersController
+                                    .text
+                                    .trim();
+                                if (raw.isEmpty) return 'Min 50 m';
+                                final p = double.tryParse(
+                                  raw.replaceAll(',', '.'),
+                                );
+                                return (p == null || p < 50)
+                                    ? 'Min 50 m'
+                                    : null;
+                              }(),
                               contentPadding: const EdgeInsets.symmetric(
                                 horizontal: 10,
                                 vertical: 12,
@@ -745,6 +763,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                   hidingZoneRadiusMeters: parsed,
                                 );
                               }
+                              setState(() {});
                             },
                           ),
                         ),
@@ -1304,8 +1323,20 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                               const SizedBox(width: 8),
                               IconButton(
                                 tooltip: 'Clear loaded region data',
-                                onPressed:
-                                    widget.controller.clearAllLoadedRegionData,
+                                onPressed: () async {
+                                  final confirmed = await showConfirmDialog(
+                                    context: pageCtx,
+                                    title: 'Clear loaded region data?',
+                                    message:
+                                        'This removes loaded stations, districts, landmarks, water, rail lines, and sea-level data from this game setup.',
+                                    confirmLabel: 'Clear Data',
+                                    isDestructive: true,
+                                  );
+                                  if (confirmed) {
+                                    await widget.controller
+                                        .clearAllLoadedRegionData();
+                                  }
+                                },
                                 icon: const Icon(Icons.delete_outline),
                               ),
                             ],

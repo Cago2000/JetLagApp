@@ -358,12 +358,22 @@ mixin _GameControllerCache on _GameControllerBase {
     notifyListeners();
   }
 
+  Future<int> offlineDiskCacheBytes() => totalOfflineCacheBytes(
+        apiCache: _apiCache,
+      );
+
+  Future<void> clearOfflineHttpAndTileCaches() async {
+    await _apiCache.clearAll();
+    await AppMapCachingProvider.shared.clearAll();
+  }
+
   Future<void> clearAllCachedData() async {
     _cachedRegions.clear();
     _loadedEmptyRegionAspects.clear();
     notifyListeners();
     await _storage.saveCachedRegions(const []);
     await _apiCache.clearAll();
+    await AppMapCachingProvider.shared.clearAll();
     if (!isSetupLocked && _activeGame.hasGameArea) {
       final hadCities = _activeGame.cities.isNotEmpty;
       await _updateActiveGame(

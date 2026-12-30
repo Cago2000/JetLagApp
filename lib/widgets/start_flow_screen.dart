@@ -747,6 +747,48 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                                     counterText: '',
                                     prefixIcon:
                                         const Icon(Icons.vpn_key_outlined),
+                                    suffixIcon: _joinCodeController.text
+                                            .trim()
+                                            .isNotEmpty
+                                        ? IconButton(
+                                            tooltip: 'Clear room code',
+                                            icon: const Icon(
+                                              Icons.close,
+                                              size: 18,
+                                            ),
+                                            onPressed: () {
+                                              _joinCodeController.clear();
+                                              setState(() {});
+                                            },
+                                          )
+                                        : IconButton(
+                                            key: const Key(
+                                              'join_paste_code_btn',
+                                            ),
+                                            tooltip: 'Paste code or invite link',
+                                            icon: const Icon(
+                                              Icons.content_paste,
+                                              size: 18,
+                                            ),
+                                            onPressed: () async {
+                                              final data =
+                                                  await Clipboard.getData(
+                                                Clipboard.kTextPlain,
+                                              );
+                                              final pasted =
+                                                  data?.text?.trim() ?? '';
+                                              if (pasted.isEmpty || !mounted) {
+                                                return;
+                                              }
+                                              appHapticSelection();
+                                              _joinCodeController.text = pasted;
+                                              _joinCodeController.selection =
+                                                  TextSelection.collapsed(
+                                                offset: pasted.length,
+                                              );
+                                              setState(() {});
+                                            },
+                                          ),
                                     filled: isJetLag,
                                     fillColor: isJetLag
                                         ? JetLagPalette.navyElevated
@@ -754,6 +796,7 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                                     border: const OutlineInputBorder(),
                                     isDense: true,
                                   ),
+                                  onChanged: (_) => setState(() {}),
                                   onSubmitted: (_) => _joinAndEnterLobby(),
                                 ),
                                 const SizedBox(height: 10),
@@ -1041,6 +1084,39 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (isHost && !widget.controller.canHostStartGame) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.info_outline,
+                            size: 14,
+                            color: isJetLag ||
+                                    theme.brightness == Brightness.dark
+                                ? Colors.amber.shade200
+                                : Colors.amber.shade900,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              'Assign at least 1 player to the Hider Team to start.',
+                              key: const Key('lobby_need_hider_hint'),
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: isJetLag ||
+                                        theme.brightness == Brightness.dark
+                                    ? Colors.amber.shade200
+                                    : Colors.amber.shade900,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   if (isHost &&
                       (game.roundHistory.isNotEmpty || game.roundNumber > 1))
                     Row(
