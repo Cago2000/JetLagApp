@@ -67,6 +67,20 @@ class SeaLevelOverlayLayer extends StatefulWidget {
   State<SeaLevelOverlayLayer> createState() => _SeaLevelOverlayLayerState();
 }
 
+Future<({Uint8List pixels, int width, int height})?> _rasterizeSeaLevel(
+  ElevationGrid grid,
+  List<List<GeoPoint>> areaPolygons,
+) {
+  if (kIsWeb) {
+    return Future.value(
+      _SeaLevelOverlayLayerState._buildRgbaPixels(grid, areaPolygons),
+    );
+  }
+  return Isolate.run(
+    () => _SeaLevelOverlayLayerState._buildRgbaPixels(grid, areaPolygons),
+  );
+}
+
 class _SeaLevelOverlayLayerState extends State<SeaLevelOverlayLayer> {
   static const int _maxImageDim = 256;
 
@@ -119,11 +133,7 @@ class _SeaLevelOverlayLayerState extends State<SeaLevelOverlayLayer> {
 
   Future<void> _render() async {
     final generation = ++_generation;
-    final grid = widget.grid;
-    final areaPolygons = widget.areaPolygons;
-    final raster = kIsWeb
-        ? _buildRgbaPixels(grid, areaPolygons)
-        : await Isolate.run(() => _buildRgbaPixels(grid, areaPolygons));
+    final raster = await _rasterizeSeaLevel(widget.grid, widget.areaPolygons);
     if (!mounted || generation != _generation || raster == null) return;
 
     final completer = Completer<ui.Image>();
