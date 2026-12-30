@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +16,7 @@ import 'package:jetlag_app/services/game_storage_service.dart';
 import 'package:jetlag_app/services/landmark_search_service.dart';
 import 'package:jetlag_app/services/lobby_sync_models.dart';
 import 'package:jetlag_app/services/lobby_sync_service.dart';
+import 'package:jetlag_app/services/local_notification_service.dart';
 import 'package:jetlag_app/services/location_service.dart';
 import 'package:jetlag_app/services/region_search_service.dart';
 import 'package:jetlag_app/state/game_controller.dart';
@@ -23,6 +25,7 @@ import 'package:jetlag_app/widgets/game_podium_screen.dart';
 import 'package:jetlag_app/widgets/hiding_zone_select_screen.dart';
 import 'package:jetlag_app/widgets/question_history_tab.dart';
 import 'package:jetlag_app/widgets/question_pin_info_popup.dart';
+import 'package:jetlag_app/widgets/question_sheets/question_sheet_common.dart';
 import 'package:jetlag_app/widgets/round_time_bonus_screen.dart';
 import 'package:jetlag_app/widgets/start_flow_screen.dart';
 import 'package:jetlag_app/widgets/station_sheet.dart';
@@ -698,6 +701,211 @@ void main() {
 
       controller.dispose();
       multiCtrl.dispose();
+    });
+
+    test(
+        'Compacted undoQuestionHistory persists without duplicated border polygons and hydrates on undo after reload',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final store = GameStorageService();
+      final controller = GameController(
+        storage: store,
+        locationService: _FixedLocationService(const GeoPoint(51.4556, 7.0116)),
+      );
+      await controller.initialize();
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(51.4556, 7.0116),
+        3000,
+      );
+      await controller.addMeasuringQuestion(
+        seekerPosition: const GeoPoint(51.4556, 7.0116),
+        landmarks: const [],
+        borderPolygons: controller.activeGame.effectiveRegionPolygons,
+        category: MeasuringCategory.border,
+        isCloser: true,
+      );
+      final qId = controller.activeGame.questions.first.id;
+      await controller.removeQuestion(qId);
+      expect(controller.activeGame.questions, isEmpty);
+
+      // Verify raw persisted JSON compacted borderPolygons in undoQuestionHistory
+      final loaded = await store.loadAll();
+      final savedGame = loaded.games.first;
+      expect(savedGame.undoQuestionHistory, isNotEmpty);
+      final savedUndoQ = savedGame.undoQuestionHistory.last.first as MeasuringQuestion;
+      expect(savedUndoQ.borderPolygons, isEmpty);
+
+      // Reload fresh controller and undo -> borderPolygons re-hydrate cleanly!
+      final reloaded = GameController(
+        storage: store,
+        locationService: _FixedLocationService(const GeoPoint(51.4556, 7.0116)),
+      );
+      await reloaded.initialize();
+      await reloaded.undoLastQuestion();
+      expect(reloaded.activeGame.questions, hasLength(1));
+      final restored = reloaded.activeGame.questions.first as MeasuringQuestion;
+      expect(restored.borderPolygons, isNotEmpty);
+
+      controller.dispose();
+      reloaded.dispose();
+    });
+
+    test(
+        'resolveLocationInfo runs reverseGeocode and fetchSingleElevation concurrently and headless analysis computes lazily',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final geoStarted = Completer<void>();
+      final elevStarted = Completer<void>();
+      final releaseBoth = Completer<void>();
+
+      final geoClient = MockClient((req) async {
+        if (!geoStarted.isCompleted) geoStarted.complete();
+        await releaseBoth.future;
+        return http.Response(
+          jsonEncode({
+            'address': {
+              'city': 'Essen',
+              'suburb': 'Altendorf',
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+      final elevClient = MockClient((req) async {
+        if (!elevStarted.isCompleted) elevStarted.complete();
+        await releaseBoth.future;
+        if (req.url.host.contains('open-meteo')) {
+          return http.Response(
+            jsonEncode({'elevation': [116.0]}),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        return http.Response('', 500);
+      });
+
+      final controller = GameController(
+        isHeadlessBackground: true,
+        locationService: _FixedLocationService(const GeoPoint(51.4556, 7.0116)),
+        regionSearchService: RegionSearchService(client: geoClient),
+        elevationService: ElevationService(client: elevClient),
+      );
+      await controller.initialize();
+      await controller.setPresetCircleGameArea(
+        const GeoPoint(51.4556, 7.0116),
+        3000,
+      );
+
+      // Headless analysis computes lazily on first read
+      expect(controller.analysis.totalAreaSqKm, greaterThan(0));
+
+      final base = controller.localLocationInfo(const GeoPoint(51.4556, 7.0116));
+      final resolvedFuture = controller.resolveLocationInfo(base);
+
+      // Both requests must be started BEFORE either one completes (proves concurrency!)
+      await Future.wait([geoStarted.future, elevStarted.future]).timeout(
+        const Duration(seconds: 2),
+      );
+      releaseBoth.complete();
+
+      final resolved = await resolvedFuture;
+      expect(resolved.city, 'Essen');
+      expect(resolved.district, 'Altendorf');
+      expect(resolved.elevationMeters, closeTo(116.0, 0.1));
+
+      controller.dispose();
+    });
+
+    test(
+        'onAppPaused/onAppResumed and handleNotificationAction dismiss veto, cleared curse, and endgame alerts cleanly',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = GameController(
+        locationService: _FixedLocationService(const GeoPoint(51.4556, 7.0116)),
+        notificationService: LocalNotificationService(
+          requestPermissionOnInit: false,
+        ),
+      );
+      await controller.initialize();
+
+      // Pause/resume lifecycle runs cleanly without throwing
+      controller.onAppPaused();
+      controller.onAppResumed();
+
+      // Dismiss notification actions
+      expect(
+        await controller.handleNotificationAction(
+          payload: 'vetoed:q-123',
+          actionId: LocalNotificationService.dismissVetoActionId,
+        ),
+        isTrue,
+      );
+      expect(
+        await controller.handleNotificationAction(
+          payload: 'cleared:c-456',
+          actionId: LocalNotificationService.dismissVetoActionId,
+        ),
+        isTrue,
+      );
+      expect(
+        await controller.handleNotificationAction(
+          payload: 'endgame:start|evt-789|Essen Hbf',
+          actionId: LocalNotificationService.dismissVetoActionId,
+        ),
+        isTrue,
+      );
+      expect(
+        await controller.handleNotificationAction(
+          payload: null,
+          actionId: LocalNotificationService.dismissVetoActionId,
+        ),
+        isFalse,
+      );
+
+      controller.dispose();
+    });
+
+    testWidgets(
+        'QuestionOptionPickerField disables non-selectable items and displays disabled subtitle',
+        (WidgetTester tester) async {
+      String selected = 'Alpha';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (ctx, setState) => QuestionOptionPickerField<String>(
+                labelText: 'Category',
+                sheetTitle: 'Select Category',
+                sheetIcon: Icons.hub,
+                value: selected,
+                items: const ['Alpha', 'Beta', 'Gamma'],
+                displayLabel: selected,
+                itemLabelBuilder: (s) => s,
+                itemEnabledBuilder: (s) => s != 'Beta',
+                itemSubtitleBuilder: (s) => s == 'Beta' ? 'None in range' : null,
+                onSelected: (v) => setState(() => selected = v),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Alpha'));
+      await tester.pumpAndSettle();
+      expect(find.text('None in range'), findsOneWidget);
+
+      // Tapping disabled item does not close sheet or change selection
+      await tester.tap(find.text('Beta'));
+      await tester.pumpAndSettle();
+      expect(selected, 'Alpha');
+      expect(find.text('Select Category'), findsOneWidget);
+
+      // Tapping enabled item selects it and closes sheet
+      await tester.tap(find.text('Gamma'));
+      await tester.pumpAndSettle();
+      expect(selected, 'Gamma');
+      expect(find.text('Select Category'), findsNothing);
     });
   });
 }

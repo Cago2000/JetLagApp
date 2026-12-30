@@ -156,6 +156,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   String? _draftHostGameId;
   String? _draftJoinGameId;
   RegionAnalysis _analysis = const RegionAnalysis.empty();
+  bool _analysisDirty = false;
 
   bool _isInitialized = false;
   bool _isDisposed = false;
@@ -420,7 +421,12 @@ abstract class _GameControllerBase extends ChangeNotifier {
   bool get isSetupLocked => _activeGame.isSetupComplete;
   GamePhase get phase => _activeGame.phase;
   int get roundNumber => _activeGame.roundNumber;
-  RegionAnalysis get analysis => _analysis;
+  RegionAnalysis get analysis {
+    if (_analysisDirty) {
+      _recomputeRegionNow();
+    }
+    return _analysis;
+  }
 
   bool get isLocating => _isLocating;
   bool get isBackgroundTrackingActive => _locationStreamSub != null;
@@ -1376,11 +1382,12 @@ abstract class _GameControllerBase extends ChangeNotifier {
   List<TrainStation> get activeStations => _activeGame.activeStations;
 
   Set<String> _ensureValidStationIds() {
+    final currentAnalysis = analysis;
     final stations = activeStations;
     final radiusMeters = _activeGame.effectiveHidingZoneRadiusMeters;
     final endgame = effectiveEndgameStationForMap;
     if (_cachedValidStationIds != null &&
-        identical(_cachedValidStationAnalysis, _analysis) &&
+        identical(_cachedValidStationAnalysis, currentAnalysis) &&
         identical(_cachedValidStationList, stations) &&
         _cachedValidStationRadiusMeters == radiusMeters &&
         _cachedValidStationEndgame == endgame) {
@@ -1397,14 +1404,14 @@ abstract class _GameControllerBase extends ChangeNotifier {
       if (MapGeometryEngine.isCircleIntersectingValidRegion(
         s.location,
         radiusMeters,
-        _analysis,
+        currentAnalysis,
       )) {
         valid.add(s.id);
       }
     }
     _cachedValidStationIds = valid;
     _cachedActiveStationIds = allActiveIds;
-    _cachedValidStationAnalysis = _analysis;
+    _cachedValidStationAnalysis = currentAnalysis;
     _cachedValidStationList = stations;
     _cachedValidStationRadiusMeters = radiusMeters;
     _cachedValidStationEndgame = endgame;
@@ -1425,13 +1432,13 @@ abstract class _GameControllerBase extends ChangeNotifier {
     return MapGeometryEngine.isCircleIntersectingValidRegion(
       station.location,
       _activeGame.effectiveHidingZoneRadiusMeters,
-      _analysis,
+      analysis,
     );
   }
 
   bool isStationPointInValidRegion(TrainStation station) {
     if (!_activeGame.hasGameArea) return true;
-    return MapGeometryEngine.isPointInValidRegion(station.location, _analysis);
+    return MapGeometryEngine.isPointInValidRegion(station.location, analysis);
   }
 
   int get effectiveRunElapsedSeconds =>
@@ -1948,6 +1955,15 @@ abstract class _GameControllerBase extends ChangeNotifier {
   }
 
   void _recomputeRegion() {
+    if (isHeadlessBackground) {
+      _analysisDirty = true;
+      return;
+    }
+    _recomputeRegionNow();
+  }
+
+  void _recomputeRegionNow() {
+    _analysisDirty = false;
     try {
       _analysis = MapGeometryEngine.analyze(
         gameAreaOuter: _activeGame.gameAreaPoints,
@@ -2248,9 +2264,26 @@ abstract class _GameControllerBase extends ChangeNotifier {
     _hasUnpersistedGpsUpdate = false;
     final persistedActiveId = _stashedRunningGameId ?? _activeGame.id;
     final omittedDraftId = _draftHostGameId ?? _draftJoinGameId;
-    final persistedGames = omittedDraftId == null
+    final rawPersistedGames = omittedDraftId == null
         ? _games
         : _games.where((g) => g.id != omittedDraftId).toList();
+    // Compact bulky duplicated geometry inside undo/redo history snapshots
+    // before writing to SharedPreferences; undo/redo re-hydrates from the game.
+    final persistedGames = [
+      for (final g in rawPersistedGames)
+        (g.undoQuestionHistory.isEmpty && g.redoQuestionHistory.isEmpty)
+            ? g
+            : g.copyWith(
+                undoQuestionHistory: [
+                  for (final snap in g.undoQuestionHistory)
+                    LobbySyncService.compactQuestionsForSync(snap, g),
+                ],
+                redoQuestionHistory: [
+                  for (final snap in g.redoQuestionHistory)
+                    LobbySyncService.compactQuestionsForSync(snap, g),
+                ],
+              ),
+    ];
     await _storage.saveAll(persistedGames, persistedActiveId);
   }
 }

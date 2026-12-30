@@ -2001,7 +2001,10 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     if (_activeGame.role == PlayerRole.hider) return;
     final undo = _activeGame.undoQuestionHistory;
     if (undo.isNotEmpty) {
-      final restored = undo.last;
+      final restored = LobbySyncService.hydrateQuestionsFromGame(
+        undo.last,
+        _activeGame,
+      );
       final nextUndo = undo.sublist(0, undo.length - 1);
       final nextRedo = _pushBoundedHistory(
         _activeGame.redoQuestionHistory,
@@ -2032,7 +2035,10 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     if (_activeGame.role == PlayerRole.hider) return;
     final redo = _activeGame.redoQuestionHistory;
     if (redo.isEmpty) return;
-    final restored = redo.last;
+    final restored = LobbySyncService.hydrateQuestionsFromGame(
+      redo.last,
+      _activeGame,
+    );
     final nextRedo = redo.sublist(0, redo.length - 1);
     final nextUndo = _pushBoundedHistory(
       _activeGame.undoQuestionHistory,

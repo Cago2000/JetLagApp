@@ -598,6 +598,7 @@ class QuestionOptionPickerField<T> extends StatelessWidget {
     required this.itemLabelBuilder,
     required this.onSelected,
     this.itemSubtitleBuilder,
+    this.itemEnabledBuilder,
     this.searchable,
     this.searchHintText = 'Search...',
     this.isEmpty = false,
@@ -613,6 +614,7 @@ class QuestionOptionPickerField<T> extends StatelessWidget {
   final String displayLabel;
   final String Function(T item) itemLabelBuilder;
   final String? Function(T item)? itemSubtitleBuilder;
+  final bool Function(T item)? itemEnabledBuilder;
   final bool? searchable;
   final String searchHintText;
   final ValueChanged<T> onSelected;
@@ -631,6 +633,7 @@ class QuestionOptionPickerField<T> extends StatelessWidget {
         items: items,
         itemLabelBuilder: itemLabelBuilder,
         itemSubtitleBuilder: itemSubtitleBuilder,
+        itemEnabledBuilder: itemEnabledBuilder,
         enableSearch: enableSearch,
         searchHintText: searchHintText,
       ),
@@ -676,6 +679,7 @@ class _OptionPickerSheetBody<T> extends StatefulWidget {
     required this.items,
     required this.itemLabelBuilder,
     this.itemSubtitleBuilder,
+    this.itemEnabledBuilder,
     required this.enableSearch,
     required this.searchHintText,
   });
@@ -686,6 +690,7 @@ class _OptionPickerSheetBody<T> extends StatefulWidget {
   final List<T> items;
   final String Function(T item) itemLabelBuilder;
   final String? Function(T item)? itemSubtitleBuilder;
+  final bool Function(T item)? itemEnabledBuilder;
   final bool enableSearch;
   final String searchHintText;
 
@@ -780,22 +785,30 @@ class _OptionPickerSheetBodyState<T> extends State<_OptionPickerSheetBody<T>> {
                   itemBuilder: (itemCtx, idx) {
                     final item = filtered[idx];
                     final selected = item == widget.value;
+                    final enabled = widget.itemEnabledBuilder?.call(item) ?? true;
                     final subtitle = widget.itemSubtitleBuilder?.call(item);
+                    final disabledColor = Theme.of(itemCtx).disabledColor;
                     return ListTile(
                       dense: true,
+                      enabled: enabled,
                       contentPadding:
                           const EdgeInsets.symmetric(horizontal: 8),
                       title: Text(
                         widget.itemLabelBuilder(item),
-                        style: selected
-                            ? const TextStyle(fontWeight: FontWeight.w700)
-                            : null,
+                        style: !enabled
+                            ? TextStyle(color: disabledColor)
+                            : (selected
+                                ? const TextStyle(fontWeight: FontWeight.w700)
+                                : null),
                       ),
                       subtitle: (subtitle != null && subtitle.isNotEmpty)
                           ? Text(
                               subtitle,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
+                              style: !enabled
+                                  ? TextStyle(color: disabledColor)
+                                  : null,
                             )
                           : null,
                       trailing: selected
@@ -805,7 +818,9 @@ class _OptionPickerSheetBodyState<T> extends State<_OptionPickerSheetBody<T>> {
                               color: Theme.of(itemCtx).colorScheme.primary,
                             )
                           : null,
-                      onTap: () => Navigator.of(context).pop(item),
+                      onTap: enabled
+                          ? () => Navigator.of(context).pop(item)
+                          : null,
                     );
                   },
                 ),
