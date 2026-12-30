@@ -447,6 +447,31 @@ class _QuestionCostText extends StatelessWidget {
   }
 }
 
+/// Formats a synchronous offline human-readable label for a map [point]
+/// (e.g. `Essen – Rüttenscheid • 140 m from Essen Hbf`), returning `null`
+/// when neither region/district nor station data is available.
+String? formatPointLocationLabel(
+  GameController controller,
+  GeoPoint? point,
+) {
+  if (point == null) return null;
+  final info = controller.localLocationInfo(point);
+  final parts = <String>[];
+  final place = info.placeLabel;
+  if (place != null && place.trim().isNotEmpty) {
+    parts.add(place.trim());
+  }
+  final stations = controller.activeGame.activeStations;
+  if (stations.isNotEmpty) {
+    final nearest = controller.findNearestStation(point, stations);
+    if (nearest != null) {
+      final dist = GeoMath.haversineMeters(point, nearest.location);
+      parts.add('${GeoMath.formatMeters(dist)} from ${nearest.name}');
+    }
+  }
+  return parts.isEmpty ? null : parts.join(' • ');
+}
+
 class QuestionPointSelectorRow extends StatelessWidget {
   const QuestionPointSelectorRow({
     super.key,
@@ -456,6 +481,7 @@ class QuestionPointSelectorRow extends StatelessWidget {
     required this.isLocating,
     required this.onUseGps,
     required this.onPickOnMap,
+    this.locationLabel,
     this.emptyHint = 'Not set',
     this.isLocked = false,
     this.onUnlock,
@@ -467,12 +493,19 @@ class QuestionPointSelectorRow extends StatelessWidget {
   final bool isLocating;
   final VoidCallback onUseGps;
   final VoidCallback onPickOnMap;
+  final String? locationLabel;
   final String emptyHint;
   final bool isLocked;
   final VoidCallback? onUnlock;
 
   @override
   Widget build(BuildContext context) {
+    final rawCoords = point == null
+        ? null
+        : '${point!.latitude.toStringAsFixed(5)}, ${point!.longitude.toStringAsFixed(5)}';
+    final readable = (locationLabel != null && locationLabel!.trim().isNotEmpty)
+        ? locationLabel!.trim()
+        : rawCoords;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
@@ -497,8 +530,7 @@ class QuestionPointSelectorRow extends StatelessWidget {
                 Text(
                   point == null
                       ? emptyHint
-                      : '${point!.latitude.toStringAsFixed(5)}, ${point!.longitude.toStringAsFixed(5)}'
-                          '${isDraftSet ? '' : ' (default)'}',
+                      : '$readable${isDraftSet ? '' : ' (default)'}',
                   maxLines: point == null ? 2 : 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodySmall,
@@ -565,6 +597,9 @@ class QuestionOptionPickerField<T> extends StatelessWidget {
     required this.displayLabel,
     required this.itemLabelBuilder,
     required this.onSelected,
+    this.itemSubtitleBuilder,
+    this.searchable,
+    this.searchHintText = 'Search...',
     this.isEmpty = false,
     this.filled = false,
     this.fillColor,
@@ -577,67 +612,31 @@ class QuestionOptionPickerField<T> extends StatelessWidget {
   final List<T> items;
   final String displayLabel;
   final String Function(T item) itemLabelBuilder;
+  final String? Function(T item)? itemSubtitleBuilder;
+  final bool? searchable;
+  final String searchHintText;
   final ValueChanged<T> onSelected;
   final bool isEmpty;
   final bool filled;
   final Color? fillColor;
 
   Future<void> _openPicker(BuildContext context) async {
+    final enableSearch = searchable ?? (items.length >= 10);
     final picked = await showQuestionBottomSheet<T>(
       context: context,
-      builder: (sheetCtx) {
-        final maxHeight = MediaQuery.sizeOf(sheetCtx).height * 0.72;
-        final bottomPad = questionSheetBottomPadding(sheetCtx, extra: 8);
-        return ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: maxHeight),
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(16, 12, 8, bottomPad),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SheetHeaderRow(
-                  icon: sheetIcon,
-                  iconColor: Theme.of(sheetCtx).iconTheme.color,
-                  title: sheetTitle,
-                  compactClose: true,
-                ),
-                const Divider(height: 12),
-                Flexible(
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: items.length,
-                    itemBuilder: (itemCtx, idx) {
-                      final item = items[idx];
-                      final selected = item == value;
-                      return ListTile(
-                        dense: true,
-                        contentPadding:
-                            const EdgeInsets.symmetric(horizontal: 8),
-                        title: Text(
-                          itemLabelBuilder(item),
-                          style: selected
-                              ? const TextStyle(fontWeight: FontWeight.w700)
-                              : null,
-                        ),
-                        trailing: selected
-                            ? Icon(
-                                Icons.check,
-                                size: 18,
-                                color: Theme.of(itemCtx).colorScheme.primary,
-                              )
-                            : null,
-                        onTap: () => Navigator.of(sheetCtx).pop(item),
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
+      builder: (sheetCtx) => _OptionPickerSheetBody<T>(
+        sheetTitle: sheetTitle,
+        sheetIcon: sheetIcon,
+        value: value,
+        items: items,
+        itemLabelBuilder: itemLabelBuilder,
+        itemSubtitleBuilder: itemSubtitleBuilder,
+        enableSearch: enableSearch,
+        searchHintText: searchHintText,
+      ),
     );
     if (picked != null) {
+      appHapticSelection();
       onSelected(picked);
     }
   }
@@ -664,6 +663,155 @@ class QuestionOptionPickerField<T> extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
+      ),
+    );
+  }
+}
+
+class _OptionPickerSheetBody<T> extends StatefulWidget {
+  const _OptionPickerSheetBody({
+    required this.sheetTitle,
+    required this.sheetIcon,
+    required this.value,
+    required this.items,
+    required this.itemLabelBuilder,
+    this.itemSubtitleBuilder,
+    required this.enableSearch,
+    required this.searchHintText,
+  });
+
+  final String sheetTitle;
+  final IconData sheetIcon;
+  final T value;
+  final List<T> items;
+  final String Function(T item) itemLabelBuilder;
+  final String? Function(T item)? itemSubtitleBuilder;
+  final bool enableSearch;
+  final String searchHintText;
+
+  @override
+  State<_OptionPickerSheetBody<T>> createState() =>
+      _OptionPickerSheetBodyState<T>();
+}
+
+class _OptionPickerSheetBodyState<T> extends State<_OptionPickerSheetBody<T>> {
+  final TextEditingController _searchCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final maxHeight = MediaQuery.sizeOf(context).height * 0.72;
+    final bottomPad = questionSheetBottomPadding(context, extra: 8);
+    final query = _searchCtrl.text.trim().toLowerCase();
+    final filtered = query.isEmpty
+        ? widget.items
+        : widget.items.where((item) {
+            final label = widget.itemLabelBuilder(item).toLowerCase();
+            if (label.contains(query)) return true;
+            final sub = widget.itemSubtitleBuilder?.call(item)?.toLowerCase();
+            return sub != null && sub.contains(query);
+          }).toList();
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, 12, 8, bottomPad),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SheetHeaderRow(
+              icon: widget.sheetIcon,
+              iconColor: Theme.of(context).iconTheme.color,
+              title: widget.sheetTitle,
+              compactClose: true,
+            ),
+            if (widget.enableSearch) ...[
+              const SizedBox(height: 8),
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: TextField(
+                  key: const Key('option_picker_search_field'),
+                  controller: _searchCtrl,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: widget.searchHintText,
+                    prefixIcon: const Icon(Icons.search, size: 18),
+                    suffixIcon: _searchCtrl.text.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear search',
+                            icon: const Icon(Icons.close, size: 18),
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              setState(() {});
+                            },
+                          ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+            const Divider(height: 12),
+            if (filtered.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 20),
+                child: Text(
+                  'No matches for "${_searchCtrl.text.trim()}"',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              )
+            else
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: filtered.length,
+                  itemBuilder: (itemCtx, idx) {
+                    final item = filtered[idx];
+                    final selected = item == widget.value;
+                    final subtitle = widget.itemSubtitleBuilder?.call(item);
+                    return ListTile(
+                      dense: true,
+                      contentPadding:
+                          const EdgeInsets.symmetric(horizontal: 8),
+                      title: Text(
+                        widget.itemLabelBuilder(item),
+                        style: selected
+                            ? const TextStyle(fontWeight: FontWeight.w700)
+                            : null,
+                      ),
+                      subtitle: (subtitle != null && subtitle.isNotEmpty)
+                          ? Text(
+                              subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            )
+                          : null,
+                      trailing: selected
+                          ? Icon(
+                              Icons.check,
+                              size: 18,
+                              color: Theme.of(itemCtx).colorScheme.primary,
+                            )
+                          : null,
+                      onTap: () => Navigator.of(context).pop(item),
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

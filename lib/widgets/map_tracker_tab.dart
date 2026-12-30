@@ -39,11 +39,13 @@ class MapTrackerTab extends StatefulWidget {
     required this.controller,
     this.mapBuilder,
     this.focusRequestListenable,
+    this.onOpenCursesTab,
   });
 
   final GameController controller;
   final MapCanvasBuilder? mapBuilder;
   final ValueListenable<({GeoPoint point, int seq})?>? focusRequestListenable;
+  final VoidCallback? onOpenCursesTab;
 
   @override
   State<MapTrackerTab> createState() => _MapTrackerTabState();
@@ -690,6 +692,10 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                     isFetchingStations: widget.controller.isFetchingStations,
                     mapRotationListenable: _mapRotationNotifier,
                     onResetNorth: _resetNorth,
+                    onFitGameArea: () {
+                      appHapticLight();
+                      _fitGameArea();
+                    },
                     onCenterSeekerGps: _centerOnSeekerGps,
                     onCenterHiderGps: _centerOnHiderGps,
                     showHiderGpsButton: game.role == PlayerRole.hider,
@@ -731,6 +737,63 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                     const SizedBox(height: 6),
                     QuestionWaitBanner(controller: widget.controller),
                   ],
+                  if (widget.controller.isInEndgame &&
+                      tool == MapPlacementTool.none) ...[
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Material(
+                        color: Colors.deepOrange.shade700.withValues(
+                          alpha: 0.94,
+                        ),
+                        borderRadius: BorderRadius.circular(999),
+                        elevation: 2,
+                        child: InkWell(
+                          key: const Key('map_endgame_shortcut_chip'),
+                          borderRadius: BorderRadius.circular(999),
+                          onTap: () {
+                            final st = game.endgameStation;
+                            if (st != null && _mapReady) {
+                              appHapticLight();
+                              _mapController.move(
+                                LatLng(st.latitude, st.longitude),
+                                math.max(_mapController.camera.zoom, 14.5),
+                              );
+                            }
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.flag_circle,
+                                  size: 14,
+                                  color: Colors.white,
+                                ),
+                                const SizedBox(width: 5),
+                                Flexible(
+                                  child: Text(
+                                    'Endgame: ${widget.controller.endgameStationDisplayName}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                   if (tool != MapPlacementTool.none && !isQuestionPlacement) ...[
                     const SizedBox(height: 8),
                     _buildPlacementBanner(context, tool),
@@ -759,66 +822,75 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                               right: 16,
                               child: Align(
                                 alignment: Alignment.topLeft,
-                                child: Container(
-                                  key: isCursedBlocked
-                                      ? const Key('cursed_question_notch')
-                                      : const Key('hiding_question_notch'),
-                                  padding: const EdgeInsets.fromLTRB(
-                                    12,
-                                    5,
-                                    12,
-                                    14,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: isCursedBlocked
-                                        ? Colors.deepPurple.shade700
-                                        : Colors.deepOrange.shade700,
-                                    borderRadius: const BorderRadius.vertical(
-                                      top: Radius.circular(14),
+                                child: GestureDetector(
+                                  onTap: isCursedBlocked &&
+                                          widget.onOpenCursesTab != null
+                                      ? () {
+                                          appHapticSelection();
+                                          widget.onOpenCursesTab!();
+                                        }
+                                      : null,
+                                  child: Container(
+                                    key: isCursedBlocked
+                                        ? const Key('cursed_question_notch')
+                                        : const Key('hiding_question_notch'),
+                                    padding: const EdgeInsets.fromLTRB(
+                                      12,
+                                      5,
+                                      12,
+                                      14,
                                     ),
-                                    border: Border.all(
-                                      color: (isCursedBlocked
-                                              ? Colors.deepPurple.shade200
-                                              : Colors.orange.shade200)
-                                          .withValues(alpha: 0.65),
-                                      width: 1.2,
-                                    ),
-                                    boxShadow: const [
-                                      BoxShadow(
-                                        color: Colors.black26,
-                                        blurRadius: 6,
-                                        offset: Offset(0, -1),
+                                    decoration: BoxDecoration(
+                                      color: isCursedBlocked
+                                          ? Colors.deepPurple.shade700
+                                          : Colors.deepOrange.shade700,
+                                      borderRadius: const BorderRadius.vertical(
+                                        top: Radius.circular(14),
                                       ),
-                                    ],
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        isCursedBlocked
-                                            ? Icons.auto_fix_high
-                                            : Icons.directions_run_rounded,
-                                        size: 13,
-                                        color: Colors.white,
+                                      border: Border.all(
+                                        color: (isCursedBlocked
+                                                ? Colors.deepPurple.shade200
+                                                : Colors.orange.shade200)
+                                            .withValues(alpha: 0.65),
+                                        width: 1.2,
                                       ),
-                                      const SizedBox(width: 5),
-                                      Flexible(
-                                        child: Text(
-                                          isCursedBlocked
-                                              ? 'Cursed! Cannot send questions'
-                                              : 'Hiding Period — cannot send questions',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .labelSmall
-                                              ?.copyWith(
-                                                color: Colors.white,
-                                                fontWeight: FontWeight.w700,
-                                              ),
+                                      boxShadow: const [
+                                        BoxShadow(
+                                          color: Colors.black26,
+                                          blurRadius: 6,
+                                          offset: Offset(0, -1),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          isCursedBlocked
+                                              ? Icons.auto_fix_high
+                                              : Icons.directions_run_rounded,
+                                          size: 13,
+                                          color: Colors.white,
+                                        ),
+                                        const SizedBox(width: 5),
+                                        Flexible(
+                                          child: Text(
+                                            isCursedBlocked
+                                                ? 'Cursed! Cannot send questions'
+                                                : 'Hiding Period — cannot send questions',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .labelSmall
+                                                ?.copyWith(
+                                                  color: Colors.white,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),

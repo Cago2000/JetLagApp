@@ -336,6 +336,7 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
             QuestionPointSelectorRow(
               label: 'Seeker Position',
               point: seeker,
+              locationLabel: formatPointLocationLabel(widget.controller, seeker),
               isDraftSet: seeker != null,
               isLocating: widget.controller.isLocating,
               onUseGps: () async {

@@ -1327,8 +1327,20 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                               const SizedBox(width: 8),
                               IconButton(
                                 tooltip: 'Clear loaded region data',
-                                onPressed:
-                                    widget.controller.clearAllLoadedRegionData,
+                                onPressed: () async {
+                                  final confirmed = await showConfirmDialog(
+                                    context: pageCtx,
+                                    title: 'Clear loaded region data?',
+                                    message:
+                                        'This removes loaded stations, districts, landmarks, water, rail lines, and sea-level data from this game setup.',
+                                    confirmLabel: 'Clear Data',
+                                    isDestructive: true,
+                                  );
+                                  if (confirmed) {
+                                    await widget.controller
+                                        .clearAllLoadedRegionData();
+                                  }
+                                },
                                 icon: const Icon(Icons.delete_outline),
                               ),
                             ],

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/cached_region_models.dart';
@@ -262,8 +263,28 @@ class _ActiveLobbiesCard extends StatelessWidget {
                 _ActiveLobbyTile(
                   lobbyGame: activeLobbies[i],
                   isMostRecent: i == 0,
+                  isActiveGame: activeLobbies[i].id == controller.activeGame.id,
                   isJetLag: isJetLag,
                   dangerColor: dangerColor,
+                  onOpen: activeLobbies[i].id == controller.activeGame.id
+                      ? null
+                      : () async {
+                          appHapticSelection();
+                          await controller.switchGame(activeLobbies[i].id);
+                          if (context.mounted && Navigator.of(context).canPop()) {
+                            Navigator.of(context).pop();
+                          }
+                        },
+                  onCopyCode: () async {
+                    final code = LobbySyncService.normalizeRoomCode(
+                      activeLobbies[i].lobby.roomCode,
+                    );
+                    await Clipboard.setData(ClipboardData(text: code));
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Copied room code $code')),
+                    );
+                  },
                   onLeave: () async {
                     final game = activeLobbies[i];
                     final code =
@@ -290,16 +311,22 @@ class _ActiveLobbyTile extends StatelessWidget {
   const _ActiveLobbyTile({
     required this.lobbyGame,
     required this.isMostRecent,
+    required this.isActiveGame,
     required this.isJetLag,
     required this.dangerColor,
+    required this.onCopyCode,
     required this.onLeave,
+    this.onOpen,
   });
 
   final JetLagGame lobbyGame;
   final bool isMostRecent;
+  final bool isActiveGame;
   final bool isJetLag;
   final Color dangerColor;
+  final VoidCallback onCopyCode;
   final VoidCallback onLeave;
+  final VoidCallback? onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -386,7 +413,33 @@ class _ActiveLobbyTile extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 4),
+          IconButton(
+            key: Key('copy_lobby_code_$code'),
+            tooltip: 'Copy room code',
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+            padding: EdgeInsets.zero,
+            onPressed: onCopyCode,
+            icon: Icon(
+              Icons.copy,
+              size: 16,
+              color: isJetLag ? Colors.white70 : cs.onSurfaceVariant,
+            ),
+          ),
+          if (!isActiveGame && onOpen != null) ...[
+            const SizedBox(width: 4),
+            OutlinedButton(
+              key: Key('open_lobby_$code'),
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              ),
+              onPressed: onOpen,
+              child: const Text('Open'),
+            ),
+          ],
+          const SizedBox(width: 6),
           OutlinedButton.icon(
             style: OutlinedButton.styleFrom(
               foregroundColor: dangerColor,

@@ -428,7 +428,21 @@ class _TimersAndCardsTabState extends State<TimersAndCardsTab> {
                               height: 34,
                             ),
                             padding: EdgeInsets.zero,
-                            onPressed: () => controller.removeCurse(curse.id),
+                            onPressed: () {
+                              appHapticLight();
+                              controller.removeCurse(curse.id);
+                              ScaffoldMessenger.of(context)
+                                ..hideCurrentSnackBar()
+                                ..showSnackBar(
+                                  SnackBar(
+                                    content: Text('Removed "${curse.name}"'),
+                                    action: SnackBarAction(
+                                      label: 'Undo',
+                                      onPressed: controller.undoLastCurse,
+                                    ),
+                                  ),
+                                );
+                            },
                             icon: const Icon(
                               Icons.delete_outline,
                               size: 20,
@@ -612,7 +626,21 @@ class _TimersAndCardsTabState extends State<TimersAndCardsTab> {
                                     ? Colors.red.shade300
                                     : Colors.red.shade700,
                               ),
-                              onPressed: () => controller.removeCurse(curse.id),
+                              onPressed: () {
+                                appHapticLight();
+                                controller.removeCurse(curse.id);
+                                ScaffoldMessenger.of(context)
+                                  ..hideCurrentSnackBar()
+                                  ..showSnackBar(
+                                    SnackBar(
+                                      content: Text('Removed "${curse.name}"'),
+                                      action: SnackBarAction(
+                                        label: 'Undo',
+                                        onPressed: controller.undoLastCurse,
+                                      ),
+                                    ),
+                                  );
+                              },
                               icon: const Icon(Icons.delete_outline, size: 18),
                               label: const Text('Delete'),
                             ),

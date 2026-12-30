@@ -19,6 +19,7 @@ class AreaStatusCard extends StatelessWidget {
     this.mapRotationDegrees = 0.0,
     this.mapRotationListenable,
     required this.onResetNorth,
+    this.onFitGameArea,
     this.onCenterGps,
     this.onCenterSeekerGps,
     this.onCenterHiderGps,
@@ -48,6 +49,7 @@ class AreaStatusCard extends StatelessWidget {
   final double mapRotationDegrees;
   final ValueListenable<double>? mapRotationListenable;
   final VoidCallback onResetNorth;
+  final VoidCallback? onFitGameArea;
   final VoidCallback? onCenterGps;
   final VoidCallback? onCenterSeekerGps;
   final VoidCallback? onCenterHiderGps;
@@ -132,9 +134,12 @@ class AreaStatusCard extends StatelessWidget {
             Row(
               children: [
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: gameAreaDefined ? onFitGameArea : null,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
                       ScaledSingleLineText(
                         gameAreaDefined
                             ? '${analysis.remainingAreaSqKm.toStringAsFixed(1)} km² area left (${analysis.remainingPercent.toStringAsFixed(1)}%)'
@@ -243,6 +248,7 @@ class AreaStatusCard extends StatelessWidget {
                         ),
                       ],
                     ],
+                  ),
                   ),
                 ),
                 const SizedBox(width: 4),

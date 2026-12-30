@@ -1947,6 +1947,40 @@ mixin _GameControllerAutoAnswer on _GameControllerBase {
     notifyListeners();
   }
 
+  /// Sets [isActive] on all revealed non-photo questions in a single undoable
+  /// batch and recomputes map geometry once.
+  Future<void> setAllQuestionsActive(bool active) async {
+    var changed = false;
+    final updated = _activeGame.questions.map((q) {
+      if (!q.isAnswerRevealed || q is PhotoQuestion) return q;
+      if (q.isActive == active) return q;
+      changed = true;
+      return q.copyWith(isActive: active);
+    }).toList();
+    if (!changed) return;
+    final nextUndo = _activeGame.role != PlayerRole.hider
+        ? _pushBoundedHistory(
+            _activeGame.undoQuestionHistory,
+            _activeGame.questions,
+          )
+        : _activeGame.undoQuestionHistory;
+    await _updateActiveGame(
+      _activeGame.copyWith(
+        questions: updated,
+        undoQuestionHistory: nextUndo,
+        redoQuestionHistory: _activeGame.role != PlayerRole.hider
+            ? const []
+            : _activeGame.redoQuestionHistory,
+      ),
+      recompute: true,
+    );
+    if (_activeGame.role != PlayerRole.hider) {
+      _hasPendingQuestionsPublish = true;
+      await _publishQuestionsToLobby();
+    }
+    notifyListeners();
+  }
+
   Future<void> removeQuestion(String id) async {
     if (_activeGame.role == PlayerRole.hider) return;
     if (!_activeGame.questions.any((q) => q.id == id)) return;

@@ -572,6 +572,20 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
       ),
     );
 
+    final sortedStations = List<TrainStation>.of(stations);
+    if (liveGps != null) {
+      sortedStations.sort(
+        (a, b) => GeoMath.haversineMeters(liveGps, a.location).compareTo(
+          GeoMath.haversineMeters(liveGps, b.location),
+        ),
+      );
+    }
+    final nearestStation =
+        liveGps != null && sortedStations.isNotEmpty ? sortedStations.first : null;
+    final nearestStationDist = nearestStation != null && liveGps != null
+        ? GeoMath.haversineMeters(liveGps, nearestStation.location)
+        : null;
+
     final stationCard = Card(
       margin: EdgeInsets.zero,
       child: Padding(
@@ -579,26 +593,79 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              'Choose Hiding Station',
-              style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Choose Hiding Station',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
                   ),
+                ),
+                if (nearestStation != null && nearestStationDist != null) ...[
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: ActionChip(
+                      key: const Key('hiding_zone_nearest_chip'),
+                      visualDensity: const VisualDensity(
+                        horizontal: -2,
+                        vertical: -4,
+                      ),
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      avatar: Icon(
+                        Icons.near_me,
+                        size: 14,
+                        color: isJetLagTheme
+                            ? JetLagPalette.liveEmerald
+                            : Theme.of(context).colorScheme.primary,
+                      ),
+                      label: Text(
+                        'Nearest (${GeoMath.formatMeters(nearestStationDist)})',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 11.5),
+                      ),
+                      onPressed: () {
+                        appHapticLight();
+                        _selectStation(nearestStation);
+                      },
+                    ),
+                  ),
+                ],
+              ],
             ),
             const SizedBox(height: 10),
             if (stations.isNotEmpty) ...[
               QuestionOptionPickerField<TrainStation?>(
                 key: ValueKey(
-                  'zone_station_${stations.length}_${selectedStation?.id}',
+                  'zone_station_${sortedStations.length}_${selectedStation?.id}',
                 ),
                 labelText: 'Pick a train station',
                 sheetTitle: 'Pick a train station',
                 sheetIcon: Icons.train,
+                searchable: true,
+                searchHintText: 'Search stations...',
                 value: selectedStation,
                 isEmpty: selectedStation == null,
-                items: stations,
+                items: sortedStations,
                 displayLabel: selectedStation?.name ?? '',
                 itemLabelBuilder: (s) => s?.name ?? '',
+                itemSubtitleBuilder: liveGps == null
+                    ? null
+                    : (s) {
+                        if (s == null) return null;
+                        final d = GeoMath.haversineMeters(
+                          liveGps,
+                          s.location,
+                        );
+                        final inside = d <= radiusMeters;
+                        return '${GeoMath.formatMeters(d)} away'
+                            '${inside ? ' • Inside zone' : ''}';
+                      },
                 filled: isJetLagTheme,
                 fillColor: isJetLagTheme ? JetLagPalette.navyElevated : null,
                 onSelected: (chosen) {

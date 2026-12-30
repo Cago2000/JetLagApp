@@ -1138,7 +1138,7 @@ mixin _GameControllerLobby on _GameControllerBase {
           g.phase != GamePhase.gameOver,
     );
     if (!hasOtherLiveLobbies) {
-      await BackgroundLobbyService.stop();
+      unawaited(BackgroundLobbyService.stop());
     }
 
     await _publishLeaveForGame(leavingGame);

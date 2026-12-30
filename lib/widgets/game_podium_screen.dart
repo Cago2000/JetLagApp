@@ -1,4 +1,6 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../models/game_models.dart';
 import '../state/game_controller.dart';
@@ -29,6 +31,42 @@ class _GamePodiumScreenState extends State<GamePodiumScreen> {
     await widget.onReturnToMainMenu();
     if (mounted) {
       setState(() => _isExiting = false);
+    }
+  }
+
+  String _formatStandingsText(JetLagGame game, List<RoundRecord> sorted) {
+    final buf = StringBuffer()
+      ..writeln('Jet Lag: Hide & Seek — ${game.name}')
+      ..writeln('Final Standings:');
+    for (var i = 0; i < sorted.length; i++) {
+      final r = sorted[i];
+      final team =
+          r.hiderTeamNames.isEmpty ? 'Hiders' : r.hiderTeamNames.join(', ');
+      final dur = JetLagGame.formatRoundDuration(
+        r.durationSeconds,
+        alwaysIncludeHours: true,
+      );
+      buf.writeln('#${i + 1} Round ${r.roundNumber} ($team): $dur');
+    }
+    return buf.toString().trim();
+  }
+
+  Future<void> _shareStandings(JetLagGame game, List<RoundRecord> sorted) async {
+    final text = _formatStandingsText(game, sorted);
+    appHapticSelection();
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          text: text,
+          subject: '${game.name} — Final Standings',
+        ),
+      );
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: text));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Final standings copied to clipboard.')),
+      );
     }
   }
 
@@ -306,21 +344,69 @@ class _GamePodiumScreenState extends State<GamePodiumScreen> {
                         ),
                       ],
                       const SizedBox(height: 24),
-                      FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                        ),
-                        onPressed: _isExiting ? null : _handleExit,
-                        icon: _isExiting
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
+                      Row(
+                        children: [
+                          if (sorted.isNotEmpty) ...[
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                key: const Key('podium_share_results_btn'),
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 14,
+                                    horizontal: 10,
+                                  ),
+                                  foregroundColor: isJetLag
+                                      ? Colors.white
+                                      : theme.colorScheme.primary,
+                                  side: BorderSide(
+                                    color: isJetLag
+                                        ? JetLagPalette.borderStrong
+                                        : theme.colorScheme.outline,
+                                  ),
                                 ),
-                              )
-                            : const Icon(Icons.home_outlined),
-                        label: const Text('Main Menu'),
+                                onPressed: () => _shareStandings(game, sorted),
+                                icon: const Icon(Icons.share, size: 18),
+                                label: const FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    'Share',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                          ],
+                          Expanded(
+                            child: FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 14,
+                                  horizontal: 10,
+                                ),
+                              ),
+                              onPressed: _isExiting ? null : _handleExit,
+                              icon: _isExiting
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.home_outlined),
+                              label: const FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  'Main Menu',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),

@@ -504,6 +504,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
             QuestionPointSelectorRow(
               label: 'Seeker Position',
               point: seeker,
+              locationLabel: formatPointLocationLabel(widget.controller, seeker),
               isDraftSet: seeker != null,
               isLocating: widget.controller.isLocating,
               onUseGps: () async {
@@ -779,6 +780,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
             QuestionPointSelectorRow(
               label: 'Seeker Position',
               point: seeker,
+              locationLabel: formatPointLocationLabel(widget.controller, seeker),
               isDraftSet: seeker != null,
               isLocating: widget.controller.isLocating,
               onUseGps: () async {
@@ -985,6 +987,7 @@ class _MatchingSheetState extends State<_MatchingSheet> {
             QuestionPointSelectorRow(
               label: 'Seeker Position',
               point: seeker,
+              locationLabel: formatPointLocationLabel(widget.controller, seeker),
               isDraftSet: seeker != null,
               isLocating: widget.controller.isLocating,
               onUseGps: () async {
