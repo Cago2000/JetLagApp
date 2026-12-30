@@ -20,6 +20,8 @@ class GameStorageService {
       'jetlag_seen_cleared_curse_ids_v1';
   static const String _seenEndgameEventIdsKey =
       'jetlag_seen_endgame_event_ids_v1';
+  static const String _seenQuestionPopupIdsKey =
+      'jetlag_seen_question_popup_ids_v1';
   static const String _cachedRegionsKey = 'jetlag_cached_regions_v1';
   static const String _backgroundGpsEnabledKey =
       'jetlag_background_gps_enabled_v1';
@@ -57,6 +59,12 @@ class GameStorageService {
 
   Future<void> saveSeenEndgameEventIds(Set<String> ids) =>
       _saveIdSet(_seenEndgameEventIdsKey, ids);
+
+  Future<Set<String>> loadSeenQuestionPopupIds() =>
+      _loadIdSet(_seenQuestionPopupIdsKey);
+
+  Future<void> saveSeenQuestionPopupIds(Set<String> ids) =>
+      _saveIdSet(_seenQuestionPopupIdsKey, ids);
 
   Future<List<String>> loadRecentRegionSearches() async {
     final prefs = await SharedPreferences.getInstance();

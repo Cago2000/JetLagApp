@@ -311,7 +311,7 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
   static const String _githubUrl = 'https://github.com/Cago2000/JetLagApp';
   static const String appVersionLabel = String.fromEnvironment(
     'APP_VERSION',
-    defaultValue: 'v1.7',
+    defaultValue: 'v0.0',
   );
 
   String _buildCachedDataSummary() {

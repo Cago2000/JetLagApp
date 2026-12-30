@@ -476,6 +476,7 @@ mixin _GameControllerQuestions on _GameControllerBase {
     required PhotoCategory category,
     String notes = '',
     int? answerAvailableAtEpochMs,
+    math.Random? random,
   }) async {
     final limitMinutes = _activeGame.effectivePhotoTimeLimitMinutes;
     final effectiveWaitMs = answerAvailableAtEpochMs ??
@@ -484,12 +485,22 @@ mixin _GameControllerQuestions on _GameControllerBase {
             : DateTime.now()
                 .add(Duration(minutes: limitMinutes))
                 .millisecondsSinceEpoch);
+    final rolled = category == PhotoCategory.randomLocation
+        ? PhotoQuestion.rollRandomLocation(
+            hidingZoneRadiusMeters: _activeGame.effectiveHidingZoneRadiusMeters,
+            random: random,
+          )
+        : null;
     final question = PhotoQuestion(
       id: _uuid.v4(),
       createdAt: DateTime.now(),
       isActive: true,
       category: category,
       timeLimitMinutes: limitMinutes,
+      walkDirection: rolled?.walkDirection,
+      walkDistanceMeters: rolled?.walkDistanceMeters,
+      walkDistancePercent: rolled?.walkDistancePercent,
+      photoDirection: rolled?.photoDirection,
       notes: notes,
       answerAvailableAtEpochMs: effectiveWaitMs,
     );

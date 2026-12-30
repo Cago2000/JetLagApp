@@ -322,6 +322,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   final Set<String> _notifiedSeekerVetoIds = <String>{};
   final Set<String> _notifiedSeekerRandomizedIds = <String>{};
   final Set<String> _waitAcknowledgedQuestionIds = <String>{};
+  final Set<String> _seenQuestionPopupIds = <String>{};
   final Set<String> _dismissedVetoPopupIds = <String>{};
   final Map<String, int> _activePendingNotificationIds = <String, int>{};
   final Map<String, String> _armedPushActionByQuestion = <String, String>{};
@@ -541,6 +542,16 @@ abstract class _GameControllerBase extends ChangeNotifier {
   bool isQuestionWaitAcknowledged(String questionId) =>
       _waitAcknowledgedQuestionIds.contains(questionId);
 
+  bool isPendingQuestionPopupSeen(String questionId) =>
+      _waitAcknowledgedQuestionIds.contains(questionId) ||
+      _seenQuestionPopupIds.contains('pending:$questionId');
+
+  void markPendingQuestionPopupSeen(String questionId) {
+    if (_seenQuestionPopupIds.add('pending:$questionId')) {
+      _persistSeenQuestionPopupIds();
+    }
+  }
+
   bool isVetoPopupDismissed(String questionId) =>
       _dismissedVetoPopupIds.contains(questionId);
 
@@ -650,6 +661,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
     if (actionId == LocalNotificationService.waitQuestionActionId) {
       _armedPushActionByQuestion.remove(qId);
       _waitAcknowledgedQuestionIds.add(qId);
+      markPendingQuestionPopupSeen(qId);
       notifyListeners();
       return true;
     }
@@ -658,10 +670,18 @@ abstract class _GameControllerBase extends ChangeNotifier {
 
   void dismissSeekerAnswerAlert(String questionId) {
     _pendingSeekerAnswerAlerts.removeWhere((q) => q.id == questionId);
+    _notifiedSeekerAnswerIds.add(questionId);
+    if (_seenQuestionPopupIds.add('answered_seeker:$questionId')) {
+      _persistSeenQuestionPopupIds();
+    }
   }
 
   void dismissHiderAnswerAlert(String questionId) {
     _pendingHiderAnswerAlerts.removeWhere((q) => q.id == questionId);
+    _notifiedHiderAnswerIds.add(questionId);
+    if (_seenQuestionPopupIds.add('answered_hider:$questionId')) {
+      _persistSeenQuestionPopupIds();
+    }
   }
 
   void dismissSeekerVetoAlert(String questionId) {
@@ -1477,6 +1497,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
           savedRecentCities,
           seenCurses,
           seenClearedCurses,
+          seenQuestionPopups,
         ),
         (
           seenEndgameEvents,
@@ -1495,6 +1516,9 @@ abstract class _GameControllerBase extends ChangeNotifier {
           _storage.loadSeenSeekerCurseIds().catchError((_) => const <String>{}),
           _storage
               .loadSeenClearedCurseIds()
+              .catchError((_) => const <String>{}),
+          _storage
+              .loadSeenQuestionPopupIds()
               .catchError((_) => const <String>{}),
         ).wait,
         (
@@ -1521,6 +1545,15 @@ abstract class _GameControllerBase extends ChangeNotifier {
       _notifiedSeekerCurseIds.addAll(seenCurses);
       _acknowledgedClearedCurseIds.addAll(seenClearedCurses);
       _notifiedEndgameEventIds.addAll(seenEndgameEvents);
+      _seenQuestionPopupIds.addAll(seenQuestionPopups);
+      for (final entry in seenQuestionPopups) {
+        if (entry.startsWith('answered_hider:')) {
+          _notifiedHiderAnswerIds.add(entry.substring('answered_hider:'.length));
+        } else if (entry.startsWith('answered_seeker:')) {
+          _notifiedSeekerAnswerIds
+              .add(entry.substring('answered_seeker:'.length));
+        }
+      }
       if (savedRelay != null && savedRelay.isNotEmpty) {
         _defaultRelayBaseUrl = savedRelay;
       }
@@ -1611,6 +1644,12 @@ abstract class _GameControllerBase extends ChangeNotifier {
           .toList();
     }
 
+    for (final q in _activeGame.questions) {
+      if (q.isAnswerRevealed) {
+        _notifiedHiderAnswerIds.add(q.id);
+        _notifiedSeekerAnswerIds.add(q.id);
+      }
+    }
     for (final c in _activeGame.cards) {
       if (c.type == DeckCardType.curse) {
         if (!c.isPlayed) {
@@ -2145,6 +2184,10 @@ abstract class _GameControllerBase extends ChangeNotifier {
 
   void _persistSeenEndgameEventIds() {
     unawaited(_storage.saveSeenEndgameEventIds(_notifiedEndgameEventIds));
+  }
+
+  void _persistSeenQuestionPopupIds() {
+    unawaited(_storage.saveSeenQuestionPopupIds(_seenQuestionPopupIds));
   }
 
   void _syncForegroundLobbyService(GameLobbyState l, bool needsLobbyPoll) {

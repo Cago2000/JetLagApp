@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'geo_models.dart';
 
 /// Game scale presets matching Jet Lag: Hide & Seek / lifack.ch rules.
@@ -267,6 +269,25 @@ class QuestionCostOverride {
 ///
 /// Small games include 6 core photo prompts (10 min limit). Medium adds 8 zone
 /// prompts (10 min limit). Large adds 4 regional prompts (20 min limit).
+/// The 8 cardinal and intercardinal compass directions used for rolled prompts.
+enum CompassDirection {
+  north('North', 'N', 0.0),
+  northEast('Northeast', 'NE', math.pi * 0.25),
+  east('East', 'E', math.pi * 0.5),
+  southEast('Southeast', 'SE', math.pi * 0.75),
+  south('South', 'S', math.pi),
+  southWest('Southwest', 'SW', math.pi * 1.25),
+  west('West', 'W', math.pi * 1.5),
+  northWest('Northwest', 'NW', math.pi * 1.75);
+
+  const CompassDirection(this.label, this.shortLabel, this.bearingRadians);
+
+  final String label;
+  final String shortLabel;
+  final double bearingRadians;
+}
+
+/// Official Jet Lag: Hide & Seek photo question prompts grouped by game size.
 enum PhotoCategory {
   // Small / All Games
   aTree(
@@ -302,6 +323,12 @@ enum PhotoCategory {
     label: 'Any Building from Station',
     specification:
         'Stand directly outside a station entrance. Must include roof and both sides, with top in the top ⅓ of the frame.',
+    minGameSize: GameSize.small,
+  ),
+  randomLocation(
+    label: 'A Random Location',
+    specification:
+        'Roll one of 8 directions, a distance (10%–50% of hiding zone radius), and a photo direction. Go in that direction and distance, then take a photo facing the rolled direction.',
     minGameSize: GameSize.small,
   ),
 
@@ -1875,6 +1902,10 @@ class PhotoQuestion extends TrackedQuestion {
     this.timeLimitMinutes = 10,
     this.isAnswered = false,
     this.cannotSend = false,
+    this.walkDirection,
+    this.walkDistanceMeters,
+    this.walkDistancePercent,
+    this.photoDirection,
     super.notes,
     super.answerAvailableAtEpochMs,
     super.isAwaitingHiderGps = false,
@@ -1893,6 +1924,78 @@ class PhotoQuestion extends TrackedQuestion {
 
   /// `true` when the Hider indicated they cannot send this photo.
   final bool cannotSend;
+
+  /// Rolled movement direction, distance, percentage (10–50%), and camera
+  /// direction for [PhotoCategory.randomLocation].
+  final CompassDirection? walkDirection;
+  final int? walkDistanceMeters;
+  final int? walkDistancePercent;
+  final CompassDirection? photoDirection;
+
+  bool get hasRandomLocationRoll =>
+      walkDirection != null &&
+      walkDistanceMeters != null &&
+      photoDirection != null;
+
+  /// Computes the target photo GPS coordinate starting from [hidingStation]
+  /// along [walkDirection] for [walkDistanceMeters] (for Hider map guidance).
+  GeoPoint? randomLocationTargetPoint(GeoPoint? hidingStation) {
+    if (hidingStation == null || !hasRandomLocationRoll) return null;
+    return GeoMath.destinationPoint(
+      hidingStation,
+      walkDistanceMeters!.toDouble(),
+      walkDirection!.bearingRadians,
+    );
+  }
+
+  /// Rolls one of 8 compass directions to walk, a random distance in 10 m steps
+  /// between 10% and 50% (inclusive) of [hidingZoneRadiusMeters], and one of 8
+  /// compass directions to face when taking the photo.
+  static ({
+    CompassDirection walkDirection,
+    int walkDistanceMeters,
+    int walkDistancePercent,
+    CompassDirection photoDirection,
+  }) rollRandomLocation({
+    required double hidingZoneRadiusMeters,
+    math.Random? random,
+  }) {
+    final rng = random ?? math.Random();
+    final directions = CompassDirection.values;
+    final walkDir = directions[rng.nextInt(directions.length)];
+    final minMeters = hidingZoneRadiusMeters * 0.10;
+    final maxMeters = hidingZoneRadiusMeters * 0.50;
+    final minStep = (minMeters / 10.0).ceil();
+    final maxStep = (maxMeters / 10.0).floor();
+    final int distMeters;
+    if (maxStep >= minStep && minStep > 0) {
+      final step = minStep + rng.nextInt(maxStep - minStep + 1);
+      distMeters = step * 10;
+    } else {
+      final raw = minMeters + rng.nextDouble() * (maxMeters - minMeters);
+      distMeters = ((raw / 10.0).round() * 10).clamp(10, 1000000);
+    }
+    final pct = hidingZoneRadiusMeters > 0
+        ? ((distMeters / hidingZoneRadiusMeters) * 100.0).round().clamp(1, 100)
+        : 10;
+    final photoDir = directions[rng.nextInt(directions.length)];
+    return (
+      walkDirection: walkDir,
+      walkDistanceMeters: distMeters,
+      walkDistancePercent: pct,
+      photoDirection: photoDir,
+    );
+  }
+
+  /// Effective prompt instruction shown to Hiders and Seekers (uses the rolled
+  /// directions & distance for [PhotoCategory.randomLocation]).
+  String get effectiveSpecification {
+    if (hasRandomLocationRoll) {
+      final distText = GeoMath.formatMeters(walkDistanceMeters!.toDouble());
+      return 'Go ${walkDirection!.label} for $distText and take a photo facing ${photoDirection!.label}.';
+    }
+    return category.specification;
+  }
 
   @override
   QuestionType get type => QuestionType.photo;
@@ -1917,7 +2020,13 @@ class PhotoQuestion extends TrackedQuestion {
   bool get currentOutcome => isAnswered;
 
   @override
-  String get summary => '${category.label} ($timeLimitMinutes min)';
+  String get summary {
+    if (hasRandomLocationRoll) {
+      final distText = GeoMath.formatMeters(walkDistanceMeters!.toDouble());
+      return 'Go ${walkDirection!.shortLabel} $distText, photo ${photoDirection!.shortLabel} ($timeLimitMinutes min)';
+    }
+    return '${category.label} ($timeLimitMinutes min)';
+  }
 
   @override
   String get costKey => (questionKey != null && questionKey!.isNotEmpty)
@@ -1945,6 +2054,10 @@ class PhotoQuestion extends TrackedQuestion {
         timeLimitMinutes: timeLimitMinutes,
         isAnswered: cannotSend == true ? false : (positiveOutcome ?? isAnswered),
         cannotSend: cannotSend ?? (positiveOutcome == true ? false : this.cannotSend),
+        walkDirection: walkDirection,
+        walkDistanceMeters: walkDistanceMeters,
+        walkDistancePercent: walkDistancePercent,
+        photoDirection: photoDirection,
         notes: notes ?? this.notes,
         answerAvailableAtEpochMs: clearAnswerWait
             ? null
@@ -1967,12 +2080,25 @@ class PhotoQuestion extends TrackedQuestion {
         'timeLimitMinutes': timeLimitMinutes,
         'isAnswered': isAnswered,
         if (cannotSend) 'cannotSend': true,
+        if (walkDirection != null) 'walkDirection': walkDirection!.name,
+        if (walkDistanceMeters != null) 'walkDistanceMeters': walkDistanceMeters,
+        if (walkDistancePercent != null)
+          'walkDistancePercent': walkDistancePercent,
+        if (photoDirection != null) 'photoDirection': photoDirection!.name,
         'notes': notes,
         'answerAvailableAtEpochMs': answerAvailableAtEpochMs,
         'isAwaitingHiderGps': false,
         if (questionKey != null) 'questionKey': questionKey,
         ...baseStatusJsonFields,
       };
+
+  static CompassDirection? _parseCompassDirection(Object? raw) {
+    if (raw is! String) return null;
+    for (final dir in CompassDirection.values) {
+      if (dir.name == raw) return dir;
+    }
+    return null;
+  }
 
   factory PhotoQuestion.fromJson(Map<String, dynamic> json) => PhotoQuestion(
         id: json['id'] as String,
@@ -1985,6 +2111,10 @@ class PhotoQuestion extends TrackedQuestion {
         timeLimitMinutes: (json['timeLimitMinutes'] as num?)?.toInt() ?? 10,
         isAnswered: json['isAnswered'] as bool? ?? false,
         cannotSend: json['cannotSend'] as bool? ?? false,
+        walkDirection: _parseCompassDirection(json['walkDirection']),
+        walkDistanceMeters: (json['walkDistanceMeters'] as num?)?.toInt(),
+        walkDistancePercent: (json['walkDistancePercent'] as num?)?.toInt(),
+        photoDirection: _parseCompassDirection(json['photoDirection']),
         notes: json['notes'] as String? ?? '',
         answerAvailableAtEpochMs:
             (json['answerAvailableAtEpochMs'] as num?)?.toInt(),

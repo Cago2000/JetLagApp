@@ -12,7 +12,7 @@ const String _githubRepoUrl = 'https://github.com/Cago2000/JetLagApp';
 const String _gplLicenseUrl = 'https://www.gnu.org/licenses/gpl-3.0.html';
 const String _defaultAppVersionLabel = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: 'v1.7',
+  defaultValue: 'v0.0',
 );
 
 /// Opens the Credits & License screen.

@@ -131,12 +131,20 @@ class _QuestionHistoryTabState extends State<QuestionHistoryTab> {
             final isPreviewOn = q.isWaitingForAnswer &&
                 q is! PhotoQuestion &&
                 controller.isPendingQuestionPreviewEnabled(q.id);
+            final photoSpotTarget = (q is PhotoQuestion &&
+                    (isHider || controller.debugRevealHiderToSeeker))
+                ? q.randomLocationTargetPoint(
+                    controller.activeGame.hidingStation,
+                  )
+                : null;
+            final locateTarget = q.originPosition ?? photoSpotTarget;
             return _QuestionCard(
               number: index + 1,
               repeatNumber: repeatMultiplier,
               question: q,
               costLabel: costLabel,
               isHider: isHider,
+              hasPhotoMapPin: photoSpotTarget != null,
               isPreviewingPending: isPreviewOn,
               hasHiderGps:
                   controller.effectiveHiderGroupLocation != null,
@@ -196,7 +204,8 @@ class _QuestionHistoryTabState extends State<QuestionHistoryTab> {
                     }
                   : null,
               onToggle: () {
-                if (q.isWaitingForAnswer &&
+                if (photoSpotTarget == null &&
+                    q.isWaitingForAnswer &&
                     isHider &&
                     !isPreviewOn &&
                     controller.effectiveHiderGroupLocation == null) {
@@ -211,8 +220,8 @@ class _QuestionHistoryTabState extends State<QuestionHistoryTab> {
                 }
                 controller.toggleQuestionActive(q.id);
               },
-              onLocateOnMap: (q.originPosition != null && onLocateOnMap != null)
-                  ? () => onLocateOnMap(q.originPosition!)
+              onLocateOnMap: (locateTarget != null && onLocateOnMap != null)
+                  ? () => onLocateOnMap(locateTarget)
                   : null,
               onDelete: canEditQuestions
                   ? () {
@@ -606,6 +615,7 @@ class _QuestionCard extends StatelessWidget {
     required this.question,
     required this.costLabel,
     required this.isHider,
+    this.hasPhotoMapPin = false,
     required this.isPreviewingPending,
     required this.hasHiderGps,
     required this.hidePendingAnswer,
@@ -629,6 +639,7 @@ class _QuestionCard extends StatelessWidget {
   final TrackedQuestion question;
   final String costLabel;
   final bool isHider;
+  final bool hasPhotoMapPin;
   final bool isPreviewingPending;
   final bool hasHiderGps;
   final bool hidePendingAnswer;
@@ -729,10 +740,13 @@ class _QuestionCard extends StatelessWidget {
 
     final switchValue = !question.isVetoed &&
         !question.isRandomizedReplaced &&
-        (question.isWaitingForAnswer ? isPreviewingPending : question.isActive);
+        ((!hasPhotoMapPin && question.isWaitingForAnswer)
+            ? isPreviewingPending
+            : question.isActive);
     final canToggleSwitch = !question.isVetoed &&
         !question.isRandomizedReplaced &&
-        (!question.isWaitingForAnswer ||
+        (hasPhotoMapPin ||
+            !question.isWaitingForAnswer ||
             (isHider && (hasHiderGps || isPreviewingPending)));
 
     final baseTitle = question.popupTitle;
@@ -832,7 +846,7 @@ class _QuestionCard extends StatelessWidget {
                                       ),
                                     ),
                                   ),
-                                  if (!isPhoto)
+                                  if (!isPhoto || hasPhotoMapPin)
                                     Switch(
                                       materialTapTargetSize:
                                           MaterialTapTargetSize.shrinkWrap,
@@ -884,7 +898,7 @@ class _QuestionCard extends StatelessWidget {
                                                   ),
                                                   child: Text(
                                                     photo
-                                                        .category.specification,
+                                                        .effectiveSpecification,
                                                     style: Theme.of(context)
                                                         .textTheme
                                                         .bodySmall,

@@ -137,7 +137,7 @@ Future<void> showHiderQuestionPopup(
               const SizedBox(height: 8),
               if (current is PhotoQuestion) ...[
                 Text(
-                  current.category.specification,
+                  current.effectiveSpecification,
                   style: dialogTheme.textTheme.bodySmall,
                 ),
                 const SizedBox(height: 8),
@@ -571,7 +571,7 @@ Future<void> showAnsweredQuestionPopup(
           const SizedBox(height: 6),
           if (photo != null) ...[
             Text(
-              photo.category.specification,
+              photo.effectiveSpecification,
               style: Theme.of(ctx).textTheme.bodySmall,
             ),
             const SizedBox(height: 8),
@@ -819,7 +819,7 @@ Future<void> showQuestionRandomizedPopup(
               if (replacement is PhotoQuestion) ...[
                 const SizedBox(height: 6),
                 Text(
-                  replacement.category.specification,
+                  replacement.effectiveSpecification,
                   style: theme.textTheme.bodySmall,
                 ),
               ],
