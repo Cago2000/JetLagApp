@@ -457,6 +457,40 @@ mixin _GameControllerRegions on _GameControllerBase {
     }
   }
 
+  /// Toggles an already-cached city directly into/out of the active game's
+  /// selected cities without needing any online Nominatim search.
+  Future<void> toggleCachedRegion(CachedRegionData cached) async {
+    if (isSetupLocked || cached.points.length < 3) return;
+    final alreadySelected =
+        _activeGame.selectedRegions.any((r) => r.id == cached.id);
+    if (alreadySelected) {
+      await removeSelectedRegion(cached.id);
+      return;
+    }
+    final displayParts = [
+      cached.name,
+      if (cached.state.trim().isNotEmpty) cached.state.trim(),
+      if (cached.country.trim().isNotEmpty) cached.country.trim(),
+    ];
+    await applyRegionPlace(
+      RegionPlace(
+        id: cached.id,
+        name: cached.name,
+        displayName: displayParts.join(', '),
+        placeType: cached.placeType.trim().isEmpty ? 'city' : cached.placeType,
+        country: cached.country,
+        state: cached.state,
+        center: GeoMath.ringCentroid(cached.points),
+        boundaryPolygon: List<GeoPoint>.from(cached.points),
+        hasExactPolygon: true,
+      ),
+    );
+  }
+
+  /// `true` when every currently selected city has a local offline cache entry.
+  bool get areSelectedCitiesCachedOffline =>
+      _cachedEntriesForSelectedRegions() != null;
+
   Future<void> bufferActiveGameArea(double bufferMeters) async {
     if (isSetupLocked) return;
     if (_activeGame.selectedRegions.isNotEmpty) {
