@@ -31,6 +31,13 @@ class TerrainLayerButton extends StatelessWidget {
   final List<MapTerrainLayer> layers;
   final ValueChanged<MapTerrainLayer> onSelected;
 
+  static IconData _iconForLayer(MapTerrainLayer layer) => switch (layer) {
+        MapTerrainLayer.standard => Icons.map_outlined,
+        MapTerrainLayer.satellite => Icons.satellite_alt,
+        MapTerrainLayer.simple => Icons.grid_view_outlined,
+        MapTerrainLayer.seaLevel => Icons.terrain,
+      };
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -75,7 +82,7 @@ class TerrainLayerButton extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      layer == selected ? Icons.check : Icons.layers_outlined,
+                      layer == selected ? Icons.check : _iconForLayer(layer),
                       size: 18,
                       color: layer == selected
                           ? JetLagPalette.activeOrange

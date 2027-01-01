@@ -345,6 +345,7 @@ class FastRegionScene {
     required double multiCityFillAlpha,
     required double singleCityFillAlpha,
     required double singleCityBorderWidth,
+    bool fillEliminatedPolygons = true,
   }) {
     final hasMultipleCities = cityRegions.length > 1;
     final anchorRings = <List<GeoPoint>>[
@@ -370,7 +371,7 @@ class FastRegionScene {
     // 1. Multi-city tinted fills (grouped by palette color -> <= 8 draw calls)
     final cityColors =
         hasMultipleCities ? cityColorsForRegions(cityRegions) : const <Color>[];
-    if (hasMultipleCities) {
+    if (hasMultipleCities && multiCityFillAlpha > 0) {
       final cityFillGroups = <int, _VertexBatchAccumulator>{};
       for (var i = 0; i < cityRegions.length; i++) {
         final ring = cityRegions[i].points;
@@ -416,33 +417,41 @@ class FastRegionScene {
       }
 
       if (analysis.eliminatedPolygons.isNotEmpty) {
-        final elimFillAcc = _VertexBatchAccumulator(
-          Colors.red.withValues(alpha: 0.32),
-        );
+        final elimFillAcc = fillEliminatedPolygons
+            ? _VertexBatchAccumulator(
+                Colors.red.withValues(alpha: 0.32),
+              )
+            : null;
         final elimBorderPath = Path();
         for (final poly in analysis.eliminatedPolygons) {
-          _addPolygonToAccumulator(
-            elimFillAcc,
-            poly.outer,
-            poly.holes,
-            crs,
-            refWx,
-            refWy,
-            (t) => totalTriangles += t,
-          );
+          if (elimFillAcc != null) {
+            _addPolygonToAccumulator(
+              elimFillAcc,
+              poly.outer,
+              poly.holes,
+              crs,
+              refWx,
+              refWy,
+              (t) => totalTriangles += t,
+            );
+          }
           _addRingToPath(elimBorderPath, poly.outer, crs, refWx, refWy);
           for (final hole in poly.holes) {
             _addRingToPath(elimBorderPath, hole, crs, refWx, refWy);
           }
         }
-        fillBatches.addAll(elimFillAcc.finish());
+        if (elimFillAcc != null) {
+          fillBatches.addAll(elimFillAcc.finish());
+        }
         borderBatches.add(
           _BorderBatch(
             path: elimBorderPath,
-            screenStrokeWidth: 1.2,
+            screenStrokeWidth: fillEliminatedPolygons ? 1.2 : 1.8,
             paint: Paint()
               ..style = PaintingStyle.stroke
-              ..color = Colors.red.shade700.withValues(alpha: 0.75)
+              ..color = Colors.red.shade700.withValues(
+                alpha: fillEliminatedPolygons ? 0.75 : 0.90,
+              )
               ..strokeJoin = StrokeJoin.round
               ..strokeCap = StrokeCap.round
               ..isAntiAlias = true,
@@ -460,26 +469,32 @@ class FastRegionScene {
                 if (p.length >= 3) GeoPolygon(outer: p),
             ];
       if (singlePolys.isNotEmpty) {
-        final fillAcc = _VertexBatchAccumulator(
-          Colors.teal.withValues(alpha: singleCityFillAlpha),
-        );
+        final fillAcc = singleCityFillAlpha > 0
+            ? _VertexBatchAccumulator(
+                Colors.teal.withValues(alpha: singleCityFillAlpha),
+              )
+            : null;
         final borderPath = Path();
         for (final poly in singlePolys) {
-          _addPolygonToAccumulator(
-            fillAcc,
-            poly.outer,
-            poly.holes,
-            crs,
-            refWx,
-            refWy,
-            (t) => totalTriangles += t,
-          );
+          if (fillAcc != null) {
+            _addPolygonToAccumulator(
+              fillAcc,
+              poly.outer,
+              poly.holes,
+              crs,
+              refWx,
+              refWy,
+              (t) => totalTriangles += t,
+            );
+          }
           _addRingToPath(borderPath, poly.outer, crs, refWx, refWy);
           for (final hole in poly.holes) {
             _addRingToPath(borderPath, hole, crs, refWx, refWy);
           }
         }
-        fillBatches.addAll(fillAcc.finish());
+        if (fillAcc != null) {
+          fillBatches.addAll(fillAcc.finish());
+        }
         borderBatches.add(
           _BorderBatch(
             path: borderPath,
@@ -546,6 +561,7 @@ class FastRegionOverlayLayer extends StatefulWidget {
     this.multiCityFillAlpha = 0.08,
     this.singleCityFillAlpha = 0.06,
     this.singleCityBorderWidth = 3.0,
+    this.fillEliminatedPolygons = true,
   });
 
   final List<SelectedRegion> cityRegions;
@@ -555,6 +571,7 @@ class FastRegionOverlayLayer extends StatefulWidget {
   final double multiCityFillAlpha;
   final double singleCityFillAlpha;
   final double singleCityBorderWidth;
+  final bool fillEliminatedPolygons;
 
   @override
   State<FastRegionOverlayLayer> createState() => _FastRegionOverlayLayerState();
@@ -603,6 +620,7 @@ class _FastRegionOverlayLayerState extends State<FastRegionOverlayLayer> {
         oldWidget.multiCityFillAlpha != widget.multiCityFillAlpha ||
         oldWidget.singleCityFillAlpha != widget.singleCityFillAlpha ||
         oldWidget.singleCityBorderWidth != widget.singleCityBorderWidth ||
+        oldWidget.fillEliminatedPolygons != widget.fillEliminatedPolygons ||
         !_sameRegions(oldWidget.cityRegions, widget.cityRegions) ||
         !_samePolygons(oldWidget.fallbackPolygons, widget.fallbackPolygons);
     if (changed) {
@@ -633,6 +651,7 @@ class _FastRegionOverlayLayerState extends State<FastRegionOverlayLayer> {
         multiCityFillAlpha: widget.multiCityFillAlpha,
         singleCityFillAlpha: widget.singleCityFillAlpha,
         singleCityBorderWidth: widget.singleCityBorderWidth,
+        fillEliminatedPolygons: widget.fillEliminatedPolygons,
       );
       _scene = scene;
     }

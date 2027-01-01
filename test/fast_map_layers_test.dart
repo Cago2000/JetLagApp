@@ -10,6 +10,7 @@ import 'package:jetlag_app/services/location_service.dart';
 import 'package:jetlag_app/state/game_controller.dart';
 import 'package:jetlag_app/widgets/fast_map_layers.dart';
 import 'package:jetlag_app/widgets/map_hud_widgets.dart';
+import 'package:jetlag_app/widgets/map_overlays_builder.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -535,7 +536,11 @@ void main() {
       await controller.initialize();
       expect(
         controller.availableTerrainLayers,
-        containsAll([MapTerrainLayer.standard, MapTerrainLayer.simple]),
+        containsAll([
+          MapTerrainLayer.standard,
+          MapTerrainLayer.satellite,
+          MapTerrainLayer.simple,
+        ]),
       );
       expect(controller.terrainLayer, MapTerrainLayer.standard);
 
@@ -635,12 +640,183 @@ void main() {
       await tester.tap(find.byTooltip('Terrain layers'));
       await tester.pumpAndSettle();
       expect(find.text('Standard'), findsOneWidget);
+      expect(find.text('Satellite'), findsOneWidget);
       expect(find.text('Simple'), findsOneWidget);
+      await tester.tap(find.text('Satellite'));
+      await tester.pumpAndSettle();
+      expect(controller.terrainLayer, MapTerrainLayer.satellite);
+
+      await tester.tap(find.byTooltip('Terrain layers'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Simple'));
       await tester.pumpAndSettle();
       expect(controller.terrainLayer, MapTerrainLayer.simple);
 
       mapController.dispose();
+      controller.dispose();
+    });
+
+    testWidgets(
+        'Satellite layer leaves hiding zone radius fills transparent and Sea Level layer uses polygon outlines without region fills',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = GameController(
+        locationService: _SteppingLocationService(),
+      );
+      await controller.initialize();
+
+      const cityA = SelectedRegion(
+        id: 'c_a',
+        name: 'City A',
+        placeType: 'city',
+        points: [
+          GeoPoint(51.40, 6.95),
+          GeoPoint(51.40, 7.05),
+          GeoPoint(51.48, 7.05),
+          GeoPoint(51.48, 6.95),
+        ],
+      );
+      const cityB = SelectedRegion(
+        id: 'c_b',
+        name: 'City B',
+        placeType: 'city',
+        points: [
+          GeoPoint(51.40, 7.05),
+          GeoPoint(51.40, 7.15),
+          GeoPoint(51.48, 7.15),
+          GeoPoint(51.48, 7.05),
+        ],
+      );
+
+      // FastRegionScene skips fill batches when fill alpha is 0 (Sea Level)
+      // while preserving polygon outline borders for both single and multi-city.
+      final multiFilled = FastRegionScene.build(
+        crs: const Epsg3857(),
+        cityRegions: const [cityA, cityB],
+        fallbackPolygons: const [],
+        analysis: null,
+        isJetLagTheme: false,
+        multiCityFillAlpha: 0.08,
+        singleCityFillAlpha: 0.06,
+        singleCityBorderWidth: 3.0,
+      );
+      final multiOutlineOnly = FastRegionScene.build(
+        crs: const Epsg3857(),
+        cityRegions: const [cityA, cityB],
+        fallbackPolygons: const [],
+        analysis: null,
+        isJetLagTheme: false,
+        multiCityFillAlpha: 0.0,
+        singleCityFillAlpha: 0.0,
+        singleCityBorderWidth: 3.0,
+      );
+      expect(multiFilled.fillBatchCount, greaterThan(0));
+      expect(multiOutlineOnly.fillBatchCount, 0);
+      expect(multiOutlineOnly.borderBatchCount, multiFilled.borderBatchCount);
+      multiFilled.dispose();
+      multiOutlineOnly.dispose();
+
+      final singleFilled = FastRegionScene.build(
+        crs: const Epsg3857(),
+        cityRegions: const [cityA],
+        fallbackPolygons: [cityA.points],
+        analysis: null,
+        isJetLagTheme: false,
+        multiCityFillAlpha: 0.08,
+        singleCityFillAlpha: 0.06,
+        singleCityBorderWidth: 3.0,
+      );
+      final singleOutlineOnly = FastRegionScene.build(
+        crs: const Epsg3857(),
+        cityRegions: const [cityA],
+        fallbackPolygons: [cityA.points],
+        analysis: null,
+        isJetLagTheme: false,
+        multiCityFillAlpha: 0.0,
+        singleCityFillAlpha: 0.0,
+        singleCityBorderWidth: 3.0,
+      );
+      expect(singleFilled.fillBatchCount, 1);
+      expect(singleOutlineOnly.fillBatchCount, 0);
+      expect(singleOutlineOnly.borderBatchCount, 1);
+      singleFilled.dispose();
+      singleOutlineOnly.dispose();
+
+      // Eliminated / marked-off polygons also drop fill color on Sea Level while keeping outlines.
+      const elimAnalysis = RegionAnalysis(
+        validPolygons: [GeoPolygon(outer: [
+          GeoPoint(51.40, 6.95),
+          GeoPoint(51.40, 7.00),
+          GeoPoint(51.48, 7.00),
+          GeoPoint(51.48, 6.95),
+        ])],
+        eliminatedPolygons: [GeoPolygon(outer: [
+          GeoPoint(51.40, 7.00),
+          GeoPoint(51.40, 7.05),
+          GeoPoint(51.48, 7.05),
+          GeoPoint(51.48, 7.00),
+        ])],
+        outsideMaskPolygons: [],
+        totalAreaSqKm: 10,
+        remainingAreaSqKm: 5,
+        eliminatedAreaSqKm: 5,
+      );
+      final elimFilled = FastRegionScene.build(
+        crs: const Epsg3857(),
+        cityRegions: const [cityA],
+        fallbackPolygons: [cityA.points],
+        analysis: elimAnalysis,
+        isJetLagTheme: false,
+        multiCityFillAlpha: 0.08,
+        singleCityFillAlpha: 0.06,
+        singleCityBorderWidth: 3.0,
+        fillEliminatedPolygons: true,
+      );
+      final elimOutlineOnly = FastRegionScene.build(
+        crs: const Epsg3857(),
+        cityRegions: const [cityA],
+        fallbackPolygons: [cityA.points],
+        analysis: elimAnalysis,
+        isJetLagTheme: false,
+        multiCityFillAlpha: 0.0,
+        singleCityFillAlpha: 0.0,
+        singleCityBorderWidth: 3.0,
+        fillEliminatedPolygons: false,
+      );
+      expect(elimFilled.fillBatchCount, 2); // single-city + eliminated red fill
+      expect(elimOutlineOnly.fillBatchCount, 0);
+      expect(elimOutlineOnly.borderBatchCount, elimFilled.borderBatchCount);
+      elimFilled.dispose();
+      elimOutlineOnly.dispose();
+
+      // Station hiding zones have tinted fill on Standard, transparent fill (outline only) on Satellite.
+      await controller.setGameAreaPoints(cityA.points);
+      await controller.setStationsAndDistrictsForTest(
+        stations: const [
+          TrainStation(
+            id: 'st_1',
+            name: 'Central Station',
+            location: GeoPoint(51.44, 7.00),
+            source: StationSource.api,
+          ),
+        ],
+      );
+      await controller.setShowStationHidingZones(true);
+
+      controller.setTerrainLayer(MapTerrainLayer.standard);
+      final stdPins = buildMainMapStationPins(controller);
+      expect(stdPins, hasLength(1));
+      expect(stdPins.single.showHidingZone, isTrue);
+      expect(stdPins.single.hidingZoneFillColor, isNotNull);
+      expect(stdPins.single.hidingZoneBorderColor, isNotNull);
+
+      controller.setTerrainLayer(MapTerrainLayer.satellite);
+      final satPins = buildMainMapStationPins(controller);
+      expect(satPins, hasLength(1));
+      expect(satPins.single.showHidingZone, isTrue);
+      expect(satPins.single.hidingZoneFillColor, isNull);
+      expect(satPins.single.hidingZoneBorderColor, isNotNull);
+
       controller.dispose();
     });
   });

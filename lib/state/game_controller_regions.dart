@@ -1954,11 +1954,13 @@ mixin _GameControllerRegions on _GameControllerBase {
     return res.grid;
   }
 
-  /// Terrain layers that currently have data loaded. [MapTerrainLayer.standard]
-  /// and [MapTerrainLayer.simple] are always available;
-  /// [MapTerrainLayer.seaLevel] only when the game has an elevation grid.
+  /// Terrain layers that currently have data loaded. [MapTerrainLayer.standard],
+  /// [MapTerrainLayer.satellite], and [MapTerrainLayer.simple] are always
+  /// available; [MapTerrainLayer.seaLevel] only when the game has an elevation
+  /// grid.
   List<MapTerrainLayer> get availableTerrainLayers => [
         MapTerrainLayer.standard,
+        MapTerrainLayer.satellite,
         MapTerrainLayer.simple,
         if (_activeGame.hasElevationGrid) MapTerrainLayer.seaLevel,
       ];
