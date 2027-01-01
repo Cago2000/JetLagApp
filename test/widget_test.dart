@@ -436,7 +436,7 @@ void main() {
 
     expect(controller.activeGame.selectedRegions.length, 2);
     expect(controller.analysis.validPolygons.length, 2);
-    expect(find.text('Added Cities / Regions (2)'), findsOneWidget);
+    expect(find.text('Added Cities (2)'), findsOneWidget);
     expect(find.text('Open Lobby'), findsOneWidget);
 
     // Go to Map and verify both individual city borders are rendered on the map
@@ -1835,7 +1835,7 @@ void main() {
     await tester.tap(find.text('Host Lobby'));
     await tester.pumpAndSettle();
     expect(find.text('Game Setup'), findsOneWidget);
-    expect(find.text('Select Play Region'), findsOneWidget);
+    expect(find.text('Select Cities'), findsOneWidget);
     expect(find.text('Open Lobby'), findsOneWidget);
     expect(controller.lobby.enabled, isTrue);
     expect(controller.lobby.isHost, isTrue);
@@ -5012,23 +5012,17 @@ void main() {
     );
     expect(controller.activeGame.hasCityMatchingData, isFalse);
 
-    // Replace with Ruhrgebiet region + constituent cities
+    // Add a second city (Bochum) -> Matching: City becomes available
     await controller.applyRegionPlace(
       const RegionPlace(
-        id: 'ruhr',
-        name: 'Ruhrgebiet',
-        displayName: 'Ruhrgebiet',
-        placeType: 'region',
-        center: GeoPoint(51.45, 7.10),
-        boundaryPolygon: [
-          GeoPoint(51.38, 6.90),
-          GeoPoint(51.38, 7.30),
-          GeoPoint(51.52, 7.30),
-          GeoPoint(51.52, 6.90),
-        ],
+        id: 'c_bochum',
+        name: 'Bochum',
+        displayName: 'Bochum',
+        placeType: 'city',
+        center: GeoPoint(51.45, 7.19),
+        boundaryPolygon: bochumPoly,
         hasExactPolygon: true,
       ),
-      replaceExisting: true,
     );
     await controller.setStationsAndDistrictsForTest(
       stations: const [
@@ -5041,10 +5035,6 @@ void main() {
       ],
       districts: const [
         DistrictBoundary(id: 'd_frohn', name: 'Frohnhausen', points: frohnPoly),
-      ],
-      cities: const [
-        DistrictBoundary(id: 'c_essen', name: 'Essen', points: essenPoly),
-        DistrictBoundary(id: 'c_bochum', name: 'Bochum', points: bochumPoly),
       ],
     );
     await controller.completeSetup();
@@ -5372,8 +5362,8 @@ void main() {
     expect(find.text('Essen West'), findsNothing);
     expect(find.text('Train Stations (1)'), findsOneWidget);
 
-    // Delete Bochum region
-    await tester.tap(find.byTooltip('Delete region data').first);
+    // Delete Bochum city
+    await tester.tap(find.byTooltip('Delete city data').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Delete'));
     await tester.pumpAndSettle();
@@ -5385,7 +5375,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(controller.cachedRegions, isEmpty);
-    expect(find.text('No cached regions or cities yet.'), findsOneWidget);
+    expect(find.text('No cached cities yet.'), findsOneWidget);
 
     controller.dispose();
   });
@@ -5447,13 +5437,13 @@ void main() {
 
     await tester.tap(find.text('Host Lobby'));
     await tester.pumpAndSettle();
-    final regionTop = tester.getTopLeft(find.text('Select Play Region')).dy;
+    final regionTop = tester.getTopLeft(find.text('Select Cities')).dy;
     await tester.scrollUntilVisible(
       find.text('Game Scale'),
       200,
       scrollable: find.byType(Scrollable).first,
     );
-    expect(find.text('Select Play Region'), findsOneWidget);
+    expect(find.text('Select Cities'), findsOneWidget);
     expect(regionTop, lessThan(250));
 
     await tester.scrollUntilVisible(

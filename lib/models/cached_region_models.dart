@@ -1,12 +1,14 @@
 import 'geo_models.dart';
 import 'station_models.dart';
 
-/// Offline cached data pack for a single city or administrative region.
+/// Offline cached data pack for a single city.
 class CachedRegionData {
   const CachedRegionData({
     required this.id,
     required this.name,
     this.placeType = '',
+    this.country = '',
+    this.state = '',
     this.points = const [],
     required this.updatedAt,
     this.stations = const [],
@@ -21,6 +23,8 @@ class CachedRegionData {
   final String id;
   final String name;
   final String placeType;
+  final String country;
+  final String state;
   final List<GeoPoint> points;
   final DateTime updatedAt;
   final List<TrainStation> stations;
@@ -54,6 +58,8 @@ class CachedRegionData {
     String? id,
     String? name,
     String? placeType,
+    String? country,
+    String? state,
     List<GeoPoint>? points,
     DateTime? updatedAt,
     List<TrainStation>? stations,
@@ -69,6 +75,8 @@ class CachedRegionData {
         id: id ?? this.id,
         name: name ?? this.name,
         placeType: placeType ?? this.placeType,
+        country: country ?? this.country,
+        state: state ?? this.state,
         points: points ?? this.points,
         updatedAt: updatedAt ?? this.updatedAt,
         stations: stations ?? this.stations,
@@ -85,6 +93,8 @@ class CachedRegionData {
         'id': id,
         'name': name,
         if (placeType.trim().isNotEmpty) 'placeType': placeType,
+        if (country.trim().isNotEmpty) 'country': country,
+        if (state.trim().isNotEmpty) 'state': state,
         'points': points.map((p) => p.toJson()).toList(),
         'updatedAt': updatedAt.toIso8601String(),
         'stations': stations.map((s) => s.toJson()).toList(),
@@ -115,6 +125,8 @@ class CachedRegionData {
       id: json['id'] as String? ?? '',
       name: json['name'] as String? ?? 'Region',
       placeType: json['placeType'] as String? ?? '',
+      country: json['country'] as String? ?? '',
+      state: json['state'] as String? ?? '',
       points: (json['points'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(GeoPoint.fromJson)

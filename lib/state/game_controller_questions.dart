@@ -184,8 +184,7 @@ mixin _GameControllerQuestions on _GameControllerBase {
     String? city = findCityForPoint(point)?.name;
     if (city == null) {
       for (final r in _activeGame.selectedRegions) {
-        if (r.isCityPlace &&
-            r.points.length >= 3 &&
+        if (r.points.length >= 3 &&
             MapGeometryEngine.isPointInRing(point, r.points)) {
           city = r.name;
           break;
@@ -254,9 +253,9 @@ mixin _GameControllerQuestions on _GameControllerBase {
 
   @override
   DistrictBoundary? findCityForPoint(GeoPoint point) {
-    final pool = _activeGame.cities.isNotEmpty
-        ? _activeGame.cities
-        : _activeGame.effectiveCitiesForMatching;
+    final pool = _activeGame.effectiveCitiesForMatching.isNotEmpty
+        ? _activeGame.effectiveCitiesForMatching
+        : _activeGame.cities;
     return _findBoundaryForPoint(point, pool);
   }
 

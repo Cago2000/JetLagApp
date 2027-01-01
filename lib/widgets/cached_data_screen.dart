@@ -39,6 +39,7 @@ class _CachedDataScreenState extends State<CachedDataScreen> {
   GameController get controller => widget.controller;
   int? _offlineCacheBytes;
   bool _clearingOfflineCache = false;
+  bool _organizingLegacy = false;
 
   @override
   void initState() {
@@ -120,21 +121,110 @@ class _CachedDataScreenState extends State<CachedDataScreen> {
                   if (regions.isEmpty)
                     const EmptyStatePanel(
                       icon: Icons.folder_off_outlined,
-                      title: 'No cached regions or cities yet.',
+                      title: 'No cached cities yet.',
                       subtitle:
-                          'Search and load region data in Game Setup to cache it here for offline reuse.',
+                          'Search and load city data in Game Setup to cache it here for offline reuse.',
                     )
-                  else
-                    for (var i = 0; i < regions.length; i++) ...[
-                      if (i > 0) const SizedBox(height: 12),
-                      _CachedRegionCard(
-                        region: regions[i],
-                        controller: controller,
-                        isJetLag: isJetLag,
-                        onConfirmDelete: _confirmAction,
-                        onPromptEdit: _promptEditItem,
-                      ),
-                    ],
+                  else ...() {
+                    final grouped = _groupCachedCities(regions);
+                    final widgets = <Widget>[];
+                    for (final country in grouped.countries) {
+                      if (widgets.isNotEmpty) {
+                        widgets.add(const SizedBox(height: 12));
+                      }
+                      widgets.add(
+                        _CachedCountryCard(
+                          group: country,
+                          initiallyExpanded: grouped.countries.length == 1,
+                          controller: controller,
+                          isJetLag: isJetLag,
+                          onConfirmDelete: _confirmAction,
+                          onPromptEdit: _promptEditItem,
+                        ),
+                      );
+                    }
+                    if (grouped.uncategorized.isNotEmpty) {
+                      final canOrganize = grouped.uncategorized
+                          .any((c) => c.points.length >= 3);
+                      if (canOrganize) {
+                        if (widgets.isNotEmpty) {
+                          widgets.add(const SizedBox(height: 12));
+                        }
+                        widgets.add(
+                          Card(
+                            margin: EdgeInsets.zero,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.public, size: 18),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      'Group older cached cities by country & state',
+                                      style: Theme.of(themedCtx)
+                                          .textTheme
+                                          .bodySmall,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  OutlinedButton(
+                                    onPressed: _organizingLegacy
+                                        ? null
+                                        : () async {
+                                            setState(
+                                              () => _organizingLegacy = true,
+                                            );
+                                            await controller
+                                                .backfillCachedRegionLocations();
+                                            if (mounted) {
+                                              setState(
+                                                () => _organizingLegacy = false,
+                                              );
+                                            }
+                                          },
+                                    style: OutlinedButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                      ),
+                                    ),
+                                    child: _organizingLegacy
+                                        ? const SizedBox(
+                                            width: 14,
+                                            height: 14,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        : const Text('Group'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      }
+                    }
+                    for (final city in grouped.uncategorized) {
+                      if (widgets.isNotEmpty) {
+                        widgets.add(const SizedBox(height: 12));
+                      }
+                      widgets.add(
+                        _CachedRegionCard(
+                          region: city,
+                          controller: controller,
+                          isJetLag: isJetLag,
+                          onConfirmDelete: _confirmAction,
+                          onPromptEdit: _promptEditItem,
+                        ),
+                      );
+                    }
+                    return widgets;
+                  }(),
                   const SizedBox(height: 12),
                   _OfflineStorageCard(
                     bytes: _offlineCacheBytes,
@@ -145,7 +235,7 @@ class _CachedDataScreenState extends State<CachedDataScreen> {
                         themedCtx,
                         title: 'Clear Map Tiles & HTTP Cache?',
                         message:
-                            'Clears downloaded map tiles and raw Overpass/Nominatim HTTP responses. Your saved Cached Regions stay intact.',
+                            'Clears downloaded map tiles and raw Overpass/Nominatim HTTP responses. Your saved Cached Cities stay intact.',
                         confirmLabel: 'Clear Cache',
                       );
                       if (!ok || !mounted) return;
@@ -177,7 +267,7 @@ class _CachedDataScreenState extends State<CachedDataScreen> {
                           themedCtx,
                           title: 'Clear All Cached Data?',
                           message:
-                              'This will remove all cached regions, stations, districts, landmarks, elevation grids, map tiles, and offline HTTP caches.',
+                              'This will remove all cached cities, stations, districts, landmarks, elevation grids, map tiles, and offline HTTP caches.',
                           confirmLabel: 'Clear All',
                         );
                         if (!ok || !themedCtx.mounted) return;
@@ -567,11 +657,356 @@ class _ActiveLobbyTile extends StatelessWidget {
   }
 }
 
+class _StateCachedGroup {
+  const _StateCachedGroup({
+    required this.stateName,
+    required this.cities,
+  });
+
+  final String stateName;
+  final List<CachedRegionData> cities;
+}
+
+class _CountryCachedGroup {
+  const _CountryCachedGroup({
+    required this.countryName,
+    required this.states,
+    required this.directCities,
+  });
+
+  final String countryName;
+  final List<_StateCachedGroup> states;
+  final List<CachedRegionData> directCities;
+
+  List<CachedRegionData> get allCities => [
+        for (final s in states) ...s.cities,
+        ...directCities,
+      ];
+}
+
+({
+  List<_CountryCachedGroup> countries,
+  List<CachedRegionData> uncategorized,
+}) _groupCachedCities(List<CachedRegionData> regions) {
+  final countryDisplay = <String, String>{};
+  final statesByCountry = <String, Map<String, List<CachedRegionData>>>{};
+  final stateDisplay = <String, Map<String, String>>{};
+  final directByCountry = <String, List<CachedRegionData>>{};
+  final uncategorized = <CachedRegionData>[];
+
+  for (final r in regions) {
+    final country = r.country.trim();
+    if (country.isEmpty) {
+      uncategorized.add(r);
+      continue;
+    }
+    final cKey = country.toLowerCase();
+    countryDisplay.putIfAbsent(cKey, () => country);
+    final state = r.state.trim();
+    if (state.isEmpty) {
+      (directByCountry[cKey] ??= []).add(r);
+    } else {
+      final sKey = state.toLowerCase();
+      (stateDisplay[cKey] ??= {}).putIfAbsent(sKey, () => state);
+      ((statesByCountry[cKey] ??= {})[sKey] ??= []).add(r);
+    }
+  }
+
+  final countryKeys = countryDisplay.keys.toList()
+    ..sort(
+      (a, b) => countryDisplay[a]!
+          .toLowerCase()
+          .compareTo(countryDisplay[b]!.toLowerCase()),
+    );
+
+  final countries = <_CountryCachedGroup>[];
+  for (final cKey in countryKeys) {
+    final statesMap = statesByCountry[cKey] ?? const {};
+    final stateNameMap = stateDisplay[cKey] ?? const {};
+    final stateKeys = statesMap.keys.toList()
+      ..sort(
+        (a, b) => stateNameMap[a]!
+            .toLowerCase()
+            .compareTo(stateNameMap[b]!.toLowerCase()),
+      );
+    final states = [
+      for (final sKey in stateKeys)
+        _StateCachedGroup(
+          stateName: stateNameMap[sKey]!,
+          cities: List<CachedRegionData>.from(statesMap[sKey]!)
+            ..sort(
+              (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+            ),
+        ),
+    ];
+    final direct = List<CachedRegionData>.from(
+      directByCountry[cKey] ?? const <CachedRegionData>[],
+    )..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    countries.add(
+      _CountryCachedGroup(
+        countryName: countryDisplay[cKey]!,
+        states: states,
+        directCities: direct,
+      ),
+    );
+  }
+
+  return (countries: countries, uncategorized: uncategorized);
+}
+
+class _CachedCountryCard extends StatelessWidget {
+  const _CachedCountryCard({
+    required this.group,
+    required this.initiallyExpanded,
+    required this.controller,
+    required this.isJetLag,
+    required this.onConfirmDelete,
+    required this.onPromptEdit,
+  });
+
+  final _CountryCachedGroup group;
+  final bool initiallyExpanded;
+  final GameController controller;
+  final bool isJetLag;
+  final Future<bool> Function(
+    BuildContext context, {
+    required String title,
+    required String message,
+    required String confirmLabel,
+  }) onConfirmDelete;
+  final Future<({String name, GeoPoint? location})?> Function(
+    BuildContext context, {
+    required String title,
+    required String initialName,
+    GeoPoint? initialLocation,
+  }) onPromptEdit;
+
+  String _subtitleText() {
+    final cityCount = group.allCities.length;
+    final stateCount = group.states.length;
+    final cityLabel = '$cityCount ${cityCount == 1 ? 'city' : 'cities'}';
+    if (stateCount == 0) return cityLabel;
+    final stateLabel = '$stateCount ${stateCount == 1 ? 'state' : 'states'}';
+    return '$stateLabel • $cityLabel';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final accent = isJetLag ? Colors.white : theme.colorScheme.primary;
+    final cKey = group.countryName.toLowerCase();
+
+    return Card(
+      key: Key('cached_country_card_$cKey'),
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: Theme(
+        data: theme.copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          key: PageStorageKey<String>('cached_country_$cKey'),
+          initiallyExpanded: initiallyExpanded,
+          leading: Icon(Icons.public, color: accent),
+          title: Text(
+            group.countryName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+          subtitle: Text(
+            _subtitleText(),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodySmall,
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                tooltip: 'Delete all in ${group.countryName}',
+                visualDensity: VisualDensity.compact,
+                onPressed: () async {
+                  final cities = group.allCities;
+                  final ok = await onConfirmDelete(
+                    context,
+                    title: 'Delete all in "${group.countryName}"?',
+                    message:
+                        'Remove cached data for ${cities.length} ${cities.length == 1 ? 'city' : 'cities'} in ${group.countryName}.',
+                    confirmLabel: 'Delete',
+                  );
+                  if (ok) {
+                    await controller.deleteCachedRegions(
+                      cities.map((c) => c.id),
+                    );
+                  }
+                },
+                icon: Icon(
+                  Icons.delete_outline,
+                  size: 19,
+                  color: Colors.red.shade400,
+                ),
+              ),
+              const Icon(Icons.expand_more),
+            ],
+          ),
+          childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+          children: [
+            for (var i = 0; i < group.states.length; i++) ...[
+              if (i > 0) const SizedBox(height: 8),
+              _CachedStateCard(
+                countryKey: cKey,
+                group: group.states[i],
+                initiallyExpanded: group.states.length == 1,
+                controller: controller,
+                isJetLag: isJetLag,
+                onConfirmDelete: onConfirmDelete,
+                onPromptEdit: onPromptEdit,
+              ),
+            ],
+            for (var i = 0; i < group.directCities.length; i++) ...[
+              if (i > 0 || group.states.isNotEmpty) const SizedBox(height: 8),
+              _CachedRegionCard(
+                region: group.directCities[i],
+                controller: controller,
+                isJetLag: isJetLag,
+                isNested: true,
+                onConfirmDelete: onConfirmDelete,
+                onPromptEdit: onPromptEdit,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CachedStateCard extends StatelessWidget {
+  const _CachedStateCard({
+    required this.countryKey,
+    required this.group,
+    required this.initiallyExpanded,
+    required this.controller,
+    required this.isJetLag,
+    required this.onConfirmDelete,
+    required this.onPromptEdit,
+  });
+
+  final String countryKey;
+  final _StateCachedGroup group;
+  final bool initiallyExpanded;
+  final GameController controller;
+  final bool isJetLag;
+  final Future<bool> Function(
+    BuildContext context, {
+    required String title,
+    required String message,
+    required String confirmLabel,
+  }) onConfirmDelete;
+  final Future<({String name, GeoPoint? location})?> Function(
+    BuildContext context, {
+    required String title,
+    required String initialName,
+    GeoPoint? initialLocation,
+  }) onPromptEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final sKey = group.stateName.toLowerCase();
+    final bgColor = isJetLag
+        ? jetLagLightBlueTagColor.withValues(alpha: 0.28)
+        : cs.surfaceContainerLow;
+    final borderColor = isJetLag
+        ? Colors.white.withValues(alpha: 0.16)
+        : cs.outlineVariant;
+
+    return Material(
+      key: Key('cached_state_card_${countryKey}_$sKey'),
+      color: bgColor,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: borderColor),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Theme(
+        data: theme.copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          key: PageStorageKey<String>('cached_state_${countryKey}_$sKey'),
+          initiallyExpanded: initiallyExpanded,
+          tilePadding: const EdgeInsets.symmetric(horizontal: 12),
+          leading: Icon(
+            Icons.map_outlined,
+            size: 20,
+            color: isJetLag ? Colors.white70 : cs.primary,
+          ),
+          title: Text(
+            group.stateName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+          ),
+          subtitle: Text(
+            '${group.cities.length} ${group.cities.length == 1 ? 'city' : 'cities'}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodySmall,
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                tooltip: 'Delete all in ${group.stateName}',
+                visualDensity: VisualDensity.compact,
+                onPressed: () async {
+                  final ok = await onConfirmDelete(
+                    context,
+                    title: 'Delete all in "${group.stateName}"?',
+                    message:
+                        'Remove cached data for ${group.cities.length} ${group.cities.length == 1 ? 'city' : 'cities'} in ${group.stateName}.',
+                    confirmLabel: 'Delete',
+                  );
+                  if (ok) {
+                    await controller.deleteCachedRegions(
+                      group.cities.map((c) => c.id),
+                    );
+                  }
+                },
+                icon: Icon(
+                  Icons.delete_outline,
+                  size: 18,
+                  color: Colors.red.shade400,
+                ),
+              ),
+              const Icon(Icons.expand_more),
+            ],
+          ),
+          childrenPadding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+          children: [
+            for (var i = 0; i < group.cities.length; i++) ...[
+              if (i > 0) const SizedBox(height: 8),
+              _CachedRegionCard(
+                region: group.cities[i],
+                controller: controller,
+                isJetLag: isJetLag,
+                isNested: true,
+                onConfirmDelete: onConfirmDelete,
+                onPromptEdit: onPromptEdit,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _CachedRegionCard extends StatelessWidget {
   const _CachedRegionCard({
     required this.region,
     required this.controller,
     required this.isJetLag,
+    this.isNested = false,
     required this.onConfirmDelete,
     required this.onPromptEdit,
   });
@@ -579,6 +1014,7 @@ class _CachedRegionCard extends StatelessWidget {
   final CachedRegionData region;
   final GameController controller;
   final bool isJetLag;
+  final bool isNested;
   final Future<bool> Function(
     BuildContext context, {
     required String title,
@@ -603,7 +1039,7 @@ class _CachedRegionCard extends StatelessWidget {
       if (region.railTracks.isNotEmpty) '${region.railTracks.length} rail lines',
       if (region.elevationGrid != null) 'Elevation',
     ];
-    return parts.isEmpty ? 'Region boundary only' : parts.join(' • ');
+    return parts.isEmpty ? 'City boundary only' : parts.join(' • ');
   }
 
   String _categoryLabel(String key) {
@@ -616,100 +1052,100 @@ class _CachedRegionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final headerIcon =
-        region.isCityPlace ? Icons.location_city : Icons.map_outlined;
+    final cs = theme.colorScheme;
+    const headerIcon = Icons.location_city;
 
-    return Card(
-      margin: EdgeInsets.zero,
-      clipBehavior: Clip.antiAlias,
-      child: ExpansionTile(
-        key: PageStorageKey<String>('cached_region_${region.id}'),
-        leading: Icon(headerIcon),
-        title: Row(
-          children: [
-            Flexible(
-              child: Text(
-                region.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
-            ),
-            if (region.placeType.trim().isNotEmpty) ...[
-              const SizedBox(width: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: (isJetLag ? Colors.white : theme.colorScheme.primary)
-                      .withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  region.placeType,
-                  style: const TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
-        subtitle: Text(
-          _summaryText(),
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.bodySmall,
-        ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            IconButton(
-              tooltip: 'Rename region',
-              visualDensity: VisualDensity.compact,
-              onPressed: () async {
-                final edited = await onPromptEdit(
-                  context,
-                  title: 'Rename Region',
-                  initialName: region.name,
-                );
-                if (edited != null) {
-                  await controller.renameCachedRegion(region.id, edited.name);
-                }
-              },
-              icon: const Icon(Icons.edit_outlined, size: 19),
-            ),
-            IconButton(
-              tooltip: 'Delete region data',
-              visualDensity: VisualDensity.compact,
-              onPressed: () async {
-                final ok = await onConfirmDelete(
-                  context,
-                  title: 'Delete "${region.name}"?',
-                  message:
-                      'Remove all cached stations, districts, landmarks, and elevation data for ${region.name}.',
-                  confirmLabel: 'Delete',
-                );
-                if (ok) {
-                  await controller.deleteCachedRegion(region.id);
-                }
-              },
-              icon: Icon(
-                Icons.delete_outline,
-                size: 19,
-                color: Colors.red.shade400,
-              ),
-            ),
-            const Icon(Icons.expand_more),
-          ],
-        ),
-        childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+    final tile = ExpansionTile(
+      key: PageStorageKey<String>('cached_region_${region.id}'),
+      tilePadding: isNested
+          ? const EdgeInsets.symmetric(horizontal: 10)
+          : null,
+      leading: Icon(headerIcon, size: isNested ? 20 : 24),
+      title: Row(
         children: [
+          Flexible(
+            child: Text(
+              region.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+          if (region.placeType.trim().isNotEmpty) ...[
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: (isJetLag ? Colors.white : cs.primary)
+                    .withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                region.placeType,
+                style: const TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+      subtitle: Text(
+        _summaryText(),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.bodySmall,
+      ),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            tooltip: 'Rename city',
+            visualDensity: VisualDensity.compact,
+            onPressed: () async {
+              final edited = await onPromptEdit(
+                context,
+                title: 'Rename City',
+                initialName: region.name,
+              );
+              if (edited != null) {
+                await controller.renameCachedRegion(region.id, edited.name);
+              }
+            },
+            icon: const Icon(Icons.edit_outlined, size: 19),
+          ),
+          IconButton(
+            tooltip: 'Delete city data',
+            visualDensity: VisualDensity.compact,
+            onPressed: () async {
+              final ok = await onConfirmDelete(
+                context,
+                title: 'Delete "${region.name}"?',
+                message:
+                    'Remove all cached stations, districts, landmarks, and elevation data for ${region.name}.',
+                confirmLabel: 'Delete',
+              );
+              if (ok) {
+                await controller.deleteCachedRegion(region.id);
+              }
+            },
+            icon: Icon(
+              Icons.delete_outline,
+              size: 19,
+              color: Colors.red.shade400,
+            ),
+          ),
+          const Icon(Icons.expand_more),
+        ],
+      ),
+      childrenPadding: EdgeInsets.fromLTRB(isNested ? 10 : 14, 0, isNested ? 10 : 14, 12),
+      children: [
           if (!region.hasLoadedData)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: Text(
-                'No cached items inside this region.',
+                'No cached items inside this city.',
                 style: theme.textTheme.bodySmall,
               ),
             ),
@@ -931,6 +1367,33 @@ class _CachedRegionCard extends StatelessWidget {
               ),
             ),
         ],
+    );
+
+    if (isNested) {
+      return Material(
+        color: isJetLag ? JetLagPalette.navyElevated : cs.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(
+            color: isJetLag
+                ? Colors.white.withValues(alpha: 0.14)
+                : cs.outlineVariant,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Theme(
+          data: theme.copyWith(dividerColor: Colors.transparent),
+          child: tile,
+        ),
+      );
+    }
+
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: Theme(
+        data: theme.copyWith(dividerColor: Colors.transparent),
+        child: tile,
       ),
     );
   }

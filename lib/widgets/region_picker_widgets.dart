@@ -21,6 +21,7 @@ class CityRegionSearchPanel extends StatefulWidget {
 
 class _CityRegionSearchPanelState extends State<CityRegionSearchPanel> {
   final TextEditingController _searchController = TextEditingController();
+  bool _hasSearched = false;
 
   @override
   void dispose() {
@@ -35,6 +36,9 @@ class _CityRegionSearchPanelState extends State<CityRegionSearchPanel> {
     }
     if (q.isEmpty) return;
     await widget.controller.searchRegions(q);
+    if (mounted) {
+      setState(() => _hasSearched = true);
+    }
   }
 
   @override
@@ -56,7 +60,7 @@ class _CityRegionSearchPanelState extends State<CityRegionSearchPanel> {
                 children: [
                   Expanded(
                     child: Text(
-                      'Added Cities / Regions (${selectedRegions.length})',
+                      'Added Cities (${selectedRegions.length})',
                       style: Theme.of(context).textTheme.labelLarge,
                     ),
                   ),
@@ -99,7 +103,7 @@ class _CityRegionSearchPanelState extends State<CityRegionSearchPanel> {
                     textInputAction: TextInputAction.search,
                     style: isDark ? const TextStyle(color: Colors.white) : null,
                     decoration: InputDecoration(
-                      hintText: 'Search city, town, canton, or state...',
+                      hintText: 'Search city or town...',
                       prefixIcon: const Icon(Icons.search),
                       filled: isDark,
                       fillColor: isDark ? JetLagPalette.navyElevated : null,
@@ -109,7 +113,7 @@ class _CityRegionSearchPanelState extends State<CityRegionSearchPanel> {
                               onPressed: () {
                                 _searchController.clear();
                                 widget.controller.clearRegionSearchResults();
-                                setState(() {});
+                                setState(() => _hasSearched = false);
                               },
                               icon: const Icon(Icons.clear),
                             ),
@@ -164,6 +168,18 @@ class _CityRegionSearchPanelState extends State<CityRegionSearchPanel> {
                 ),
               ),
             ],
+            if (!isSearching &&
+                error == null &&
+                results.isEmpty &&
+                _hasSearched) ...[
+              const SizedBox(height: 8),
+              Text(
+                'No matching cities found. Search by city or town name.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+              ),
+            ],
             if (results.isNotEmpty) ...[
               const SizedBox(height: 10),
               Text(
@@ -199,18 +215,7 @@ class _RegionSearchResultTile extends StatelessWidget {
   final bool isAdded;
   final VoidCallback onToggle;
 
-  IconData _iconForPlace(RegionPlace place) {
-    final type = place.placeType.trim().toLowerCase();
-    if (type == 'city' ||
-        type == 'town' ||
-        type == 'village' ||
-        type == 'municipality') {
-      return Icons.location_city;
-    }
-    return place.hasExactPolygon
-        ? Icons.pentagon_outlined
-        : Icons.crop_square;
-  }
+  IconData _iconForPlace(RegionPlace place) => Icons.location_city;
 
   @override
   Widget build(BuildContext context) {

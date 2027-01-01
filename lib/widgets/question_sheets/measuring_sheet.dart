@@ -361,7 +361,7 @@ class _MeasuringSheetState extends State<_MeasuringSheet> {
                   Expanded(
                     child: Text(
                       borderPolygons.isEmpty
-                          ? 'No city or play region border loaded during Game Setup.'
+                          ? 'No city border loaded during Game Setup.'
                           : () {
                               final regions = widget
                                   .controller.activeGame.effectiveCityRegions;

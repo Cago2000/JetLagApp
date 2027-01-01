@@ -53,13 +53,6 @@ mixin _GameControllerCache on _GameControllerBase {
                   pointInRegion(RegionSearchService.ringCentroid(d.points))))
             d,
       ];
-      final cities = [
-        for (final c in game.cities)
-          if (singleRegion ||
-              (c.points.length >= 3 &&
-                  pointInRegion(RegionSearchService.ringCentroid(c.points))))
-            c,
-      ];
       final landmarks = <String, List<LandmarkPin>>{};
       game.cachedLandmarks.forEach((catKey, pins) {
         final filtered = [
@@ -131,19 +124,27 @@ mixin _GameControllerCache on _GameControllerBase {
         id: r.id,
         name: existing?.name ?? r.name,
         placeType: r.placeType,
+        country: r.country.trim().isNotEmpty
+            ? r.country.trim()
+            : (existing?.country ?? ''),
+        state: r.state.trim().isNotEmpty
+            ? r.state.trim()
+            : (existing?.state ?? ''),
         points: List<GeoPoint>.from(r.points),
         updatedAt: DateTime.now(),
         stations: mergedStations,
         districts: districts.isNotEmpty
             ? districts
             : (existing?.districts ?? const []),
-        cities: cities.isNotEmpty ? cities : (existing?.cities ?? const []),
+        cities: const [],
         landmarks: mergedLandmarks,
         waterFeatures: water.isNotEmpty
             ? water
             : (existing?.waterFeatures ?? const []),
         railTracks: mergedRailTracks,
-        elevationGrid: game.elevationGrid ?? existing?.elevationGrid,
+        elevationGrid: singleRegion
+            ? (game.elevationGrid ?? existing?.elevationGrid)
+            : (existing?.elevationGrid ?? game.elevationGrid),
       );
       if (!entry.hasLoadedData) continue;
 
@@ -344,18 +345,58 @@ mixin _GameControllerCache on _GameControllerBase {
     }
   }
 
-  Future<void> deleteCachedRegion(String regionId) async {
-    final existed = _cachedRegions.any((r) => r.id == regionId);
-    if (!existed) return;
-    _cachedRegions.removeWhere((r) => r.id == regionId);
+  Future<void> deleteCachedRegion(String regionId) =>
+      deleteCachedRegions([regionId]);
+
+  /// Deletes all cached cities whose IDs are in [regionIds] in one storage write.
+  Future<void> deleteCachedRegions(Iterable<String> regionIds) async {
+    final ids = regionIds.toSet();
+    if (ids.isEmpty) return;
+    final before = _cachedRegions.length;
+    _cachedRegions.removeWhere((r) => ids.contains(r.id));
+    if (_cachedRegions.length == before) return;
     notifyListeners();
     await _storage.saveCachedRegions(_cachedRegions);
     await _apiCache.clearAll();
     if (!isSetupLocked &&
-        _activeGame.selectedRegions.any((r) => r.id == regionId)) {
+        _activeGame.selectedRegions.any((r) => ids.contains(r.id))) {
       await _syncActiveGameWithCachedRegions();
     }
     notifyListeners();
+  }
+
+  /// Lazily backfills missing `country` / `state` metadata for previously
+  /// cached cities via Nominatim reverse geocoding so they appear inside the
+  /// Country → State → City hierarchy in Cached Data.
+  Future<void> backfillCachedRegionLocations() async {
+    final candidates = [
+      for (final r in _cachedRegions)
+        if (r.country.trim().isEmpty && r.points.length >= 3) r,
+    ];
+    if (candidates.isEmpty) return;
+    var changed = false;
+    for (final item in candidates) {
+      if (_isDisposed) return;
+      final centroid = GeoMath.ringCentroid(item.points);
+      final meta = await _regionSearchService.reverseGeocodeCountryState(
+        centroid,
+      );
+      if (_isDisposed || meta == null) continue;
+      if (meta.country.isEmpty && meta.state.isEmpty) continue;
+      final idx = _cachedRegions.indexWhere((r) => r.id == item.id);
+      if (idx < 0) continue;
+      final current = _cachedRegions[idx];
+      if (current.country.trim().isNotEmpty) continue;
+      _cachedRegions[idx] = current.copyWith(
+        country: meta.country,
+        state: meta.state,
+      );
+      changed = true;
+    }
+    if (changed && !_isDisposed) {
+      await _storage.saveCachedRegions(_cachedRegions);
+      notifyListeners();
+    }
   }
 
   Future<int> offlineDiskCacheBytes() => totalOfflineCacheBytes(

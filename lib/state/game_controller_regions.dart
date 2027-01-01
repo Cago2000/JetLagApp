@@ -258,6 +258,8 @@ mixin _GameControllerRegions on _GameControllerBase {
       id: place.id,
       name: place.name,
       placeType: place.placeType,
+      country: place.country,
+      state: place.state,
       points: points,
     );
 
@@ -319,16 +321,14 @@ mixin _GameControllerRegions on _GameControllerBase {
       _lastDistrictsFetchError = fetched.errorMessage;
       _lastDistrictsFromCache = fetched.fromCache;
       final failedCompletely = fetched.errorMessage != null &&
-          fetched.districts.isEmpty &&
-          fetched.cities.isEmpty;
+          fetched.districts.isEmpty;
       if (!failedCompletely && _activeGame.effectiveRegionPolygons.isNotEmpty) {
         await _updateActiveGame(
           _activeGame.copyWith(
             districts: fetched.districts,
-            cities: fetched.cities,
+            cities: const [],
           ),
-          recompute:
-              fetched.cities.isNotEmpty || _activeGame.cities.isNotEmpty,
+          recompute: _activeGame.cities.isNotEmpty,
           persist: persist,
         );
         if (persist) {
@@ -1683,29 +1683,21 @@ mixin _GameControllerRegions on _GameControllerBase {
         notifyListeners();
 
         final canUseCachedDistricts = allCached != null &&
-            allCached.every(
-              (c) => c.districts.isNotEmpty || c.cities.isNotEmpty,
-            );
+            allCached.every((c) => c.districts.isNotEmpty);
         if (canUseCachedDistricts) {
           final districtById = <String, DistrictBoundary>{};
-          final cityById = <String, DistrictBoundary>{};
           for (final c in allCached) {
             for (final d in c.districts) {
               districtById[d.id] = d;
             }
-            for (final city in c.cities) {
-              cityById[city.id] = city;
-            }
           }
           final restoredDistricts = districtById.values.toList();
-          final restoredCities = cityById.values.toList();
           await _updateActiveGame(
             _activeGame.copyWith(
               districts: restoredDistricts,
-              cities: restoredCities,
+              cities: const [],
             ),
-            recompute:
-                restoredCities.isNotEmpty || _activeGame.cities.isNotEmpty,
+            recompute: _activeGame.cities.isNotEmpty,
             persist: false,
           );
           districtsFetched = restoredDistricts.length;

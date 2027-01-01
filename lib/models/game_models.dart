@@ -392,77 +392,23 @@ class JetLagGame {
   static final Expando<List<RailTrack>> _visibleRailTracksCache =
       Expando<List<RailTrack>>('visibleRailTracks');
 
-  static GeoPoint _ringCentroid(List<GeoPoint> ring) =>
-      GeoMath.ringCentroid(ring);
-
-  static bool _isPointInRing(GeoPoint point, List<GeoPoint> ring) =>
-      GeoMath.isPointInRing(point, ring);
-
-  /// Resolves the active play region into constituent city regions whenever an
-  /// aggregate non-city region (such as Ruhrgebiet) has 2+ constituent cities
-  /// loaded in [cities]. Single cities and manually selected multiple cities
-  /// remain intact; mixed selections expand only aggregate regions.
+  /// Returns the selected city boundaries forming the active play area.
   List<SelectedRegion> get effectiveCityRegions {
     final cached = _effectiveCityRegionsCache[this];
     if (cached != null) return cached;
-    if (selectedRegions.isEmpty) {
-      _effectiveCityRegionsCache[this] = const [];
-      return const [];
-    }
-    final validCities = [
-      for (final c in cities)
-        if (c.points.length >= 3) c,
-    ];
-    if (validCities.length < 2) {
-      final result = List<SelectedRegion>.unmodifiable(selectedRegions);
-      _effectiveCityRegionsCache[this] = result;
-      return result;
-    }
-    final expanded = <SelectedRegion>[];
-    final seenIds = <String>{};
-    for (final r in selectedRegions) {
-      if (r.isCityPlace || r.points.length < 3) {
-        if (seenIds.add(r.id)) expanded.add(r);
-        continue;
-      }
-      final inside = <DistrictBoundary>[];
-      for (final c in validCities) {
-        if (_isPointInRing(_ringCentroid(c.points), r.points)) {
-          inside.add(c);
-        }
-      }
-      if (inside.length >= 2) {
-        for (final c in inside) {
-          if (seenIds.add(c.id)) {
-            expanded.add(
-              SelectedRegion(
-                id: c.id,
-                name: c.name,
-                placeType: 'city',
-                points: c.points,
-              ),
-            );
-          }
-        }
-      } else {
-        if (seenIds.add(r.id)) expanded.add(r);
-      }
-    }
-    final result = List<SelectedRegion>.unmodifiable(
-      expanded.isNotEmpty ? expanded : selectedRegions,
-    );
+    final result = selectedRegions.isEmpty
+        ? const <SelectedRegion>[]
+        : List<SelectedRegion>.unmodifiable(selectedRegions);
     _effectiveCityRegionsCache[this] = result;
     return result;
   }
 
   /// `true` when only a single city boundary is selected (so `Matching -> City`
   /// is not meaningful and stays hidden from Custom Questions & Question sheet).
-  bool get isSingleCityRegion =>
-      effectiveCityRegions.length == 1 &&
-      effectiveCityRegions.first.isCityPlace;
+  bool get isSingleCityRegion => effectiveCityRegions.length == 1;
 
-  /// `true` when the active play region can support the `Matching -> City`
-  /// question (multiple cities or an aggregate non-city region).
+  /// `true` when the active play area can support the `Matching -> City`
+  /// question (hidden only when a single city is selected).
   bool get supportsCityMatchingQuestion => !isSingleCityRegion;
 
   bool isCatalogItemAvailableForRegion(QuestionCatalogItem item) =>
@@ -546,20 +492,16 @@ class JetLagGame {
   bool get hasDistrictMatchingData =>
       isDistrictMatchingEnabled && districts.length >= 2;
 
-  /// Constituent city boundaries for City matching and `[City]-[District]` pin labels.
-  /// Prefers Overpass-loaded cities inside regions; falls back to multiple city
-  /// boundaries when the user added 2+ city regions directly in Step 2.
+  /// City boundaries for City matching and `[City]-[District]` pin labels
+  /// when 2+ cities are selected in Game Setup.
   List<DistrictBoundary> get effectiveCitiesForMatching {
-    if (cities.length >= 2) return cities;
     final cityRegions = [
       for (final r in selectedRegions)
-        if (r.isCityPlace && r.points.length >= 3)
+        if (r.points.length >= 3)
           DistrictBoundary(id: r.id, name: r.name, points: r.points),
     ];
     if (cityRegions.length >= 2) return cityRegions;
-    if (cities.isNotEmpty && selectedRegions.any((r) => !r.isCityPlace)) {
-      return cities;
-    }
+    if (cities.length >= 2) return cities;
     return const [];
   }
 
