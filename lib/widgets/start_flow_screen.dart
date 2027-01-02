@@ -229,6 +229,7 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
       title: isNextRound ? 'Start Round $roundNum?' : 'Start Game?',
       message: fullMsg,
       confirmLabel: isNextRound ? 'Start Round $roundNum' : 'Start Game',
+      isDestructive: true,
     );
     if (!confirmed || !mounted) return;
     final res = await widget.controller.startGameFromLobby();

@@ -89,12 +89,22 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.textContaining('GPS off for: Tim'), findsOneWidget);
 
-    // Tap Start Game -> confirmation dialog includes GPS heads-up for Tim
+    // Tap Start Game -> confirmation dialog includes GPS heads-up for Tim & red confirm button
     await tester.tap(find.byKey(const Key('lobby_start_round_btn')));
     await tester.pumpAndSettle();
     expect(
       find.textContaining('GPS is currently off for: Tim.'),
       findsOneWidget,
+    );
+    final confirmBtn = tester.widget<FilledButton>(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(FilledButton),
+      ),
+    );
+    expect(
+      confirmBtn.style?.backgroundColor?.resolve(<WidgetState>{}),
+      Colors.red.shade700,
     );
 
     // Dismiss dialog cleanly
