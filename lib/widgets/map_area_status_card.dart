@@ -339,19 +339,15 @@ class AreaStatusCard extends StatelessWidget {
                               color: primaryFg,
                             ),
                           )
-                        : Container(
-                            width: 24,
-                            height: 24,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: Colors.green.shade700,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: Colors.white.withValues(alpha: 0.9),
-                                width: 1.5,
-                              ),
-                            ),
-                            child: const IncognitoPinIcon(size: 13),
+                        : _TeamGpsCenterIcon(
+                            letter: 'H',
+                            iconColor: isDarkTextContext
+                                ? Colors.green.shade400
+                                : Colors.green.shade700,
+                            badgeColor: Colors.green.shade700,
+                            cutoutColor: isJetLag
+                                ? JetLagPalette.navy
+                                : theme.colorScheme.surfaceContainerLow,
                           ),
                   ),
                 if (onCenterSeekerGps != null || onCenterGps != null)
@@ -378,23 +374,15 @@ class AreaStatusCard extends StatelessWidget {
                               color: primaryFg,
                             ),
                           )
-                        : Container(
-                            width: 24,
-                            height: 24,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: Colors.blue.shade800,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: Colors.white.withValues(alpha: 0.9),
-                                width: 1.5,
-                              ),
-                            ),
-                            child: const Icon(
-                              Icons.search,
-                              color: Colors.white,
-                              size: 14,
-                            ),
+                        : _TeamGpsCenterIcon(
+                            letter: 'S',
+                            iconColor: isDarkTextContext
+                                ? Colors.lightBlue.shade300
+                                : Colors.blue.shade700,
+                            badgeColor: Colors.blue.shade700,
+                            cutoutColor: isJetLag
+                                ? JetLagPalette.navy
+                                : theme.colorScheme.surfaceContainerLow,
                           ),
                   ),
                 if (useMockGps)
@@ -569,6 +557,66 @@ class _NorthCompassPainter extends CustomPainter {
   bool shouldRepaint(covariant _NorthCompassPainter oldDelegate) =>
       oldDelegate.ringColor != ringColor ||
       oldDelegate.southColor != southColor;
+}
+
+class _TeamGpsCenterIcon extends StatelessWidget {
+  const _TeamGpsCenterIcon({
+    required this.letter,
+    required this.iconColor,
+    required this.badgeColor,
+    required this.cutoutColor,
+  });
+
+  final String letter;
+  final Color iconColor;
+  final Color badgeColor;
+  final Color cutoutColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 28,
+      height: 28,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned(
+            left: 1,
+            top: 1,
+            child: Icon(
+              Icons.my_location,
+              size: 22,
+              color: iconColor,
+            ),
+          ),
+          Positioned(
+            right: 0,
+            bottom: 0,
+            child: Container(
+              width: 13,
+              height: 13,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: badgeColor,
+                shape: BoxShape.circle,
+                border: Border.all(color: cutoutColor, width: 1.3),
+              ),
+              child: Text(
+                letter,
+                textScaler: TextScaler.noScaling,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 8.5,
+                  fontWeight: FontWeight.w900,
+                  height: 1.0,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _HudPillButton extends StatelessWidget {

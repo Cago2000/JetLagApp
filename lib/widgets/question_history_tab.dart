@@ -249,12 +249,94 @@ class _QuestionHistoryTabState extends State<QuestionHistoryTab> {
             showRadarRings: false,
             child: Column(
             children: [
-              if (canEditQuestions || toggleableQuestions.isNotEmpty)
+              if (questions.isNotEmpty ||
+                  canEditQuestions ||
+                  toggleableQuestions.isNotEmpty)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                   child: Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
+                      if (questions.isNotEmpty)
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Builder(
+                              builder: (ctx) {
+                                final economy = controller.roundCardEconomy;
+                                final theme = Theme.of(ctx);
+                                final isDark =
+                                    theme.brightness == Brightness.dark ||
+                                        isJetLag;
+                                final accent = isDark
+                                    ? JetLagPalette.activeOrange
+                                    : theme.colorScheme.primary;
+                                return Container(
+                                  key: const Key(
+                                    'questions_card_economy_strip',
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: (isDark
+                                            ? Colors.white
+                                            : theme.colorScheme
+                                                .surfaceContainerHighest)
+                                        .withValues(alpha: isDark ? 0.08 : 0.6),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: (isDark
+                                              ? Colors.white
+                                              : theme
+                                                  .colorScheme.outlineVariant)
+                                          .withValues(
+                                        alpha: isDark ? 0.14 : 0.6,
+                                      ),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.style_outlined,
+                                        size: 15,
+                                        color: accent,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Flexible(
+                                        child: Text(
+                                          '${economy.billedQuestionCount} '
+                                          '${economy.billedQuestionCount == 1 ? 'question' : 'questions'} • '
+                                          'Hider drew ${economy.totalDraw}, kept ${economy.totalKeep}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: theme.textTheme.labelSmall
+                                              ?.copyWith(
+                                            fontWeight: FontWeight.w700,
+                                            color: isDark
+                                                ? Colors.white
+                                                    .withValues(alpha: 0.92)
+                                                : theme.colorScheme.onSurface,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        )
+                      else
+                        const Spacer(),
+                      if (questions.isNotEmpty &&
+                          (toggleableQuestions.isNotEmpty || canEditQuestions))
+                        const SizedBox(width: 8),
                       if (toggleableQuestions.isNotEmpty)
                         IconButton(
                           key: const Key('questions_toggle_all_visibility_btn'),
@@ -311,69 +393,6 @@ class _QuestionHistoryTabState extends State<QuestionHistoryTab> {
                 )
               else
                 const SizedBox(height: 8),
-              if (questions.isNotEmpty)
-                Builder(
-                  builder: (ctx) {
-                    final economy = controller.roundCardEconomy;
-                    final theme = Theme.of(ctx);
-                    final isDark =
-                        theme.brightness == Brightness.dark || isJetLag;
-                    final accent = isDark
-                        ? JetLagPalette.activeOrange
-                        : theme.colorScheme.primary;
-                    return Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-                      child: Container(
-                        key: const Key('questions_card_economy_strip'),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: (isDark
-                                  ? Colors.white
-                                  : theme.colorScheme.surfaceContainerHighest)
-                              .withValues(alpha: isDark ? 0.08 : 0.6),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: (isDark
-                                    ? Colors.white
-                                    : theme.colorScheme.outlineVariant)
-                                .withValues(alpha: isDark ? 0.14 : 0.6),
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.style_outlined,
-                              size: 15,
-                              color: accent,
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                '${economy.billedQuestionCount} '
-                                '${economy.billedQuestionCount == 1 ? 'question' : 'questions'} • '
-                                'Hider drew ${economy.totalDraw}, kept ${economy.totalKeep}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                  color: isDark
-                                      ? Colors.white.withValues(alpha: 0.92)
-                                      : theme.colorScheme.onSurface,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
               if (questions.length >= 3)
                 SizedBox(
                   height: 38,

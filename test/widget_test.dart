@@ -8642,6 +8642,28 @@ void main() {
       final seekerCenterBtn = find.byKey(const Key('map_center_seeker_gps_btn'));
       expect(hiderCenterBtn, findsOneWidget);
       expect(seekerCenterBtn, findsOneWidget);
+      expect(
+        find.descendant(
+          of: hiderCenterBtn,
+          matching: find.byIcon(Icons.my_location),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: hiderCenterBtn, matching: find.text('H')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: seekerCenterBtn,
+          matching: find.byIcon(Icons.my_location),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: seekerCenterBtn, matching: find.text('S')),
+        findsOneWidget,
+      );
 
       await tester.tap(seekerCenterBtn);
       await tester.pumpAndSettle();

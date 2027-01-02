@@ -57,11 +57,16 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(
-      find.byKey(const Key('questions_card_economy_strip')),
-      findsOneWidget,
-    );
+    final stripFinder = find.byKey(const Key('questions_card_economy_strip'));
+    final visFinder = find.byKey(const Key('questions_toggle_all_visibility_btn'));
+    expect(stripFinder, findsOneWidget);
+    expect(visFinder, findsOneWidget);
     expect(find.text('2 questions • Hider drew 6, kept 3'), findsOneWidget);
+
+    final stripRect = tester.getRect(stripFinder);
+    final visRect = tester.getRect(visFinder);
+    expect(stripRect.left, lessThan(visRect.left));
+    expect((stripRect.center.dy - visRect.center.dy).abs(), lessThan(4.0));
 
     controller.dispose();
   });
