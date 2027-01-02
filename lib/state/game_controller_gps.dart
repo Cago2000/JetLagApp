@@ -54,8 +54,11 @@ mixin _GameControllerGps on _GameControllerBase {
           _activeGame.phase != GamePhase.setup &&
           _activeGame.phase != GamePhase.gameOver;
       _syncForegroundLobbyService(l, needsLobbyPoll);
-      if (res.point != null && _shouldTrackGameLocation(_activeGame)) {
-        await _recordOwnGroupLocation(res.point!, publishIfLive: true);
+      if (res.point != null) {
+        _appendLocalGpsTrailPoint(res.point!);
+        if (_shouldTrackGameLocation(_activeGame)) {
+          await _recordOwnGroupLocation(res.point!, publishIfLive: true);
+        }
       }
       _syncBackgroundLocationTracking();
     } else if (!silent) {
@@ -257,6 +260,7 @@ mixin _GameControllerGps on _GameControllerBase {
     _lastLocationFetchedAt = now;
     _locationError = null;
     _fgsLocationPermSynced = true;
+    _appendLocalGpsTrailPoint(point);
     if (_activeGame.lobby.enabled && _shouldTrackGameLocation(_activeGame)) {
       final persistNow = _lastGpsPersistAt == null ||
           now.difference(_lastGpsPersistAt!) >= const Duration(seconds: 60);
@@ -395,6 +399,7 @@ mixin _GameControllerGps on _GameControllerBase {
     _mockGpsLocation = point;
     _locationError = null;
     _currentLocation = point;
+    _appendLocalGpsTrailPoint(point);
     _syncLobbyTicker();
     if (_activeGame.lobby.enabled) {
       unawaited(_recordOwnGroupLocation(point, publishIfLive: true));

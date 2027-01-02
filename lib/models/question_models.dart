@@ -9,7 +9,7 @@ enum GameSize {
     scopeDescription: 'Town / small city (30–100 stations)',
     estimatedDuration: '4–8 hours',
     hidingPeriodMinutes: 30,
-    hidingZoneRadiusMeters: 500,
+    hidingZoneRadiusMeters: 400,
     radarPresetsMeters: [
       400,
       800,

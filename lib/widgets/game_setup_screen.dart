@@ -921,6 +921,33 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                       'Toggle which aspects to fetch for your selected cities, then load them all at once.',
                       style: theme.textTheme.bodySmall,
                     ),
+                    if (widget.controller.areSelectedCitiesCachedOffline) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        key: const Key('setup_cached_offline_badge'),
+                        children: [
+                          Icon(
+                            Icons.offline_pin_outlined,
+                            size: 15,
+                            color: isDark
+                                ? JetLagPalette.liveEmerald
+                                : Colors.teal.shade700,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Selected cities are cached locally — previously loaded data restores offline.',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: isDark
+                                    ? JetLagPalette.liveEmerald
+                                    : Colors.teal.shade800,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 6),
                     Row(
                       children: [

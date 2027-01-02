@@ -379,7 +379,7 @@ void main() {
     await seeker1Ctrl.startEndgameAtStation(stationA);
 
     expect(seeker1Ctrl.activeGame.endgameStation, stationA);
-    expect(seeker1Ctrl.analysis.remainingAreaSqKm, closeTo(0.785, 0.08));
+    expect(seeker1Ctrl.analysis.remainingAreaSqKm, closeTo(0.503, 0.06));
     expect(seeker1Ctrl.validActiveStationCount, 1);
     // Seekers do NOT get popup or push notifications since they trigger it.
     expect(seeker1Ctrl.pendingEndgameAlerts, isEmpty);
@@ -394,7 +394,7 @@ void main() {
 
     for (final ctrl in [hiderCtrl, seeker2Ctrl]) {
       expect(ctrl.activeGame.endgameStation, stationA);
-      expect(ctrl.analysis.remainingAreaSqKm, closeTo(0.785, 0.08));
+      expect(ctrl.analysis.remainingAreaSqKm, closeTo(0.503, 0.06));
       expect(ctrl.validActiveStationCount, 1);
     }
     expect(seeker2Ctrl.pendingEndgameAlerts, isEmpty);
@@ -428,7 +428,7 @@ void main() {
     seeker1Ctrl.toggleEndgameAreaMarking(true);
     expect(seeker1Ctrl.showEndgameAreaMarking, isTrue);
     expect(seeker1Ctrl.effectiveEndgameStationForMap, stationA);
-    expect(seeker1Ctrl.analysis.remainingAreaSqKm, closeTo(0.785, 0.08));
+    expect(seeker1Ctrl.analysis.remainingAreaSqKm, closeTo(0.503, 0.06));
 
     // Hider station pins highlight the active Endgame station in deep orange.
     final hiderPins = buildMainMapStationPins(hiderCtrl);
@@ -641,7 +641,7 @@ void main() {
     // Hider station detail sheet shows read-only Active Endgame Zone without Start/Exit buttons
     await tester.tap(find.text('Open Station Sheet'));
     await tester.pumpAndSettle();
-    expect(find.text('Active Endgame Zone (500 m)'), findsOneWidget);
+    expect(find.text('Active Endgame Zone (400 m)'), findsOneWidget);
     expect(find.text('Start endgame'), findsNothing);
     expect(find.text('Exit endgame'), findsNothing);
   });
@@ -781,7 +781,7 @@ void main() {
     );
     expect(find.text('Endgame'), findsOneWidget);
     expect(find.textContaining('Zurich HB'), findsOneWidget);
-    expect(controller.analysis.remainingAreaSqKm, closeTo(0.785, 0.08));
+    expect(controller.analysis.remainingAreaSqKm, closeTo(0.503, 0.06));
 
     // Toggle OFF -> reveals remaining pre-endgame area while staying in Endgame
     await tester.tap(find.byKey(const Key('questions_endgame_area_switch')));
@@ -802,7 +802,7 @@ void main() {
     await tester.tap(find.byKey(const Key('questions_endgame_area_switch')));
     await tester.pumpAndSettle();
     expect(controller.showEndgameAreaMarking, isTrue);
-    expect(controller.analysis.remainingAreaSqKm, closeTo(0.785, 0.08));
+    expect(controller.analysis.remainingAreaSqKm, closeTo(0.503, 0.06));
 
     // Exit Endgame -> fixed section disappears
     await controller.clearEndgame();

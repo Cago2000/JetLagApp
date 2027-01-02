@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../models/cached_region_models.dart';
 import '../models/game_models.dart';
@@ -249,6 +250,11 @@ class _CachedDataScreenState extends State<CachedDataScreen> {
                         'Offline map tiles & HTTP cache cleared.',
                       );
                     },
+                  ),
+                  const SizedBox(height: 12),
+                  _GameBackupRestoreCard(
+                    controller: controller,
+                    isJetLag: isJetLag,
                   ),
                 ],
               ),
@@ -1688,6 +1694,207 @@ class _EditCachedItemDialogState extends State<_EditCachedItemDialog> {
             Navigator.of(context).pop((name: cleanName, location: parsedPoint));
           },
           child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+}
+
+class _GameBackupRestoreCard extends StatelessWidget {
+  const _GameBackupRestoreCard({
+    required this.controller,
+    required this.isJetLag,
+  });
+
+  final GameController controller;
+  final bool isJetLag;
+
+  Future<void> _exportActiveGame(BuildContext context) async {
+    appHapticSelection();
+    final json = controller.exportGameJson();
+    final name = controller.activeGame.name;
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          text: json,
+          subject: '$name — Jet Lag Game Backup',
+        ),
+      );
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: json)).catchError((_) {});
+      if (!context.mounted) return;
+      showAppSnackBar(context, 'Game backup JSON copied to clipboard.');
+    }
+  }
+
+  Future<void> _importGameJson(BuildContext context) async {
+    final raw = await showAppDialog<String>(
+      context: context,
+      builder: (_) => const _ImportGameJsonDialog(),
+    );
+    if (raw == null || raw.trim().isEmpty || !context.mounted) return;
+    final res = await controller.importGamesFromJson(raw);
+    if (!context.mounted) return;
+    if (res.isSuccess) {
+      final importedName = res.games.first.name;
+      showAppSnackBar(context, 'Imported "$importedName" cleanly.');
+    } else {
+      showAppSnackBar(
+        context,
+        res.errorMessage ?? 'Could not import game JSON.',
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final accent = isJetLag ? Colors.white : cs.primary;
+    final subtitleStyle = theme.textTheme.bodySmall?.copyWith(
+      color: isJetLag ? const Color(0xFFD1D5DB) : cs.onSurfaceVariant,
+    );
+
+    return Card(
+      key: const Key('game_backup_restore_card'),
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.import_export_rounded, color: accent),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Game Backup & Restore',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: isJetLag ? Colors.white : null,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Export or import a full game setup & history as JSON.',
+                        style: subtitleStyle,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    key: const Key('cached_data_export_game_btn'),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: () => _exportActiveGame(context),
+                    icon: const Icon(Icons.ios_share_rounded, size: 16),
+                    label: const Text(
+                      'Export JSON',
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    key: const Key('cached_data_import_game_btn'),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: () => _importGameJson(context),
+                    icon: const Icon(Icons.download_rounded, size: 16),
+                    label: const Text(
+                      'Import JSON',
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ImportGameJsonDialog extends StatefulWidget {
+  const _ImportGameJsonDialog();
+
+  @override
+  State<_ImportGameJsonDialog> createState() => _ImportGameJsonDialogState();
+}
+
+class _ImportGameJsonDialogState extends State<_ImportGameJsonDialog> {
+  final TextEditingController _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pasteClipboard() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain)
+        .catchError((_) => null);
+    final text = data?.text;
+    if (text != null && text.isNotEmpty && mounted) {
+      _ctrl.text = text;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Import Game Backup'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            key: const Key('import_game_json_field'),
+            controller: _ctrl,
+            minLines: 4,
+            maxLines: 7,
+            decoration: const InputDecoration(
+              hintText: 'Paste exported Jet Lag game JSON here...',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: _pasteClipboard,
+              icon: const Icon(Icons.content_paste, size: 16),
+              label: const Text('Paste'),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('confirm_import_game_json_btn'),
+          onPressed: () => Navigator.of(context).pop(_ctrl.text),
+          child: const Text('Import'),
         ),
       ],
     );
