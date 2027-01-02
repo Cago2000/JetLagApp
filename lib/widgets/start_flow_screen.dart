@@ -207,13 +207,27 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
   Future<void> _startGame() async {
     final roundNum = widget.controller.activeGame.roundNumber;
     final isNextRound = roundNum > 1;
+    final missingGpsNames = [
+      for (final p in widget.controller.lobby.players)
+        if (!p.hasGps) p.displayName,
+    ];
+    final warnings = <String>[
+      if (missingGpsNames.isNotEmpty)
+        'GPS is currently off for: ${missingGpsNames.join(', ')}.',
+      if (widget.controller.seekerPlayers.isEmpty)
+        'Seeker Team has no players assigned yet.',
+    ];
+    final baseMsg = isNextRound
+        ? 'Start Round $roundNum now? Teams will lock once the hiding period begins.'
+        : 'Start Round 1 now? Teams and lobby setup will lock once the hiding period begins.';
+    final fullMsg = warnings.isEmpty
+        ? baseMsg
+        : '$baseMsg\n\nHeads up:\n• ${warnings.join('\n• ')}';
     final confirmed = await showConfirmDialog(
       context: context,
       icon: Icons.play_arrow_rounded,
       title: isNextRound ? 'Start Round $roundNum?' : 'Start Game?',
-      message: isNextRound
-          ? 'Start Round $roundNum now? Teams will lock once the hiding period begins.'
-          : 'Start Round 1 now? Teams and lobby setup will lock once the hiding period begins.',
+      message: fullMsg,
       confirmLabel: isNextRound ? 'Start Round $roundNum' : 'Start Game',
     );
     if (!confirmed || !mounted) return;
@@ -1086,6 +1100,80 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
                   ),
                   const SizedBox(height: 12),
                   LobbyTeamsAndLeaderboardCard(controller: widget.controller),
+                  if (widget.controller.lobby.players.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Builder(
+                      builder: (ctx) {
+                        final players = widget.controller.lobby.players;
+                        final missingGps = [
+                          for (final p in players)
+                            if (!p.hasGps) p.displayName,
+                        ];
+                        final hidersCount =
+                            widget.controller.hiderPlayers.length;
+                        final seekersCount =
+                            widget.controller.seekerPlayers.length;
+                        final allReady = missingGps.isEmpty &&
+                            hidersCount > 0 &&
+                            seekersCount > 0;
+                        final isDark =
+                            isJetLag || theme.brightness == Brightness.dark;
+                        final accent = allReady
+                            ? (isDark
+                                ? JetLagPalette.liveEmerald
+                                : Colors.teal.shade700)
+                            : (isDark
+                                ? JetLagPalette.gold
+                                : Colors.amber.shade900);
+                        final text = allReady
+                            ? 'All ${players.length} players GPS ready • '
+                                '$hidersCount ${hidersCount == 1 ? 'Hider' : 'Hiders'} vs '
+                                '$seekersCount ${seekersCount == 1 ? 'Seeker' : 'Seekers'}'
+                            : (missingGps.isNotEmpty
+                                ? 'GPS off for: ${missingGps.join(', ')}'
+                                : (hidersCount == 0
+                                    ? 'Need at least 1 Hider before starting'
+                                    : 'Seeker Team has no players yet'));
+                        return Container(
+                          key: const Key('lobby_readiness_banner'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: isDark ? 0.14 : 0.10),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: accent.withValues(alpha: 0.45),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                allReady
+                                    ? Icons.verified_outlined
+                                    : Icons.gps_off,
+                                size: 16,
+                                color: accent,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  text,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: isDark ? Colors.white : accent,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ],
                 ],
               ),
             ),
