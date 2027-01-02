@@ -8,6 +8,7 @@ import 'package:jetlag_app/models/question_models.dart';
 import 'package:jetlag_app/models/station_models.dart';
 import 'package:jetlag_app/services/location_service.dart';
 import 'package:jetlag_app/state/game_controller.dart';
+import 'package:jetlag_app/widgets/app_osm_tile_layer.dart';
 import 'package:jetlag_app/widgets/fast_map_layers.dart';
 import 'package:jetlag_app/widgets/map_hud_widgets.dart';
 import 'package:jetlag_app/widgets/map_overlays_builder.dart';
@@ -818,6 +819,69 @@ void main() {
       expect(satPins.single.hidingZoneBorderColor, isNotNull);
 
       controller.dispose();
+    });
+
+    testWidgets(
+        'Map zoom-out clamps to single-world minZoom and FastMapLayers survive extreme zoom',
+        (tester) async {
+      final mapController = MapController();
+      const city = SelectedRegion(
+        id: 'c_zoom',
+        name: 'Essen',
+        placeType: 'city',
+        points: [
+          GeoPoint(51.40, 6.95),
+          GeoPoint(51.40, 7.05),
+          GeoPoint(51.48, 7.05),
+          GeoPoint(51.48, 6.95),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 800,
+              child: FlutterMap(
+                mapController: mapController,
+                options: MapOptions(
+                  initialCenter: const LatLng(51.45, 7.01),
+                  initialZoom: 12.0,
+                  minZoom: kAppMapMinZoom,
+                  maxZoom: kAppMapMaxZoom,
+                  cameraConstraint: kAppMapCameraConstraint,
+                ),
+                children: const [
+                  FastRegionOverlayLayer(
+                    cityRegions: [city],
+                    isJetLagTheme: false,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // Zooming out to 0 or negative must clamp to kAppMapMinZoom (>= 3.0)
+      // so the map never duplicates into multiple worlds or hangs painters.
+      mapController.move(const LatLng(51.45, 7.01), 0.0);
+      await tester.pump();
+      expect(mapController.camera.zoom, greaterThanOrEqualTo(kAppMapMinZoom));
+
+      mapController.move(const LatLng(51.45, 7.01), -5.0);
+      await tester.pump();
+      expect(mapController.camera.zoom, greaterThanOrEqualTo(kAppMapMinZoom));
+
+      // Panning toward extreme poles / antimeridian stays contained inside single world.
+      mapController.move(const LatLng(89.0, 179.0), kAppMapMinZoom);
+      await tester.pump();
+      expect(mapController.camera.center.latitude, lessThan(85.0));
+      expect(mapController.camera.center.longitude, lessThan(180.0));
+
+      mapController.dispose();
     });
   });
 }

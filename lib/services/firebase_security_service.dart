@@ -58,7 +58,6 @@ class FirebaseSecurityService {
   Future<void>? _initInFlight;
 
   bool get isSdkConfigured => _sdkConfigured;
-  bool get isAppCheckActivated => _appCheckActivated;
 
   String? get currentUid {
     if (_uidOverride != null) return _uidOverride();

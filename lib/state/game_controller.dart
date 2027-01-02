@@ -179,7 +179,6 @@ abstract class _GameControllerBase extends ChangeNotifier {
 
   // Train station & rail track fetching state
   bool _isFetchingStations = false;
-  String? _stationFetchError;
   bool _includeSubwayAndLightRail = false;
   bool _isFetchingRailTracks = false;
   String? _railTrackFetchError;
@@ -209,7 +208,6 @@ abstract class _GameControllerBase extends ChangeNotifier {
   String? _regionDataCurrentAspect;
   String? _regionDataLoadStatus;
   List<String> _regionDataLoadErrors = const [];
-  bool _stationsNeedsReload = false;
   final Set<String> _loadedEmptyRegionAspects = <String>{};
 
   // Lobby sync state
@@ -1183,9 +1181,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
       List.unmodifiable(_cachedRegions);
 
   bool get isTrainStationsLoadedForRegion =>
-      (_activeGame.apiStations.any((s) => !s.isSubwayOrLightRail) ||
-          _loadedEmptyRegionAspects.contains('Train Stations')) &&
-      !_stationsNeedsReload;
+      _activeGame.apiStations.any((s) => !s.isSubwayOrLightRail) ||
+      _loadedEmptyRegionAspects.contains('Train Stations');
 
   bool get isSubwayLightRailLoadedForRegion =>
       _activeGame.apiStations.any((s) => s.isSubwayOrLightRail) ||
@@ -1214,8 +1211,6 @@ abstract class _GameControllerBase extends ChangeNotifier {
 
   int get subwayLightRailStationCount =>
       _activeGame.apiStations.where((s) => s.isSubwayOrLightRail).length;
-
-  int get railTrackCount => _activeGame.railTracks.length;
 
   bool get isDistrictsLoadedForRegion =>
       _activeGame.districts.isNotEmpty ||
@@ -1468,8 +1463,6 @@ abstract class _GameControllerBase extends ChangeNotifier {
   }
 
   bool get isFetchingStations => _isFetchingStations;
-  String? get stationFetchError => _stationFetchError;
-  bool get includeSubwayAndLightRail => _includeSubwayAndLightRail;
   bool get isFetchingRailTracks => _isFetchingRailTracks;
   String? get railTrackFetchError => _railTrackFetchError;
 
@@ -2002,7 +1995,6 @@ abstract class _GameControllerBase extends ChangeNotifier {
     int? customHidingPeriodMinutes,
     double? customHidingZoneRadiusMeters,
   });
-  Future<void> deleteGame(String gameId);
   Future<ElevationGrid?> ensureElevationGridLoaded();
   Future<LobbyPublishResult> endRoundAndPrepareNextRound({
     int bonusMinutes = 0,

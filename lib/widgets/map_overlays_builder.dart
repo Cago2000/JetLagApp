@@ -41,10 +41,6 @@ const _multiCityPalette = <Color>[
   Color(0xFF65A30D),
 ];
 
-/// Returns the distinct overlay color assigned to the [index]-th city.
-Color cityColorForIndex(int index) =>
-    _multiCityPalette[index % _multiCityPalette.length];
-
 const _adjacencyToleranceMeters = 650.0;
 
 typedef _GeoBBox = ({

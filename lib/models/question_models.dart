@@ -716,19 +716,6 @@ class QuestionCatalog {
   static List<QuestionCatalogItem> itemsForType(QuestionType type) =>
       _itemsByType[type] ?? const [];
 
-  static bool isKeyEnabledForSize(
-    String key,
-    GameSize size, {
-    Set<String> disabledKeys = const {},
-  }) {
-    if (size == GameSize.custom) {
-      return !disabledKeys.contains(key);
-    }
-    final item = _byKey[key];
-    if (item == null) return true;
-    return item.isAvailableInPreset(size);
-  }
-
   /// Returns the set of disabled keys corresponding to a preset [size].
   static Set<String> disabledKeysForPreset(GameSize size) => {
         for (final item in items)

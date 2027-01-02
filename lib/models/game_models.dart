@@ -693,8 +693,6 @@ class JetLagGame {
             List<TrainStation>.unmodifiable([...apiStations, ...customStations]),
       };
 
-  bool get hasRailTracks => railTracks.isNotEmpty;
-
   bool get hasHeavyRailTracks =>
       railTracks.any((t) => t.category == RailTrackCategory.heavyRail);
 

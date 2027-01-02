@@ -496,6 +496,9 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
                       center.longitude,
                     ),
                     initialZoom: 12.0,
+                    minZoom: kAppMapMinZoom,
+                    maxZoom: kAppMapMaxZoom,
+                    cameraConstraint: kAppMapCameraConstraint,
                     onMapReady: () {
                       _mapReady = true;
                       _fitRegionIfReady();

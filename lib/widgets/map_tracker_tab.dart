@@ -606,6 +606,9 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                         options: MapOptions(
                           initialCenter: _cameraCenter,
                           initialZoom: 12.0,
+                          minZoom: kAppMapMinZoom,
+                          maxZoom: kAppMapMaxZoom,
+                          cameraConstraint: kAppMapCameraConstraint,
                           backgroundColor: isSimpleTerrain
                               ? const Color(0xFFF2F4F7)
                               : (isSatelliteTerrain

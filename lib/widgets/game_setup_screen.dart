@@ -555,6 +555,9 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                     _fallbackCenter.longitude,
                                   ),
                                   initialZoom: 11.0,
+                                  minZoom: kAppMapMinZoom,
+                                  maxZoom: kAppMapMaxZoom,
+                                  cameraConstraint: kAppMapCameraConstraint,
                                   interactionOptions: const InteractionOptions(
                                     flags: InteractiveFlag.none,
                                   ),

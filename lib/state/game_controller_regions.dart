@@ -144,7 +144,6 @@ mixin _GameControllerRegions on _GameControllerBase {
   }
 
   void _resetRegionLoadTracking() {
-    _stationsNeedsReload = false;
     _railTrackFetchError = null;
     _loadedEmptyRegionAspects.clear();
     _regionDataLoadErrors = const [];
@@ -550,15 +549,6 @@ mixin _GameControllerRegions on _GameControllerBase {
   // Train Stations (Region API & Custom List)
   // ---------------------------------------------------------------------------
 
-  void setIncludeSubwayAndLightRail(bool value) {
-    if (_includeSubwayAndLightRail == value) return;
-    _includeSubwayAndLightRail = value;
-    if (_activeGame.apiStations.isNotEmpty) {
-      _stationsNeedsReload = true;
-    }
-    notifyListeners();
-  }
-
   Future<StationFetchResult> fetchStationsInRegion({
     bool? includeSubwayAndLightRail,
     StationCategoryFilter? filter,
@@ -576,7 +566,6 @@ mixin _GameControllerRegions on _GameControllerBase {
             ? StationCategoryFilter.all
             : StationCategoryFilter.railOnly);
     _isFetchingStations = true;
-    _stationFetchError = null;
     notifyListeners();
 
     final result = await _stationService.fetchStationsInRegions(
@@ -588,7 +577,6 @@ mixin _GameControllerRegions on _GameControllerBase {
 
     _isFetchingStations = false;
     if (result.isSuccess) {
-      _stationsNeedsReload = false;
       final List<TrainStation> mergedStations;
       switch (effectiveFilter) {
         case StationCategoryFilter.railOnly:
@@ -632,8 +620,6 @@ mixin _GameControllerRegions on _GameControllerBase {
         ),
       );
       await _syncActiveRegionsToCache();
-    } else {
-      _stationFetchError = result.errorMessage;
     }
     notifyListeners();
     return result;
@@ -914,25 +900,6 @@ mixin _GameControllerRegions on _GameControllerBase {
         _activeGame.customStations.where((s) => s.id != stationId).toList();
     await _updateActiveGame(
       _activeGame.copyWith(customStations: updated),
-    );
-    notifyListeners();
-  }
-
-  Future<void> clearCustomStations() async {
-    if (isSetupLocked || _activeGame.customStations.isEmpty) return;
-    await _updateActiveGame(
-      _activeGame.copyWith(customStations: const []),
-    );
-    notifyListeners();
-  }
-
-  Future<void> clearApiStations() async {
-    if (isSetupLocked || _activeGame.apiStations.isEmpty) return;
-    await _updateActiveGame(
-      _activeGame.copyWith(
-        apiStations: const [],
-        clearStationsFetchedAt: true,
-      ),
     );
     notifyListeners();
   }
@@ -1511,7 +1478,6 @@ mixin _GameControllerRegions on _GameControllerBase {
 
     _isLoadingRegionData = true;
     _regionDataLoadErrors = const [];
-    _stationFetchError = null;
     _railTrackFetchError = null;
     notifyListeners();
 
@@ -1952,7 +1918,6 @@ mixin _GameControllerRegions on _GameControllerBase {
   /// station list.
   Future<void> clearAllLoadedRegionData() async {
     if (isSetupLocked) return;
-    _stationsNeedsReload = false;
     _railTrackFetchError = null;
     _loadedEmptyRegionAspects.clear();
     final hadCities = _activeGame.cities.isNotEmpty;

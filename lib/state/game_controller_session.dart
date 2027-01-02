@@ -1041,30 +1041,6 @@ mixin _GameControllerSession on _GameControllerBase {
     notifyListeners();
   }
 
-  @override
-  Future<void> deleteGame(String gameId) async {
-    if (_games.length <= 1) return;
-    _games = _games.where((g) => g.id != gameId).toList();
-    if (_activeGame.id == gameId) {
-      _lobbySessionEpoch++;
-      _resetLobbySyncStateForNewSession();
-      _activeGame = _games.first;
-      if (_activeGame.lobby.enabled &&
-          _activeGame.lobby.roomCode.trim().isNotEmpty &&
-          _activeGame.phase != GamePhase.setup) {
-        _awaitingInitialLobbyQuestionPull = true;
-      }
-      _hiderPreviewPendingQuestionIds.clear();
-      clearQuestionDrafts();
-      _recomputeRegion();
-      _syncTicker();
-      _syncLobbyTicker();
-      _reconcilePendingQuestionNotifications(restoreMissingForHider: true);
-    }
-    await _persist();
-    notifyListeners();
-  }
-
   // ---------------------------------------------------------------------------
   // Import & Export (.json file / shareable settings)
   // ---------------------------------------------------------------------------

@@ -12,6 +12,20 @@ import '../models/question_models.dart';
 import '../models/station_models.dart';
 import 'map_overlays_builder.dart';
 
+/// Wraps [refScreenX] into the nearest horizontal world copy around [halfW]
+/// in O(1) time so extreme zoom-out or longitude offsets can never hang.
+double _wrapToNearestWorldX(
+  double refScreenX,
+  double halfW,
+  double worldWidth,
+) {
+  if (!refScreenX.isFinite || !worldWidth.isFinite || worldWidth <= 1e-3) {
+    return refScreenX;
+  }
+  final shift = ((refScreenX - halfW + worldWidth * 0.5) / worldWidth).floor();
+  return refScreenX - shift * worldWidth;
+}
+
 /// Shared map-rotation transformer matching `flutter_map`'s internal layer
 /// transform so custom canvas layers stay pixel-aligned under map rotation.
 class _MapLayerTransform extends StatelessWidget {
@@ -678,23 +692,18 @@ class _FastRegionPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final zoomScale = camera.crs.scale(camera.zoom);
     final k = zoomScale / FastRegionScene.refScale;
-    if (k <= 0 || !k.isFinite) return;
+    if (k < 1e-6 || !k.isFinite) return;
 
     var refScreenX = scene.refWx * zoomScale - camera.pixelOrigin.dx;
     final refScreenY = scene.refWy * zoomScale - camera.pixelOrigin.dy;
 
     // Keep aligned with nearest world copy if user pans across ±180° longitude.
     if (camera.crs.replicatesWorldLongitude) {
-      final worldWidth = camera.getWorldWidthAtZoom();
-      if (worldWidth > 0) {
-        final halfW = size.width * 0.5;
-        while (refScreenX - halfW > worldWidth * 0.5) {
-          refScreenX -= worldWidth;
-        }
-        while (refScreenX - halfW < -worldWidth * 0.5) {
-          refScreenX += worldWidth;
-        }
-      }
+      refScreenX = _wrapToNearestWorldX(
+        refScreenX,
+        size.width * 0.5,
+        camera.getWorldWidthAtZoom(),
+      );
     }
 
     canvas.save();
@@ -1238,22 +1247,17 @@ class _FastRailTracksPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final zoomScale = camera.crs.scale(camera.zoom);
     final k = zoomScale / FastRailTracksScene.refScale;
-    if (k <= 0 || !k.isFinite) return;
+    if (k < 1e-6 || !k.isFinite) return;
 
     var refScreenX = scene.refWx * zoomScale - camera.pixelOrigin.dx;
     final refScreenY = scene.refWy * zoomScale - camera.pixelOrigin.dy;
 
     if (camera.crs.replicatesWorldLongitude) {
-      final worldWidth = camera.getWorldWidthAtZoom();
-      if (worldWidth > 0) {
-        final halfW = size.width * 0.5;
-        while (refScreenX - halfW > worldWidth * 0.5) {
-          refScreenX -= worldWidth;
-        }
-        while (refScreenX - halfW < -worldWidth * 0.5) {
-          refScreenX += worldWidth;
-        }
-      }
+      refScreenX = _wrapToNearestWorldX(
+        refScreenX,
+        size.width * 0.5,
+        camera.getWorldWidthAtZoom(),
+      );
     }
 
     final zoomFactor = ((camera.zoom - 9.0) / 5.0).clamp(0.0, 1.0);
@@ -1821,22 +1825,17 @@ class _FastDistrictBordersPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final zoomScale = camera.crs.scale(camera.zoom);
     final k = zoomScale / FastRegionScene.refScale;
-    if (k <= 0 || !k.isFinite) return;
+    if (k < 1e-6 || !k.isFinite) return;
 
     var refScreenX = scene.refWx * zoomScale - camera.pixelOrigin.dx;
     final refScreenY = scene.refWy * zoomScale - camera.pixelOrigin.dy;
 
     if (camera.crs.replicatesWorldLongitude) {
-      final worldWidth = camera.getWorldWidthAtZoom();
-      if (worldWidth > 0) {
-        final halfW = size.width * 0.5;
-        while (refScreenX - halfW > worldWidth * 0.5) {
-          refScreenX -= worldWidth;
-        }
-        while (refScreenX - halfW < -worldWidth * 0.5) {
-          refScreenX += worldWidth;
-        }
-      }
+      refScreenX = _wrapToNearestWorldX(
+        refScreenX,
+        size.width * 0.5,
+        camera.getWorldWidthAtZoom(),
+      );
     }
 
     canvas.save();

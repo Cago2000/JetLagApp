@@ -691,13 +691,6 @@ class RegionSearchService {
     );
   }
 
-  /// Fetches city districts (Stadtteile / suburbs / quarters) inside [regionPolygons]
-  /// from the Overpass API. Returns an empty list if none are found or on error.
-  Future<List<DistrictBoundary>> fetchDistrictsInRegions(
-    List<List<GeoPoint>> regionPolygons,
-  ) async =>
-      (await fetchDistrictsAndCitiesInRegions(regionPolygons)).districts;
-
   /// Parses Overpass JSON `elements` into [DistrictBoundary] polygons inside [regionPolygons].
   /// Prefers `admin_level=10` per region/city polygon, falling back to `admin_level=9` / suburb
   /// for cities that do not define level-10 subdivisions.
