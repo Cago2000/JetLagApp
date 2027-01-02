@@ -303,6 +303,7 @@ class JetLagGame {
     this.undoCardHistory = const [],
     this.redoCardHistory = const [],
     this.roundHistory = const [],
+    this.gpsTrail = const [],
     this.vetoTokens = 0,
     this.randomizeTokens = 0,
   })  : customHidingPeriodMinutes =
@@ -329,7 +330,20 @@ class JetLagGame {
   final List<List<HiderCard>> undoCardHistory;
   final List<List<HiderCard>> redoCardHistory;
   final List<RoundRecord> roundHistory;
+  final List<GeoPoint> gpsTrail;
   final int vetoTokens;
+
+  static const int maxGpsTrailPoints = 500;
+  static const double minGpsTrailStepMeters = 35.0;
+
+  double get gpsTrailDistanceMeters {
+    if (gpsTrail.length < 2) return 0.0;
+    var total = 0.0;
+    for (var i = 1; i < gpsTrail.length; i++) {
+      total += GeoMath.haversineMeters(gpsTrail[i - 1], gpsTrail[i]);
+    }
+    return total;
+  }
   final int randomizeTokens;
   final CountdownTimerState hidingTimer;
   final CountdownTimerState questionTimer;
@@ -758,6 +772,7 @@ class JetLagGame {
     List<List<HiderCard>>? undoCardHistory,
     List<List<HiderCard>>? redoCardHistory,
     List<RoundRecord>? roundHistory,
+    List<GeoPoint>? gpsTrail,
     int? vetoTokens,
     int? randomizeTokens,
     CountdownTimerState? hidingTimer,
@@ -813,6 +828,7 @@ class JetLagGame {
       undoCardHistory: undoCardHistory ?? this.undoCardHistory,
       redoCardHistory: redoCardHistory ?? this.redoCardHistory,
       roundHistory: roundHistory ?? this.roundHistory,
+      gpsTrail: gpsTrail ?? this.gpsTrail,
       vetoTokens: vetoTokens ?? this.vetoTokens,
       randomizeTokens: randomizeTokens ?? this.randomizeTokens,
       hidingTimer: hidingTimer ?? this.hidingTimer,
@@ -923,6 +939,8 @@ class JetLagGame {
               .toList(),
         if (roundHistory.isNotEmpty)
           'roundHistory': roundHistory.map((r) => r.toJson()).toList(),
+        if (gpsTrail.isNotEmpty)
+          'gpsTrail': gpsTrail.map((p) => p.toJson()).toList(),
         if (vetoTokens > 0) 'vetoTokens': vetoTokens,
         if (randomizeTokens > 0) 'randomizeTokens': randomizeTokens,
         'hidingTimer': hidingTimer.toJson(),
@@ -1035,6 +1053,10 @@ class JetLagGame {
       roundHistory: (json['roundHistory'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(RoundRecord.fromJson)
+          .toList(),
+      gpsTrail: (json['gpsTrail'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(GeoPoint.fromJson)
           .toList(),
       vetoTokens: ((json['vetoTokens'] as num?)?.toInt() ?? 0).clamp(0, 99),
       randomizeTokens:

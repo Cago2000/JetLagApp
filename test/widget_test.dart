@@ -1860,7 +1860,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.activeGame.size, GameSize.small);
     expect(controller.activeGame.effectiveHidingPeriodMinutes, 30);
-    expect(controller.activeGame.effectiveHidingZoneRadiusMeters, 500);
+    expect(controller.activeGame.effectiveHidingZoneRadiusMeters, 400);
     await tester.enterText(
       find.byKey(const Key('setup_hiding_time_field')),
       '45',

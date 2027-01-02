@@ -296,6 +296,7 @@ abstract class _GameControllerBase extends ChangeNotifier {
   bool _showLandmarkPreviewsOnMap = false;
   bool _showQuestionIcons = true;
   bool _showQuestionLines = true;
+  bool _showGpsTrail = false;
   bool _debugDisableQuestionWait = false;
   bool _isRevealingPendingQuestions = false;
   bool _isFinishingHidingTimer = false;
@@ -478,6 +479,8 @@ abstract class _GameControllerBase extends ChangeNotifier {
   bool get showLandmarkPreviewsOnMap => _showLandmarkPreviewsOnMap;
   bool get showQuestionIcons => _showQuestionIcons;
   bool get showQuestionLines => _showQuestionLines;
+  bool get showGpsTrail => _showGpsTrail;
+  List<GeoPoint> get gpsTrail => _activeGame.gpsTrail;
   bool get debugDisableQuestionWait => _debugDisableQuestionWait;
   bool get debugSkipAllTimers => _debugDisableQuestionWait;
   LocalNotificationService get notificationService => _notificationService;
@@ -1022,6 +1025,30 @@ abstract class _GameControllerBase extends ChangeNotifier {
     return m > 1 ? '$rule (${m}x)' : rule;
   }
 
+  /// Cumulative Hider card-draw economy earned from all non-replaced questions
+  /// asked in the current round (accounting for repeat multipliers and Expert
+  /// Mode negative-answer penalties).
+  ({int totalDraw, int totalKeep, int billedQuestionCount})
+      get roundCardEconomy {
+    var totalDraw = 0;
+    var totalKeep = 0;
+    var count = 0;
+    final qs = _activeGame.questions;
+    for (var i = 0; i < qs.length; i++) {
+      final q = qs[i];
+      if (q.isRandomizedReplaced) continue;
+      final mult = effectiveQuestionCostMultiplierAt(i);
+      totalDraw += effectiveBaseDrawCount(q.type) * mult;
+      totalKeep += effectiveBaseKeepCount(q.type) * mult;
+      count++;
+    }
+    return (
+      totalDraw: totalDraw,
+      totalKeep: totalKeep,
+      billedQuestionCount: count,
+    );
+  }
+
   /// Questions projected onto the map and geometry engine. For Hiders, any
   /// pending question toggled ON for preview is evaluated live against the
   /// Hider's current GPS position so they can see the difference immediately.
@@ -1335,6 +1362,55 @@ abstract class _GameControllerBase extends ChangeNotifier {
     if (_showQuestionLines == show) return;
     _showQuestionLines = show;
     notifyListeners();
+  }
+
+  void setShowGpsTrail(bool show) {
+    if (_showGpsTrail == show) return;
+    _showGpsTrail = show;
+    _gpsPinRevisionNotifier.value++;
+    notifyListeners();
+  }
+
+  Future<void> clearGpsTrail() async {
+    if (_activeGame.gpsTrail.isEmpty) return;
+    await _updateActiveGame(
+      _activeGame.copyWith(gpsTrail: const []),
+      recompute: false,
+    );
+    _gpsPinRevisionNotifier.value++;
+    notifyListeners();
+  }
+
+  void _appendLocalGpsTrailPoint(GeoPoint point) {
+    final phase = _activeGame.phase;
+    if (phase != GamePhase.hiding &&
+        phase != GamePhase.selectingZone &&
+        phase != GamePhase.playing) {
+      return;
+    }
+    final existing = _activeGame.gpsTrail;
+    if (existing.isNotEmpty) {
+      final moved = GeoMath.haversineMeters(existing.last, point);
+      if (moved < JetLagGame.minGpsTrailStepMeters) {
+        return;
+      }
+    }
+    final nextTrail = existing.length >= JetLagGame.maxGpsTrailPoints
+        ? [
+            ...existing.sublist(
+              existing.length - JetLagGame.maxGpsTrailPoints + 1,
+            ),
+            point,
+          ]
+        : [...existing, point];
+    final updated = _activeGame.copyWith(gpsTrail: nextTrail);
+    _activeGame = updated;
+    final idx = _games.indexWhere((g) => g.id == updated.id);
+    if (idx >= 0) {
+      _games[idx] = updated;
+    }
+    _hasUnpersistedGpsUpdate = true;
+    _gpsPinRevisionNotifier.value++;
   }
 
   void setPreviewLandmarkCategory(MeasuringCategory? category) {

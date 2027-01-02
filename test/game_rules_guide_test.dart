@@ -55,7 +55,7 @@ void main() {
     expect(find.text('Hiding Zone & Endgame Rules'), findsOneWidget);
     expect(find.text('Radar Questions'), findsNothing);
 
-    // Scroll back to All and search for "Split Advisor"
+    // Scroll back to All and search for "GPS Trail"
     await tester.ensureVisible(
       find.byKey(const Key('rules_filter_all')),
     );
@@ -63,10 +63,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(
       find.byKey(const Key('rules_guide_search_field')),
-      'Split Advisor',
+      'GPS Trail',
     );
     await tester.pumpAndSettle();
-    expect(find.text('Map & Offline Strategy Tools'), findsOneWidget);
+    expect(find.text('Map & Offline Tools'), findsOneWidget);
     expect(find.text('Radar Questions'), findsNothing);
 
     controller.dispose();

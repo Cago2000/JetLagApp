@@ -129,9 +129,9 @@ class _GameRulesGuideScreenState extends State<GameRulesGuideScreen> {
         badge: _costBadge(QuestionType.thermometer),
         summary: 'Travel a minimum distance from Point A to Point B to split the map in half.',
         bullets: [
-          'Lock Point A via GPS and close the sheet to follow your live distance-traveled HUD banner while riding a train or walking.',
+          'Lock Point A via GPS before moving, then set Point B once you have traveled at least the target distance.',
           'HOTTER means the Hider is closer to Point B; COLDER means closer to Point A (dividing the map along the perpendicular bisector).',
-          'Tap Finish on the live progress banner once you cross the target distance to auto-fill Point B.',
+          'Use the Map button to preview the target ring and bisector on the map before sending.',
         ],
       ),
       _GuideItem(
@@ -157,7 +157,7 @@ class _GameRulesGuideScreenState extends State<GameRulesGuideScreen> {
         bullets: [
           'SAME keeps only the matching zone (or Voronoi cell of your nearest landmark); DIFFERENT eliminates it.',
           'Station Name Length matches on the exact character length of the nearest station name.',
-          'Check the Question Deck checklist to see which Matching categories are still fresh.',
+          'Use Map Preview before sending to see the exact area that would be kept or eliminated.',
         ],
       ),
       _GuideItem(
@@ -180,7 +180,7 @@ class _GameRulesGuideScreenState extends State<GameRulesGuideScreen> {
         badge: '${_costBadge(QuestionType.photo)} • ${photoMins}m limit',
         summary: 'Request a specific real-world photo from the Hider within the photo timer.',
         bullets: [
-          'Each Photo category has strict framing rules (viewable in Game Info and the Question Deck).',
+          'Each Photo category has strict framing rules (viewable in Game Info and the Photo question sheet).',
           'Standard response limit is 10 minutes (Small/Medium) or 20 minutes (Large).',
           'If the Hider physically cannot take a valid photo in their zone, they can mark "Cannot Send".',
         ],
@@ -193,7 +193,7 @@ class _GameRulesGuideScreenState extends State<GameRulesGuideScreen> {
         summary: 'How card draw costs scale when repeating questions.',
         bullets: [
           'Asking the exact same question key a 2nd time doubles its card cost (2×), a 3rd time triples it (3×), and so on.',
-          'Open the Deck button in the Questions tab to see Fresh vs Asked questions and their next-ask cost.',
+          'The Questions tab tracks the total cards drawn and kept by the Hider across the round.',
           'Expert Mode (optional in Setup) doubles the card cost whenever a Radar, Thermometer, or Matching question returns a negative answer.',
         ],
       ),
@@ -201,10 +201,10 @@ class _GameRulesGuideScreenState extends State<GameRulesGuideScreen> {
         category: _GuideCategory.deck,
         icon: Icons.style_rounded,
         accent: JetLagPalette.liveEmerald,
-        title: 'Time Bonus Hand, Curses & Powerups',
+        title: 'Time Bonuses, Curses & Powerups',
         summary: 'How Hiders manage their hand during a round.',
         bullets: [
-          'Time Bonus Hand (Hider-only): Record your drawn Time Bonus cards locally in the Curses & Deck tab — they are never shared with Seekers and auto-fill the End Round bonus screen.',
+          'Time Bonus Cards: Add your Time Bonus minutes on the End Round screen to boost your official hiding time.',
           'Curses: Play Curses against Seekers to impose movement rules, timers, or temporary Question Blockers.',
           'Veto Token: Cancels a pending question so Seekers receive no answer (they still pay the card cost).',
           'Randomize Token: Replaces a pending question with a random enabled question of the same type.',
@@ -217,7 +217,7 @@ class _GameRulesGuideScreenState extends State<GameRulesGuideScreen> {
         title: 'Hiding Zone & Endgame Rules',
         summary: 'Staying legal inside your zone and closing out the hunt.',
         bullets: [
-          'Once Seeking begins, Hiders must remain inside their chosen station\'s hiding zone radius. Watch the Hider Zone Guard banner for live distance & return bearing.',
+          'Once Seeking begins, Hiders must remain inside their chosen station\'s hiding zone radius (default 400 m Small, 500 m Medium, 1 km Large).',
           'When Seekers arrive at the station they believe hides the Hiders, Seekers trigger Endgame on that station.',
           'Triggering Endgame notifies the Hiders and clips the map to that station\'s zone. If Seekers guessed wrong, they can toggle the Endgame overlay off from the top of the Questions tab without aborting.',
         ],
@@ -226,14 +226,13 @@ class _GameRulesGuideScreenState extends State<GameRulesGuideScreen> {
         category: _GuideCategory.tools,
         icon: Icons.explore_outlined,
         accent: JetLagPalette.railCyan,
-        title: 'Map & Offline Strategy Tools',
-        summary: 'Built-in tools to speed up deductions on transit.',
+        title: 'Map & Offline Tools',
+        summary: 'Built-in tools to keep gameplay smooth on transit.',
         bullets: [
-          'Remaining Stations Explorer: Tap the station count in the top HUD to search, filter, and jump to uneliminated stations.',
-          'Split Advisor (Seekers): Tap the lightbulb icon on the map to rank enabled questions by expected area cut from your GPS or map center.',
-          'Distance & Bearing Ruler: Tap the ruler icon to measure multi-point routes with bearing and walking time.',
-          'Private Map Notes & Local GPS Trail: Long-press the map to drop private color-coded pins; enable your local GPS Breadcrumb Trail in Settings.',
-          'Round Replay & Share Log: Scrub step-by-step map eliminations or export a chronological Q&A summary from the Questions tab.',
+          'Local GPS Trail: Toggle your device-only GPS breadcrumb trail in Settings to see where you have already traveled (never shared with the opposing team).',
+          'Terrain Layers: Switch between Standard, Simple, Satellite, and Sea Level elevation views right from the map.',
+          'Cached Cities Offline Quick-Pick: Load a city once in Setup to cache its stations, districts, and landmarks for instant offline reuse in future games.',
+          'Game Backup & Restore: Export or import full game setups and history as JSON from Cached Data & Lobbies.',
         ],
       ),
     ];

@@ -16,6 +16,7 @@ import 'theme/app_themes.dart';
 import 'widgets/app_loading_screen.dart';
 import 'widgets/debug_menu_sheet.dart';
 import 'widgets/game_podium_screen.dart';
+import 'widgets/game_rules_guide_screen.dart';
 import 'widgets/hider_question_dialog.dart';
 import 'widgets/hiding_zone_select_screen.dart';
 import 'widgets/lobby_sheet.dart';
@@ -1057,6 +1058,16 @@ class _JetLagAppState extends State<JetLagApp> with WidgetsBindingObserver {
                       child: const Icon(Icons.bug_report),
                     ),
                   ),
+                IconButton(
+                  key: const Key('ingame_rules_guide_btn'),
+                  tooltip: 'Rules & Guide',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => openGameRulesGuideScreen(
+                    context,
+                    controller: _controller,
+                  ),
+                  icon: const Icon(Icons.menu_book_outlined, size: 21),
+                ),
                 Padding(
                   padding: const EdgeInsets.only(right: 6),
                   child: IconButton(

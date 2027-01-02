@@ -735,6 +735,7 @@ mixin _GameControllerSession on _GameControllerBase {
         clearRunStart: true,
         vetoTokens: 0,
         randomizeTokens: 0,
+        gpsTrail: const [],
         roundHistory: nextRoundHistory,
         lobby: nextLobby,
       ),
