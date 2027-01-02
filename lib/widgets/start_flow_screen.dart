@@ -11,6 +11,7 @@ import '../state/game_controller.dart';
 import 'cached_data_screen.dart';
 import 'credits_screen.dart';
 import 'debug_menu_sheet.dart';
+import 'game_rules_guide_screen.dart';
 import 'game_setup_screen.dart';
 import 'lobby_sheet.dart';
 import 'ui_kit.dart';
@@ -264,6 +265,15 @@ class _StartFlowScreenState extends State<StartFlowScreen> {
               child: const Icon(Icons.bug_report),
             ),
           ),
+        IconButton(
+          key: const Key('open_rules_guide_btn'),
+          tooltip: 'Rules & Guide',
+          onPressed: () => openGameRulesGuideScreen(
+            context,
+            controller: widget.controller,
+          ),
+          icon: const Icon(Icons.menu_book_outlined),
+        ),
         IconButton(
           tooltip: 'Settings',
           onPressed: () => openDesignSettingsPage(
