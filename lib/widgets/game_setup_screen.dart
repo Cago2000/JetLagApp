@@ -506,10 +506,10 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
               children: [
-              // 1. Play Region
+              // 1. Play Cities
               SetupSectionCard(
                 stepNumber: '1',
-                title: 'Select Play Region',
+                title: 'Select Cities',
                 trailing: hasArea
                     ? Chip(
                         visualDensity: VisualDensity.compact,
@@ -555,6 +555,9 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                     _fallbackCenter.longitude,
                                   ),
                                   initialZoom: 11.0,
+                                  minZoom: kAppMapMinZoom,
+                                  maxZoom: kAppMapMaxZoom,
+                                  cameraConstraint: kAppMapCameraConstraint,
                                   interactionOptions: const InteractionOptions(
                                     flags: InteractiveFlag.none,
                                   ),
@@ -603,7 +606,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                             color: isDark ? Colors.red.shade300 : Colors.red,
                           ),
                           label: Text(
-                            'Clear Region',
+                            'Clear Area',
                             style: TextStyle(
                               color: isDark ? Colors.red.shade300 : Colors.red,
                             ),
@@ -875,10 +878,10 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
               ),
               const SizedBox(height: 12),
 
-              // 3. Unified Region API Data Loader (Stations, Districts, Landmarks, Water, Sea Level)
+              // 3. Unified City API Data Loader (Stations, Districts, Landmarks, Water, Sea Level)
               SetupSectionCard(
                 stepNumber: '3',
-                title: 'Load Region Data',
+                title: 'Load City Data',
                 trailing: stations.isNotEmpty
                     ? Chip(
                         visualDensity: VisualDensity.compact,
@@ -918,9 +921,36 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      'Toggle which aspects to fetch inside your region, then load them all at once.',
+                      'Toggle which aspects to fetch for your selected cities, then load them all at once.',
                       style: theme.textTheme.bodySmall,
                     ),
+                    if (widget.controller.areSelectedCitiesCachedOffline) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        key: const Key('setup_cached_offline_badge'),
+                        children: [
+                          Icon(
+                            Icons.offline_pin_outlined,
+                            size: 15,
+                            color: isDark
+                                ? JetLagPalette.liveEmerald
+                                : Colors.teal.shade700,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Selected cities are cached locally — previously loaded data restores offline.',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: isDark
+                                    ? JetLagPalette.liveEmerald
+                                    : Colors.teal.shade800,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 6),
                     Row(
                       children: [
@@ -1287,7 +1317,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                           );
                                         }
                                         final summary = parts.isEmpty
-                                            ? 'Region data load finished.'
+                                            ? 'City data load finished.'
                                             : 'Loaded ${parts.join(', ')}.';
                                         ScaffoldMessenger.of(context)
                                             .showSnackBar(
@@ -1322,11 +1352,11 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                                 !widget.controller.isLoadingRegionData) ...[
                               const SizedBox(width: 8),
                               IconButton(
-                                tooltip: 'Clear loaded region data',
+                                tooltip: 'Clear loaded city data',
                                 onPressed: () async {
                                   final confirmed = await showConfirmDialog(
                                     context: pageCtx,
-                                    title: 'Clear loaded region data?',
+                                    title: 'Clear loaded city data?',
                                     message:
                                         'This removes loaded stations, districts, landmarks, water, rail lines, and sea-level data from this game setup.',
                                     confirmLabel: 'Clear Data',
@@ -1348,7 +1378,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                       Padding(
                         padding: const EdgeInsets.only(top: 6),
                         child: Text(
-                          'Select a play region in Step 1 first so all API data is filtered to your region.',
+                          'Select at least one city in Step 1 first so all API data is filtered to your play area.',
                           style: theme.textTheme.bodySmall,
                         ),
                       ),
@@ -1448,7 +1478,7 @@ class _GameSetupScreenState extends State<GameSetupScreen> {
                   stations.isEmpty
                       ? 'Add or load at least 1 train station in Step 3 before opening the lobby (required for Hiding Zone selection).'
                       : hasArea
-                          ? 'Ready: ${analysis.totalAreaSqKm.toStringAsFixed(1)} km² region • ${stations.length} station(s) (setup locks when lobby opens)'
+                          ? 'Ready: ${analysis.totalAreaSqKm.toStringAsFixed(1)} km² • ${stations.length} station(s) (setup locks when lobby opens)'
                           : '${stations.length} station(s) ready — setup locks once you open the lobby.',
                   style: theme.textTheme.bodySmall?.copyWith(
                         color: isDark

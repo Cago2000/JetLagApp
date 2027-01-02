@@ -12,6 +12,7 @@ import 'package:jetlag_app/models/geo_models.dart';
 import 'package:jetlag_app/models/lobby_models.dart';
 import 'package:jetlag_app/models/question_models.dart';
 import 'package:jetlag_app/models/station_models.dart';
+import 'package:jetlag_app/services/api_cache.dart';
 import 'package:jetlag_app/services/elevation_service.dart';
 import 'package:jetlag_app/services/game_storage_service.dart';
 import 'package:jetlag_app/services/landmark_search_service.dart';
@@ -1028,6 +1029,256 @@ void main() {
         findsNothing,
       );
       expect(controller.isQuestionSendingLocked, isFalse);
+
+      controller.dispose();
+    });
+
+    testWidgets(
+        'CachedDataScreen nests cities under Country -> State -> City even for a single city, merges additional cities into matching country/state, and backfills legacy caches',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final reverseClient = MockClient((req) async {
+        if (req.url.host.contains('nominatim') &&
+            req.url.path.contains('/reverse')) {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'display_name': 'Bochum, North Rhine-Westphalia, Germany',
+                'address': {
+                  'city': 'Bochum',
+                  'state': 'North Rhine-Westphalia',
+                  'country': 'Germany',
+                },
+              }),
+            ),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response('{}', 200);
+      });
+
+      final controller = GameController(
+        locationService: _FixedLocationService(const GeoPoint(51.45, 7.01)),
+        regionSearchService: RegionSearchService(client: reverseClient),
+        apiCache: ApiCache(),
+      );
+      await controller.initialize();
+
+      // 1. Load ONLY Essen -> must still appear nested under Germany / North Rhine-Westphalia / Essen
+      await controller.applyRegionPlace(
+        const RegionPlace(
+          id: 'rel_essen',
+          name: 'Essen',
+          displayName: 'Essen, North Rhine-Westphalia, Germany',
+          placeType: 'city',
+          country: 'Germany',
+          state: 'North Rhine-Westphalia',
+          center: GeoPoint(51.45, 7.01),
+          boundaryPolygon: [
+            GeoPoint(51.40, 6.95),
+            GeoPoint(51.40, 7.08),
+            GeoPoint(51.50, 7.08),
+            GeoPoint(51.50, 6.95),
+          ],
+          hasExactPolygon: true,
+        ),
+      );
+      await controller.setStationsAndDistrictsForTest(
+        stations: const [
+          TrainStation(
+            id: 's_essen',
+            name: 'Essen Hbf',
+            location: GeoPoint(51.451, 7.014),
+            source: StationSource.api,
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(home: CachedDataScreen(controller: controller)),
+      );
+      await tester.pumpAndSettle();
+
+      final germanyCard = find.byKey(const Key('cached_country_card_germany'));
+      final nrwCard = find.byKey(
+        const Key('cached_state_card_germany_north rhine-westphalia'),
+      );
+      expect(germanyCard, findsOneWidget);
+      expect(nrwCard, findsOneWidget);
+      expect(find.text('Germany'), findsOneWidget);
+      expect(find.text('1 state • 1 city'), findsOneWidget);
+      expect(find.text('North Rhine-Westphalia'), findsOneWidget);
+      expect(find.text('1 city'), findsOneWidget);
+      expect(
+        find.descendant(of: nrwCard, matching: find.text('Essen')),
+        findsOneWidget,
+      );
+
+      // 2. Load Duisburg in the same country & state -> merges under the SAME Germany / NRW node
+      await controller.applyRegionPlace(
+        const RegionPlace(
+          id: 'rel_duisburg',
+          name: 'Duisburg',
+          displayName: 'Duisburg, North Rhine-Westphalia, Germany',
+          placeType: 'city',
+          country: 'Germany',
+          state: 'North Rhine-Westphalia',
+          center: GeoPoint(51.43, 6.76),
+          boundaryPolygon: [
+            GeoPoint(51.38, 6.68),
+            GeoPoint(51.38, 6.82),
+            GeoPoint(51.48, 6.82),
+            GeoPoint(51.48, 6.68),
+          ],
+          hasExactPolygon: true,
+        ),
+        replaceExisting: true,
+      );
+      await controller.setStationsAndDistrictsForTest(
+        stations: const [
+          TrainStation(
+            id: 's_duisburg',
+            name: 'Duisburg Hbf',
+            location: GeoPoint(51.43, 6.775),
+            source: StationSource.api,
+          ),
+        ],
+      );
+      await tester.pumpAndSettle();
+
+      expect(germanyCard, findsOneWidget);
+      expect(nrwCard, findsOneWidget);
+      expect(find.text('1 state • 2 cities'), findsOneWidget);
+      expect(find.text('2 cities'), findsOneWidget);
+      expect(
+        find.descendant(of: nrwCard, matching: find.text('Essen')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: nrwCard, matching: find.text('Duisburg')),
+        findsOneWidget,
+      );
+
+      // 3. Load Munich (Germany / Bavaria) -> shares Germany card with a 2nd state folder
+      await controller.applyRegionPlace(
+        const RegionPlace(
+          id: 'rel_munich',
+          name: 'Munich',
+          displayName: 'Munich, Bavaria, Germany',
+          placeType: 'city',
+          country: 'Germany',
+          state: 'Bavaria',
+          center: GeoPoint(48.135, 11.582),
+          boundaryPolygon: [
+            GeoPoint(48.08, 11.45),
+            GeoPoint(48.08, 11.68),
+            GeoPoint(48.20, 11.68),
+            GeoPoint(48.20, 11.45),
+          ],
+          hasExactPolygon: true,
+        ),
+        replaceExisting: true,
+      );
+      await controller.setStationsAndDistrictsForTest(
+        stations: const [
+          TrainStation(
+            id: 's_munich',
+            name: 'München Hbf',
+            location: GeoPoint(48.14, 11.558),
+            source: StationSource.api,
+          ),
+        ],
+      );
+      await tester.pumpAndSettle();
+
+      expect(germanyCard, findsOneWidget);
+      expect(find.text('2 states • 3 cities'), findsOneWidget);
+      expect(find.text('Bavaria'), findsOneWidget);
+      expect(find.text('North Rhine-Westphalia'), findsOneWidget);
+
+      // 4. Load Zurich (Switzerland / Zurich) -> adds separate Switzerland country folder
+      await controller.applyRegionPlace(
+        const RegionPlace(
+          id: 'rel_zurich',
+          name: 'Zurich',
+          displayName: 'Zurich, Switzerland',
+          placeType: 'city',
+          country: 'Switzerland',
+          state: 'Zurich',
+          center: GeoPoint(47.376, 8.541),
+          boundaryPolygon: [
+            GeoPoint(47.34, 8.48),
+            GeoPoint(47.34, 8.58),
+            GeoPoint(47.41, 8.58),
+            GeoPoint(47.41, 8.48),
+          ],
+          hasExactPolygon: true,
+        ),
+        replaceExisting: true,
+      );
+      await controller.setStationsAndDistrictsForTest(
+        stations: const [
+          TrainStation(
+            id: 's_zh',
+            name: 'Zürich HB',
+            location: GeoPoint(47.377, 8.54),
+            source: StationSource.api,
+          ),
+        ],
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('cached_country_card_germany')), findsOneWidget);
+      expect(
+        find.byKey(const Key('cached_country_card_switzerland')),
+        findsOneWidget,
+      );
+
+      // 5. Legacy cached city without country/state gets backfilled into Germany / NRW
+      await controller.applyRegionPlace(
+        const RegionPlace(
+          id: 'rel_bochum_legacy',
+          name: 'Bochum',
+          displayName: 'Bochum',
+          placeType: 'city',
+          center: GeoPoint(51.48, 7.21),
+          boundaryPolygon: [
+            GeoPoint(51.44, 7.15),
+            GeoPoint(51.44, 7.28),
+            GeoPoint(51.52, 7.28),
+            GeoPoint(51.52, 7.15),
+          ],
+          hasExactPolygon: true,
+        ),
+        replaceExisting: true,
+      );
+      await controller.setStationsAndDistrictsForTest(
+        stations: const [
+          TrainStation(
+            id: 's_bochum',
+            name: 'Bochum Hbf',
+            location: GeoPoint(51.478, 7.22),
+            source: StationSource.api,
+          ),
+        ],
+      );
+      await controller.backfillCachedRegionLocations();
+      final backfilled = controller.cachedRegions
+          .firstWhere((c) => c.id == 'rel_bochum_legacy');
+      expect(backfilled.country, 'Germany');
+      expect(backfilled.state, 'North Rhine-Westphalia');
+
+      // 6. Deleting NRW removes Essen, Duisburg, and Bochum while keeping Munich & Zurich
+      await controller.deleteCachedRegions([
+        'rel_essen',
+        'rel_duisburg',
+        'rel_bochum_legacy',
+      ]);
+      expect(
+        controller.cachedRegions.map((c) => c.name).toSet(),
+        {'Munich', 'Zurich'},
+      );
 
       controller.dispose();
     });

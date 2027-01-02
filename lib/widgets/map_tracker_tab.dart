@@ -10,6 +10,7 @@ import '../models/geo_models.dart';
 import '../models/map_layer_models.dart';
 import '../models/question_models.dart';
 import '../models/station_models.dart';
+import '../services/app_tile_provider.dart';
 import '../state/game_controller.dart';
 import 'app_osm_tile_layer.dart';
 import 'fast_map_layers.dart';
@@ -69,8 +70,10 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
   MapOverlayBundle? _cachedOverlays;
   int? _cachedOverlayRevision;
   int? _cachedOverlayGpsRevision;
+  MapTerrainLayer? _cachedOverlayTerrainLayer;
   MapOverlayBundle? _cachedDynamicOverlays;
   int? _cachedDynamicOverlayRevision;
+  MapTerrainLayer? _cachedDynamicOverlayTerrainLayer;
 
   List<FastStationPin> _cachedStationPins = const [];
   List<TrainStation>? _stationPinsStationsRef;
@@ -83,6 +86,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
   GeoPoint? _stationPinsEndgame;
   double? _stationPinsRadius;
   bool? _stationPinsHasArea;
+  MapTerrainLayer? _stationPinsTerrainLayer;
 
   @override
   void initState() {
@@ -374,9 +378,11 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
   MapOverlayBundle _getOrBuildOverlays(BuildContext context) {
     final rev = widget.controller.mapOverlayRevision;
     final gpsRev = widget.controller.gpsPinRevision;
+    final terrain = widget.controller.terrainLayer;
     if (_cachedOverlays != null &&
         _cachedOverlayRevision == rev &&
-        _cachedOverlayGpsRevision == gpsRev) {
+        _cachedOverlayGpsRevision == gpsRev &&
+        _cachedOverlayTerrainLayer == terrain) {
       return _cachedOverlays!;
     }
     final built = buildMapOverlays(
@@ -392,12 +398,16 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     _cachedOverlays = built;
     _cachedOverlayRevision = rev;
     _cachedOverlayGpsRevision = gpsRev;
+    _cachedOverlayTerrainLayer = terrain;
     return built;
   }
 
   MapOverlayBundle _getOrBuildDynamicOverlays(BuildContext context) {
     final rev = widget.controller.mapOverlayRevision;
-    if (_cachedDynamicOverlays != null && _cachedDynamicOverlayRevision == rev) {
+    final terrain = widget.controller.terrainLayer;
+    if (_cachedDynamicOverlays != null &&
+        _cachedDynamicOverlayRevision == rev &&
+        _cachedDynamicOverlayTerrainLayer == terrain) {
       return _cachedDynamicOverlays!;
     }
     final built = buildMapOverlays(
@@ -416,6 +426,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     );
     _cachedDynamicOverlays = built;
     _cachedDynamicOverlayRevision = rev;
+    _cachedDynamicOverlayTerrainLayer = terrain;
     return built;
   }
 
@@ -430,6 +441,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     final endgameStation = widget.controller.effectiveEndgameStationForMap;
     final radius = game.effectiveHidingZoneRadiusMeters;
     final hasArea = game.hasGameArea;
+    final terrain = widget.controller.terrainLayer;
 
     final unchanged = identical(_stationPinsStationsRef, stations) &&
         identical(_stationPinsAnalysisRef, analysis) &&
@@ -440,7 +452,8 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
         _stationPinsHiding == hidingStation &&
         _stationPinsEndgame == endgameStation &&
         _stationPinsRadius == radius &&
-        _stationPinsHasArea == hasArea;
+        _stationPinsHasArea == hasArea &&
+        _stationPinsTerrainLayer == terrain;
     if (unchanged) {
       return _cachedStationPins;
     }
@@ -455,6 +468,7 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
     _stationPinsEndgame = endgameStation;
     _stationPinsRadius = radius;
     _stationPinsHasArea = hasArea;
+    _stationPinsTerrainLayer = terrain;
     return _cachedStationPins;
   }
 
@@ -500,6 +514,21 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
         final hideLayersButton = isPreviewing || isQuestionPlacement;
         final isSimpleTerrain =
             widget.controller.terrainLayer == MapTerrainLayer.simple;
+        final gpsTrailPolyline = (widget.controller.showGpsTrail &&
+                game.gpsTrail.length >= 2)
+            ? Polyline(
+                points: [
+                  for (final p in game.gpsTrail)
+                    LatLng(p.latitude, p.longitude),
+                ],
+                color: const Color(0xFF06B6D4),
+                strokeWidth: 4.0,
+                borderColor: const Color(0xCC0F172A),
+                borderStrokeWidth: 1.5,
+              )
+            : null;
+        final isSatelliteTerrain =
+            widget.controller.terrainLayer == MapTerrainLayer.satellite;
         final showSeaLevelOverlay = game.hasElevationGrid &&
             (widget.controller.terrainLayer == MapTerrainLayer.seaLevel ||
                 (activePreview == QuestionMapPreviewType.measuring &&
@@ -563,7 +592,10 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                         mapController: _mapController,
                         initialCenter: _cameraCenter,
                         polygons: overlays!.polygons,
-                        polylines: overlays.polylines,
+                        polylines: [
+                          ...overlays.polylines,
+                          ?gpsTrailPolyline,
+                        ],
                         circles: overlays.circles,
                         markers: overlays.markers,
                         onCameraCenterChanged: (pos) => _cameraCenter = pos,
@@ -574,9 +606,14 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                         options: MapOptions(
                           initialCenter: _cameraCenter,
                           initialZoom: 12.0,
+                          minZoom: kAppMapMinZoom,
+                          maxZoom: kAppMapMaxZoom,
+                          cameraConstraint: kAppMapCameraConstraint,
                           backgroundColor: isSimpleTerrain
                               ? const Color(0xFFF2F4F7)
-                              : const Color(0xFFE0E0E0),
+                              : (isSatelliteTerrain
+                                  ? const Color(0xFF1A222C)
+                                  : const Color(0xFFE0E0E0)),
                           onMapReady: () {
                             _mapReady = true;
                             final pending = _pendingFocusPoint;
@@ -641,7 +678,18 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                           },
                         ),
                         children: [
-                          if (!isSimpleTerrain) const AppOsmTileLayer(),
+                          if (!isSimpleTerrain)
+                            AppOsmTileLayer(
+                              key: ValueKey(
+                                isSatelliteTerrain
+                                    ? 'satellite_tiles'
+                                    : 'osm_tiles',
+                              ),
+                              urlTemplate: isSatelliteTerrain
+                                  ? AppMapCachingProvider.satelliteUrlTemplate
+                                  : AppMapCachingProvider.osmUrlTemplate,
+                              maxNativeZoom: isSatelliteTerrain ? 18 : 19,
+                            ),
                           if (isSimpleTerrain &&
                               (game.districts.isNotEmpty ||
                                   game.cities.isNotEmpty ||
@@ -670,6 +718,11 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                             fallbackPolygons: game.effectiveRegionPolygons,
                             analysis: analysis,
                             isJetLagTheme: isJetLagTheme,
+                            multiCityFillAlpha:
+                                showSeaLevelOverlay ? 0.0 : 0.08,
+                            singleCityFillAlpha:
+                                showSeaLevelOverlay ? 0.0 : 0.06,
+                            fillEliminatedPolygons: !showSeaLevelOverlay,
                           ),
                           if (game.visibleRailTracks.isNotEmpty)
                             FastRailTracksLayer(
@@ -703,6 +756,32 @@ class _MapTrackerTabState extends State<MapTrackerTab> {
                             ),
                           if (dynamicOverlays.markers.isNotEmpty)
                             MarkerLayer(markers: dynamicOverlays.markers),
+                          ValueListenableBuilder<int>(
+                            valueListenable:
+                                widget.controller.gpsPinListenable,
+                            builder: (context, _, _) {
+                              final trail = widget.controller.gpsTrail;
+                              if (!widget.controller.showGpsTrail ||
+                                  trail.length < 2) {
+                                return const SizedBox.shrink();
+                              }
+                              return PolylineLayer(
+                                polylines: [
+                                  Polyline(
+                                    points: [
+                                      for (final p in trail)
+                                        LatLng(p.latitude, p.longitude),
+                                    ],
+                                    color: const Color(0xFF06B6D4),
+                                    strokeWidth: 4.0,
+                                    borderColor: const Color(0xCC0F172A),
+                                    borderStrokeWidth: 1.5,
+                                  ),
+                                ],
+                                drawInSingleWorld: true,
+                              );
+                            },
+                          ),
                           ValueListenableBuilder<int>(
                             valueListenable:
                                 widget.controller.gpsPinListenable,

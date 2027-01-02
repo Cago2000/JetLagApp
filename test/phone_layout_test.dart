@@ -132,8 +132,8 @@ void main() {
       findsNothing,
     );
 
-    // Step 1 (Select Play Region) appears first without City/Radius/Polygon selector
-    expectSingleLineText(tester, find.text('Select Play Region'));
+    // Step 1 (Select Cities) appears first without City/Radius/Polygon selector
+    expectSingleLineText(tester, find.text('Select Cities'));
     expect(find.text('City / Region'), findsNothing);
     expect(find.text('Radius'), findsNothing);
     expect(find.text('Polygon'), findsNothing);
@@ -173,7 +173,7 @@ void main() {
 
     // Scroll to Step 3 and verify Station Source selector is removed (API-only in Setup)
     await tester.scrollUntilVisible(
-      find.text('Load Region Data'),
+      find.text('Load City Data'),
       200,
       scrollable: find.byType(Scrollable).first,
     );
@@ -1629,7 +1629,7 @@ void main() {
       ),
     );
 
-    // Region search uses city icon for city-tagged entries (not polygon icon)
+    // City search uses city icon for returned city/town entries (no polygon icon)
     await controller.searchRegions('Essen');
     await tester.pump();
     final cityTile = find.widgetWithText(ListTile, 'Essen');
@@ -1638,7 +1638,7 @@ void main() {
       -200,
       scrollable: find.byType(Scrollable).first,
     );
-    final stateTile = find.widgetWithText(ListTile, 'North Rhine');
+    final townTile = find.widgetWithText(ListTile, 'Witten');
     expect(
       find.descendant(of: cityTile, matching: find.byIcon(Icons.location_city)),
       findsOneWidget,
@@ -1651,10 +1651,7 @@ void main() {
       findsNothing,
     );
     expect(
-      find.descendant(
-        of: stateTile,
-        matching: find.byIcon(Icons.pentagon_outlined),
-      ),
+      find.descendant(of: townTile, matching: find.byIcon(Icons.location_city)),
       findsOneWidget,
     );
 
@@ -2220,16 +2217,16 @@ class _StubRegionSearchService extends RegionSearchService {
         hasExactPolygon: true,
       ),
       RegionPlace(
-        id: 'state_nrw',
-        name: 'North Rhine',
-        displayName: 'North Rhine-Westphalia, Germany',
-        placeType: 'state',
-        center: const GeoPoint(51.43, 7.66),
+        id: 'town_witten',
+        name: 'Witten',
+        displayName: 'Witten, North Rhine-Westphalia, Germany',
+        placeType: 'town',
+        center: const GeoPoint(51.44, 7.33),
         boundaryPolygon: const [
-          GeoPoint(51.0, 6.0),
-          GeoPoint(52.0, 6.0),
-          GeoPoint(52.0, 8.5),
-          GeoPoint(51.0, 8.5),
+          GeoPoint(51.40, 7.28),
+          GeoPoint(51.48, 7.28),
+          GeoPoint(51.48, 7.38),
+          GeoPoint(51.40, 7.38),
         ],
         hasExactPolygon: true,
       ),

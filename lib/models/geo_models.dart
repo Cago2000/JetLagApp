@@ -64,13 +64,15 @@ class GeoPolygon {
       );
 }
 
-/// A named city or region boundary added to the game's play area.
+/// A named city boundary added to the game's play area.
 class SelectedRegion {
   const SelectedRegion({
     required this.id,
     required this.name,
     required this.points,
     this.placeType = '',
+    this.country = '',
+    this.state = '',
   });
 
   static const Set<String> cityPlaceTypes = {
@@ -87,6 +89,8 @@ class SelectedRegion {
   final String name;
   final List<GeoPoint> points;
   final String placeType;
+  final String country;
+  final String state;
 
   /// Whether this selected boundary represents a single city/town/circle
   /// rather than a multi-city region (e.g. Ruhrgebiet, state, or county).
@@ -100,12 +104,16 @@ class SelectedRegion {
     String? name,
     List<GeoPoint>? points,
     String? placeType,
+    String? country,
+    String? state,
   }) =>
       SelectedRegion(
         id: id ?? this.id,
         name: name ?? this.name,
         points: points ?? this.points,
         placeType: placeType ?? this.placeType,
+        country: country ?? this.country,
+        state: state ?? this.state,
       );
 
   Map<String, dynamic> toJson() => {
@@ -113,6 +121,8 @@ class SelectedRegion {
         'name': name,
         'points': points.map((p) => p.toJson()).toList(),
         if (placeType.trim().isNotEmpty) 'placeType': placeType,
+        if (country.trim().isNotEmpty) 'country': country,
+        if (state.trim().isNotEmpty) 'state': state,
       };
 
   factory SelectedRegion.fromJson(Map<String, dynamic> json) => SelectedRegion(
@@ -122,6 +132,8 @@ class SelectedRegion {
             .map((e) => GeoPoint.fromJson(e as Map<String, dynamic>))
             .toList(),
         placeType: json['placeType'] as String? ?? '',
+        country: json['country'] as String? ?? '',
+        state: json['state'] as String? ?? '',
       );
 }
 

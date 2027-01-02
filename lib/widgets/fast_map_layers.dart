@@ -12,6 +12,20 @@ import '../models/question_models.dart';
 import '../models/station_models.dart';
 import 'map_overlays_builder.dart';
 
+/// Wraps [refScreenX] into the nearest horizontal world copy around [halfW]
+/// in O(1) time so extreme zoom-out or longitude offsets can never hang.
+double _wrapToNearestWorldX(
+  double refScreenX,
+  double halfW,
+  double worldWidth,
+) {
+  if (!refScreenX.isFinite || !worldWidth.isFinite || worldWidth <= 1e-3) {
+    return refScreenX;
+  }
+  final shift = ((refScreenX - halfW + worldWidth * 0.5) / worldWidth).floor();
+  return refScreenX - shift * worldWidth;
+}
+
 /// Shared map-rotation transformer matching `flutter_map`'s internal layer
 /// transform so custom canvas layers stay pixel-aligned under map rotation.
 class _MapLayerTransform extends StatelessWidget {
@@ -345,6 +359,7 @@ class FastRegionScene {
     required double multiCityFillAlpha,
     required double singleCityFillAlpha,
     required double singleCityBorderWidth,
+    bool fillEliminatedPolygons = true,
   }) {
     final hasMultipleCities = cityRegions.length > 1;
     final anchorRings = <List<GeoPoint>>[
@@ -370,7 +385,7 @@ class FastRegionScene {
     // 1. Multi-city tinted fills (grouped by palette color -> <= 8 draw calls)
     final cityColors =
         hasMultipleCities ? cityColorsForRegions(cityRegions) : const <Color>[];
-    if (hasMultipleCities) {
+    if (hasMultipleCities && multiCityFillAlpha > 0) {
       final cityFillGroups = <int, _VertexBatchAccumulator>{};
       for (var i = 0; i < cityRegions.length; i++) {
         final ring = cityRegions[i].points;
@@ -416,33 +431,41 @@ class FastRegionScene {
       }
 
       if (analysis.eliminatedPolygons.isNotEmpty) {
-        final elimFillAcc = _VertexBatchAccumulator(
-          Colors.red.withValues(alpha: 0.32),
-        );
+        final elimFillAcc = fillEliminatedPolygons
+            ? _VertexBatchAccumulator(
+                Colors.red.withValues(alpha: 0.32),
+              )
+            : null;
         final elimBorderPath = Path();
         for (final poly in analysis.eliminatedPolygons) {
-          _addPolygonToAccumulator(
-            elimFillAcc,
-            poly.outer,
-            poly.holes,
-            crs,
-            refWx,
-            refWy,
-            (t) => totalTriangles += t,
-          );
+          if (elimFillAcc != null) {
+            _addPolygonToAccumulator(
+              elimFillAcc,
+              poly.outer,
+              poly.holes,
+              crs,
+              refWx,
+              refWy,
+              (t) => totalTriangles += t,
+            );
+          }
           _addRingToPath(elimBorderPath, poly.outer, crs, refWx, refWy);
           for (final hole in poly.holes) {
             _addRingToPath(elimBorderPath, hole, crs, refWx, refWy);
           }
         }
-        fillBatches.addAll(elimFillAcc.finish());
+        if (elimFillAcc != null) {
+          fillBatches.addAll(elimFillAcc.finish());
+        }
         borderBatches.add(
           _BorderBatch(
             path: elimBorderPath,
-            screenStrokeWidth: 1.2,
+            screenStrokeWidth: fillEliminatedPolygons ? 1.2 : 1.8,
             paint: Paint()
               ..style = PaintingStyle.stroke
-              ..color = Colors.red.shade700.withValues(alpha: 0.75)
+              ..color = Colors.red.shade700.withValues(
+                alpha: fillEliminatedPolygons ? 0.75 : 0.90,
+              )
               ..strokeJoin = StrokeJoin.round
               ..strokeCap = StrokeCap.round
               ..isAntiAlias = true,
@@ -460,26 +483,32 @@ class FastRegionScene {
                 if (p.length >= 3) GeoPolygon(outer: p),
             ];
       if (singlePolys.isNotEmpty) {
-        final fillAcc = _VertexBatchAccumulator(
-          Colors.teal.withValues(alpha: singleCityFillAlpha),
-        );
+        final fillAcc = singleCityFillAlpha > 0
+            ? _VertexBatchAccumulator(
+                Colors.teal.withValues(alpha: singleCityFillAlpha),
+              )
+            : null;
         final borderPath = Path();
         for (final poly in singlePolys) {
-          _addPolygonToAccumulator(
-            fillAcc,
-            poly.outer,
-            poly.holes,
-            crs,
-            refWx,
-            refWy,
-            (t) => totalTriangles += t,
-          );
+          if (fillAcc != null) {
+            _addPolygonToAccumulator(
+              fillAcc,
+              poly.outer,
+              poly.holes,
+              crs,
+              refWx,
+              refWy,
+              (t) => totalTriangles += t,
+            );
+          }
           _addRingToPath(borderPath, poly.outer, crs, refWx, refWy);
           for (final hole in poly.holes) {
             _addRingToPath(borderPath, hole, crs, refWx, refWy);
           }
         }
-        fillBatches.addAll(fillAcc.finish());
+        if (fillAcc != null) {
+          fillBatches.addAll(fillAcc.finish());
+        }
         borderBatches.add(
           _BorderBatch(
             path: borderPath,
@@ -546,6 +575,7 @@ class FastRegionOverlayLayer extends StatefulWidget {
     this.multiCityFillAlpha = 0.08,
     this.singleCityFillAlpha = 0.06,
     this.singleCityBorderWidth = 3.0,
+    this.fillEliminatedPolygons = true,
   });
 
   final List<SelectedRegion> cityRegions;
@@ -555,6 +585,7 @@ class FastRegionOverlayLayer extends StatefulWidget {
   final double multiCityFillAlpha;
   final double singleCityFillAlpha;
   final double singleCityBorderWidth;
+  final bool fillEliminatedPolygons;
 
   @override
   State<FastRegionOverlayLayer> createState() => _FastRegionOverlayLayerState();
@@ -603,6 +634,7 @@ class _FastRegionOverlayLayerState extends State<FastRegionOverlayLayer> {
         oldWidget.multiCityFillAlpha != widget.multiCityFillAlpha ||
         oldWidget.singleCityFillAlpha != widget.singleCityFillAlpha ||
         oldWidget.singleCityBorderWidth != widget.singleCityBorderWidth ||
+        oldWidget.fillEliminatedPolygons != widget.fillEliminatedPolygons ||
         !_sameRegions(oldWidget.cityRegions, widget.cityRegions) ||
         !_samePolygons(oldWidget.fallbackPolygons, widget.fallbackPolygons);
     if (changed) {
@@ -633,6 +665,7 @@ class _FastRegionOverlayLayerState extends State<FastRegionOverlayLayer> {
         multiCityFillAlpha: widget.multiCityFillAlpha,
         singleCityFillAlpha: widget.singleCityFillAlpha,
         singleCityBorderWidth: widget.singleCityBorderWidth,
+        fillEliminatedPolygons: widget.fillEliminatedPolygons,
       );
       _scene = scene;
     }
@@ -659,23 +692,18 @@ class _FastRegionPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final zoomScale = camera.crs.scale(camera.zoom);
     final k = zoomScale / FastRegionScene.refScale;
-    if (k <= 0 || !k.isFinite) return;
+    if (k < 1e-6 || !k.isFinite) return;
 
     var refScreenX = scene.refWx * zoomScale - camera.pixelOrigin.dx;
     final refScreenY = scene.refWy * zoomScale - camera.pixelOrigin.dy;
 
     // Keep aligned with nearest world copy if user pans across ±180° longitude.
     if (camera.crs.replicatesWorldLongitude) {
-      final worldWidth = camera.getWorldWidthAtZoom();
-      if (worldWidth > 0) {
-        final halfW = size.width * 0.5;
-        while (refScreenX - halfW > worldWidth * 0.5) {
-          refScreenX -= worldWidth;
-        }
-        while (refScreenX - halfW < -worldWidth * 0.5) {
-          refScreenX += worldWidth;
-        }
-      }
+      refScreenX = _wrapToNearestWorldX(
+        refScreenX,
+        size.width * 0.5,
+        camera.getWorldWidthAtZoom(),
+      );
     }
 
     canvas.save();
@@ -1219,22 +1247,17 @@ class _FastRailTracksPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final zoomScale = camera.crs.scale(camera.zoom);
     final k = zoomScale / FastRailTracksScene.refScale;
-    if (k <= 0 || !k.isFinite) return;
+    if (k < 1e-6 || !k.isFinite) return;
 
     var refScreenX = scene.refWx * zoomScale - camera.pixelOrigin.dx;
     final refScreenY = scene.refWy * zoomScale - camera.pixelOrigin.dy;
 
     if (camera.crs.replicatesWorldLongitude) {
-      final worldWidth = camera.getWorldWidthAtZoom();
-      if (worldWidth > 0) {
-        final halfW = size.width * 0.5;
-        while (refScreenX - halfW > worldWidth * 0.5) {
-          refScreenX -= worldWidth;
-        }
-        while (refScreenX - halfW < -worldWidth * 0.5) {
-          refScreenX += worldWidth;
-        }
-      }
+      refScreenX = _wrapToNearestWorldX(
+        refScreenX,
+        size.width * 0.5,
+        camera.getWorldWidthAtZoom(),
+      );
     }
 
     final zoomFactor = ((camera.zoom - 9.0) / 5.0).clamp(0.0, 1.0);
@@ -1802,22 +1825,17 @@ class _FastDistrictBordersPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final zoomScale = camera.crs.scale(camera.zoom);
     final k = zoomScale / FastRegionScene.refScale;
-    if (k <= 0 || !k.isFinite) return;
+    if (k < 1e-6 || !k.isFinite) return;
 
     var refScreenX = scene.refWx * zoomScale - camera.pixelOrigin.dx;
     final refScreenY = scene.refWy * zoomScale - camera.pixelOrigin.dy;
 
     if (camera.crs.replicatesWorldLongitude) {
-      final worldWidth = camera.getWorldWidthAtZoom();
-      if (worldWidth > 0) {
-        final halfW = size.width * 0.5;
-        while (refScreenX - halfW > worldWidth * 0.5) {
-          refScreenX -= worldWidth;
-        }
-        while (refScreenX - halfW < -worldWidth * 0.5) {
-          refScreenX += worldWidth;
-        }
-      }
+      refScreenX = _wrapToNearestWorldX(
+        refScreenX,
+        size.width * 0.5,
+        camera.getWorldWidthAtZoom(),
+      );
     }
 
     canvas.save();

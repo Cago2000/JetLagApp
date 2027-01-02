@@ -326,10 +326,6 @@ void appHapticLight() {
   unawaited(HapticFeedback.lightImpact());
 }
 
-void appHapticConfirm() {
-  unawaited(HapticFeedback.mediumImpact());
-}
-
 /// Returns true when the enclosing theme uses the JetLag dark-navy chrome.
 bool isJetLagHudTheme(ThemeData theme) =>
     theme.appBarTheme.backgroundColor == JetLagPalette.navy;

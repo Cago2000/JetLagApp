@@ -8,6 +8,7 @@ import '../geometry/map_geometry_engine.dart';
 import '../models/game_models.dart';
 import '../models/geo_models.dart';
 import '../models/lobby_models.dart' show GroupGpsReading;
+import '../models/map_layer_models.dart';
 import '../models/question_models.dart';
 import '../models/station_models.dart';
 import '../state/game_controller.dart';
@@ -39,10 +40,6 @@ const _multiCityPalette = <Color>[
   Color(0xFF4F46E5),
   Color(0xFF65A30D),
 ];
-
-/// Returns the distinct overlay color assigned to the [index]-th city.
-Color cityColorForIndex(int index) =>
-    _multiCityPalette[index % _multiCityPalette.length];
 
 const _adjacencyToleranceMeters = 650.0;
 
@@ -582,11 +579,19 @@ MapOverlayBundle buildMapOverlays({
   final analysis = controller.analysis;
   final tool = controller.activeTool;
 
+  final hideRegionFill = game.hasElevationGrid &&
+      (controller.terrainLayer == MapTerrainLayer.seaLevel ||
+          (controller.activeQuestionPreview ==
+                  QuestionMapPreviewType.measuring &&
+              controller.previewLandmarkCategory ==
+                  MeasuringCategory.seaLevel));
+
   _addRegionAndDraftAreaOverlays(
     game: game,
     analysis: analysis,
     tool: tool,
     isJetLagTheme: controller.themeMode == AppThemeMode.jetLag,
+    hideRegionFill: hideRegionFill,
     draftAreaPoints: controller.draftAreaPoints,
     includeRegionPolygonsAndBorders: includeRegionPolygonsAndBorders,
     polygons: polygons,
@@ -691,6 +696,7 @@ void _addRegionAndDraftAreaOverlays({
   required RegionAnalysis analysis,
   required MapPlacementTool tool,
   required bool isJetLagTheme,
+  required bool hideRegionFill,
   required List<GeoPoint> draftAreaPoints,
   required bool includeRegionPolygonsAndBorders,
   required List<Polygon> polygons,
@@ -700,7 +706,7 @@ void _addRegionAndDraftAreaOverlays({
   if (includeRegionPolygonsAndBorders) {
     final cityRegions = game.effectiveCityRegions;
     final hasMultipleCities = cityRegions.length > 1;
-    if (hasMultipleCities) {
+    if (hasMultipleCities && !hideRegionFill) {
       polygons.addAll(buildMultiCityFillPolygons(cityRegions, alpha: 0.08));
     }
 
@@ -722,9 +728,13 @@ void _addRegionAndDraftAreaOverlays({
           points: poly.outer.map(_toLatLng).toList(),
           holePointsList:
               poly.holes.map((ring) => ring.map(_toLatLng).toList()).toList(),
-          color: Colors.red.withValues(alpha: 0.32),
-          borderColor: Colors.red.shade700.withValues(alpha: 0.75),
-          borderStrokeWidth: 1.2,
+          color: hideRegionFill
+              ? Colors.transparent
+              : Colors.red.withValues(alpha: 0.32),
+          borderColor: Colors.red.shade700.withValues(
+            alpha: hideRegionFill ? 0.90 : 0.75,
+          ),
+          borderStrokeWidth: hideRegionFill ? 1.8 : 1.2,
         ),
       );
     }
@@ -736,7 +746,9 @@ void _addRegionAndDraftAreaOverlays({
             points: poly.outer.map(_toLatLng).toList(),
             holePointsList:
                 poly.holes.map((ring) => ring.map(_toLatLng).toList()).toList(),
-            color: Colors.teal.withValues(alpha: 0.06),
+            color: hideRegionFill
+                ? Colors.transparent
+                : Colors.teal.withValues(alpha: 0.06),
             borderColor: singleCityBorderColor(isJetLagTheme: isJetLagTheme),
             borderStrokeWidth: 3.0,
           ),
@@ -2009,6 +2021,7 @@ List<FastStationPin> buildMainMapStationPins(GameController controller) {
   final zoneRadius = game.effectiveHidingZoneRadiusMeters;
   final cityRegions = game.effectiveCityRegions;
   final drawShadow = stations.length <= 120;
+  final isSatellite = controller.terrainLayer == MapTerrainLayer.satellite;
 
   final pins = <FastStationPin>[];
   for (final station in stations) {
@@ -2041,10 +2054,14 @@ List<FastStationPin> buildMainMapStationPins(GameController controller) {
         radiusPx: isHidingZone ? 16.0 : 14.0,
         iconSizePx: 15.0,
         showHidingZone: showZone,
-        hidingZoneFillColor:
-            zoneColor.withValues(alpha: cityColor != null ? 0.07 : 0.05),
-        hidingZoneBorderColor:
-            zoneColor.withValues(alpha: cityColor != null ? 0.45 : 0.30),
+        hidingZoneFillColor: isSatellite
+            ? null
+            : zoneColor.withValues(alpha: cityColor != null ? 0.07 : 0.05),
+        hidingZoneBorderColor: zoneColor.withValues(
+          alpha: isSatellite
+              ? (cityColor != null ? 0.72 : 0.60)
+              : (cityColor != null ? 0.45 : 0.30),
+        ),
         hidingZoneRadiusMeters: zoneRadius,
         drawShadow: drawShadow,
         priority: (isHidingZone || isEndgameZone) ? 2 : (isValid ? 1 : 0),
@@ -2067,6 +2084,7 @@ void _addStationAndHidingZoneOverlays({
           ? game.hidingStation
           : null;
   final endgameStation = controller.effectiveEndgameStationForMap;
+  final isSatellite = controller.terrainLayer == MapTerrainLayer.satellite;
   if (includeStationOverlays && game.showStationsOnMap) {
     final hasArea = game.hasGameArea;
     final zoneRadius = game.effectiveHidingZoneRadiusMeters;
@@ -2089,9 +2107,14 @@ void _addStationAndHidingZoneOverlays({
             point: _toLatLng(station.location),
             radius: zoneRadius,
             useRadiusInMeter: true,
-            color: zoneColor.withValues(alpha: cityColor != null ? 0.07 : 0.05),
-            borderColor:
-                zoneColor.withValues(alpha: cityColor != null ? 0.45 : 0.30),
+            color: isSatellite
+                ? Colors.transparent
+                : zoneColor.withValues(alpha: cityColor != null ? 0.07 : 0.05),
+            borderColor: zoneColor.withValues(
+              alpha: isSatellite
+                  ? (cityColor != null ? 0.72 : 0.60)
+                  : (cityColor != null ? 0.45 : 0.30),
+            ),
             borderStrokeWidth: 1.0,
           ),
         );
@@ -2151,7 +2174,9 @@ void _addStationAndHidingZoneOverlays({
         point: _toLatLng(hidingStation),
         radius: game.effectiveHidingZoneRadiusMeters,
         useRadiusInMeter: true,
-        color: Colors.blue.withValues(alpha: 0.08),
+        color: isSatellite
+            ? Colors.transparent
+            : Colors.blue.withValues(alpha: 0.08),
         borderColor: Colors.blue.shade700,
         borderStrokeWidth: 2.5,
       ),
@@ -2163,7 +2188,9 @@ void _addStationAndHidingZoneOverlays({
         point: _toLatLng(endgameStation),
         radius: game.effectiveHidingZoneRadiusMeters,
         useRadiusInMeter: true,
-        color: Colors.deepOrange.withValues(alpha: 0.08),
+        color: isSatellite
+            ? Colors.transparent
+            : Colors.deepOrange.withValues(alpha: 0.08),
         borderColor: Colors.deepOrange.shade600,
         borderStrokeWidth: 2.5,
       ),

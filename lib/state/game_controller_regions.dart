@@ -144,7 +144,6 @@ mixin _GameControllerRegions on _GameControllerBase {
   }
 
   void _resetRegionLoadTracking() {
-    _stationsNeedsReload = false;
     _railTrackFetchError = null;
     _loadedEmptyRegionAspects.clear();
     _regionDataLoadErrors = const [];
@@ -258,6 +257,8 @@ mixin _GameControllerRegions on _GameControllerBase {
       id: place.id,
       name: place.name,
       placeType: place.placeType,
+      country: place.country,
+      state: place.state,
       points: points,
     );
 
@@ -319,16 +320,14 @@ mixin _GameControllerRegions on _GameControllerBase {
       _lastDistrictsFetchError = fetched.errorMessage;
       _lastDistrictsFromCache = fetched.fromCache;
       final failedCompletely = fetched.errorMessage != null &&
-          fetched.districts.isEmpty &&
-          fetched.cities.isEmpty;
+          fetched.districts.isEmpty;
       if (!failedCompletely && _activeGame.effectiveRegionPolygons.isNotEmpty) {
         await _updateActiveGame(
           _activeGame.copyWith(
             districts: fetched.districts,
-            cities: fetched.cities,
+            cities: const [],
           ),
-          recompute:
-              fetched.cities.isNotEmpty || _activeGame.cities.isNotEmpty,
+          recompute: _activeGame.cities.isNotEmpty,
           persist: persist,
         );
         if (persist) {
@@ -457,6 +456,40 @@ mixin _GameControllerRegions on _GameControllerBase {
     }
   }
 
+  /// Toggles an already-cached city directly into/out of the active game's
+  /// selected cities without needing any online Nominatim search.
+  Future<void> toggleCachedRegion(CachedRegionData cached) async {
+    if (isSetupLocked || cached.points.length < 3) return;
+    final alreadySelected =
+        _activeGame.selectedRegions.any((r) => r.id == cached.id);
+    if (alreadySelected) {
+      await removeSelectedRegion(cached.id);
+      return;
+    }
+    final displayParts = [
+      cached.name,
+      if (cached.state.trim().isNotEmpty) cached.state.trim(),
+      if (cached.country.trim().isNotEmpty) cached.country.trim(),
+    ];
+    await applyRegionPlace(
+      RegionPlace(
+        id: cached.id,
+        name: cached.name,
+        displayName: displayParts.join(', '),
+        placeType: cached.placeType.trim().isEmpty ? 'city' : cached.placeType,
+        country: cached.country,
+        state: cached.state,
+        center: GeoMath.ringCentroid(cached.points),
+        boundaryPolygon: List<GeoPoint>.from(cached.points),
+        hasExactPolygon: true,
+      ),
+    );
+  }
+
+  /// `true` when every currently selected city has a local offline cache entry.
+  bool get areSelectedCitiesCachedOffline =>
+      _cachedEntriesForSelectedRegions() != null;
+
   Future<void> bufferActiveGameArea(double bufferMeters) async {
     if (isSetupLocked) return;
     if (_activeGame.selectedRegions.isNotEmpty) {
@@ -516,15 +549,6 @@ mixin _GameControllerRegions on _GameControllerBase {
   // Train Stations (Region API & Custom List)
   // ---------------------------------------------------------------------------
 
-  void setIncludeSubwayAndLightRail(bool value) {
-    if (_includeSubwayAndLightRail == value) return;
-    _includeSubwayAndLightRail = value;
-    if (_activeGame.apiStations.isNotEmpty) {
-      _stationsNeedsReload = true;
-    }
-    notifyListeners();
-  }
-
   Future<StationFetchResult> fetchStationsInRegion({
     bool? includeSubwayAndLightRail,
     StationCategoryFilter? filter,
@@ -542,7 +566,6 @@ mixin _GameControllerRegions on _GameControllerBase {
             ? StationCategoryFilter.all
             : StationCategoryFilter.railOnly);
     _isFetchingStations = true;
-    _stationFetchError = null;
     notifyListeners();
 
     final result = await _stationService.fetchStationsInRegions(
@@ -554,7 +577,6 @@ mixin _GameControllerRegions on _GameControllerBase {
 
     _isFetchingStations = false;
     if (result.isSuccess) {
-      _stationsNeedsReload = false;
       final List<TrainStation> mergedStations;
       switch (effectiveFilter) {
         case StationCategoryFilter.railOnly:
@@ -598,8 +620,6 @@ mixin _GameControllerRegions on _GameControllerBase {
         ),
       );
       await _syncActiveRegionsToCache();
-    } else {
-      _stationFetchError = result.errorMessage;
     }
     notifyListeners();
     return result;
@@ -880,25 +900,6 @@ mixin _GameControllerRegions on _GameControllerBase {
         _activeGame.customStations.where((s) => s.id != stationId).toList();
     await _updateActiveGame(
       _activeGame.copyWith(customStations: updated),
-    );
-    notifyListeners();
-  }
-
-  Future<void> clearCustomStations() async {
-    if (isSetupLocked || _activeGame.customStations.isEmpty) return;
-    await _updateActiveGame(
-      _activeGame.copyWith(customStations: const []),
-    );
-    notifyListeners();
-  }
-
-  Future<void> clearApiStations() async {
-    if (isSetupLocked || _activeGame.apiStations.isEmpty) return;
-    await _updateActiveGame(
-      _activeGame.copyWith(
-        apiStations: const [],
-        clearStationsFetchedAt: true,
-      ),
     );
     notifyListeners();
   }
@@ -1477,7 +1478,6 @@ mixin _GameControllerRegions on _GameControllerBase {
 
     _isLoadingRegionData = true;
     _regionDataLoadErrors = const [];
-    _stationFetchError = null;
     _railTrackFetchError = null;
     notifyListeners();
 
@@ -1683,29 +1683,21 @@ mixin _GameControllerRegions on _GameControllerBase {
         notifyListeners();
 
         final canUseCachedDistricts = allCached != null &&
-            allCached.every(
-              (c) => c.districts.isNotEmpty || c.cities.isNotEmpty,
-            );
+            allCached.every((c) => c.districts.isNotEmpty);
         if (canUseCachedDistricts) {
           final districtById = <String, DistrictBoundary>{};
-          final cityById = <String, DistrictBoundary>{};
           for (final c in allCached) {
             for (final d in c.districts) {
               districtById[d.id] = d;
             }
-            for (final city in c.cities) {
-              cityById[city.id] = city;
-            }
           }
           final restoredDistricts = districtById.values.toList();
-          final restoredCities = cityById.values.toList();
           await _updateActiveGame(
             _activeGame.copyWith(
               districts: restoredDistricts,
-              cities: restoredCities,
+              cities: const [],
             ),
-            recompute:
-                restoredCities.isNotEmpty || _activeGame.cities.isNotEmpty,
+            recompute: _activeGame.cities.isNotEmpty,
             persist: false,
           );
           districtsFetched = restoredDistricts.length;
@@ -1926,7 +1918,6 @@ mixin _GameControllerRegions on _GameControllerBase {
   /// station list.
   Future<void> clearAllLoadedRegionData() async {
     if (isSetupLocked) return;
-    _stationsNeedsReload = false;
     _railTrackFetchError = null;
     _loadedEmptyRegionAspects.clear();
     final hadCities = _activeGame.cities.isNotEmpty;
@@ -1962,11 +1953,13 @@ mixin _GameControllerRegions on _GameControllerBase {
     return res.grid;
   }
 
-  /// Terrain layers that currently have data loaded. [MapTerrainLayer.standard]
-  /// and [MapTerrainLayer.simple] are always available;
-  /// [MapTerrainLayer.seaLevel] only when the game has an elevation grid.
+  /// Terrain layers that currently have data loaded. [MapTerrainLayer.standard],
+  /// [MapTerrainLayer.satellite], and [MapTerrainLayer.simple] are always
+  /// available; [MapTerrainLayer.seaLevel] only when the game has an elevation
+  /// grid.
   List<MapTerrainLayer> get availableTerrainLayers => [
         MapTerrainLayer.standard,
+        MapTerrainLayer.satellite,
         MapTerrainLayer.simple,
         if (_activeGame.hasElevationGrid) MapTerrainLayer.seaLevel,
       ];

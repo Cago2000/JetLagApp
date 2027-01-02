@@ -11,6 +11,7 @@ import '../state/game_controller.dart';
 import 'app_osm_tile_layer.dart';
 import 'debug_menu_sheet.dart';
 import 'fast_map_layers.dart';
+import 'game_rules_guide_screen.dart';
 import 'lobby_sheet.dart';
 import 'ui_kit.dart';
 import 'map_overlays_builder.dart';
@@ -189,6 +190,15 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
                       child: const Icon(Icons.bug_report),
                     ),
                   ),
+                IconButton(
+                  key: const Key('hiding_zone_rules_guide_btn'),
+                  tooltip: 'Rules & Guide',
+                  onPressed: () => openGameRulesGuideScreen(
+                    pageCtx,
+                    controller: controller,
+                  ),
+                  icon: const Icon(Icons.menu_book_outlined),
+                ),
                 IconButton(
                   tooltip: 'Lobby & Group GPS',
                   onPressed: () => showLobbySheet(pageCtx, controller),
@@ -486,6 +496,9 @@ class _HidingZoneSelectScreenState extends State<HidingZoneSelectScreen> {
                       center.longitude,
                     ),
                     initialZoom: 12.0,
+                    minZoom: kAppMapMinZoom,
+                    maxZoom: kAppMapMaxZoom,
+                    cameraConstraint: kAppMapCameraConstraint,
                     onMapReady: () {
                       _mapReady = true;
                       _fitRegionIfReady();

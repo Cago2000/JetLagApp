@@ -218,7 +218,7 @@ class CreditsScreen extends StatelessWidget {
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            'Additional open data & mapping tools: Nominatim, Overpass API, AWS Open Elevation Tiles (Terrarium), and flutter_map.',
+                            'Additional open data & mapping tools: Nominatim, Overpass API, AWS Open Elevation Tiles (Terrarium), Esri World Imagery (satellite), and flutter_map.',
                             style: noteStyle,
                           ),
                           const SizedBox(height: 12),

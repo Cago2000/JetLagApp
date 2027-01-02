@@ -35,6 +35,8 @@ class AppMapCachingProvider implements MapCachingProvider {
 
   static const String osmUrlTemplate =
       'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+  static const String satelliteUrlTemplate =
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
   static const String userAgentPackageName = 'com.example.jetlag_app';
 
   final ApiCache _cache;

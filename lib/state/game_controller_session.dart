@@ -735,6 +735,7 @@ mixin _GameControllerSession on _GameControllerBase {
         clearRunStart: true,
         vetoTokens: 0,
         randomizeTokens: 0,
+        gpsTrail: const [],
         roundHistory: nextRoundHistory,
         lobby: nextLobby,
       ),
@@ -1037,30 +1038,6 @@ mixin _GameControllerSession on _GameControllerBase {
     final trimmed = name.trim();
     if (trimmed.isEmpty) return;
     await _updateActiveGame(_activeGame.copyWith(name: trimmed));
-    notifyListeners();
-  }
-
-  @override
-  Future<void> deleteGame(String gameId) async {
-    if (_games.length <= 1) return;
-    _games = _games.where((g) => g.id != gameId).toList();
-    if (_activeGame.id == gameId) {
-      _lobbySessionEpoch++;
-      _resetLobbySyncStateForNewSession();
-      _activeGame = _games.first;
-      if (_activeGame.lobby.enabled &&
-          _activeGame.lobby.roomCode.trim().isNotEmpty &&
-          _activeGame.phase != GamePhase.setup) {
-        _awaitingInitialLobbyQuestionPull = true;
-      }
-      _hiderPreviewPendingQuestionIds.clear();
-      clearQuestionDrafts();
-      _recomputeRegion();
-      _syncTicker();
-      _syncLobbyTicker();
-      _reconcilePendingQuestionNotifications(restoreMissingForHider: true);
-    }
-    await _persist();
     notifyListeners();
   }
 

@@ -4,6 +4,7 @@ import '../models/game_models.dart';
 import '../models/geo_models.dart';
 import '../models/question_models.dart';
 import '../state/game_controller.dart';
+import 'game_rules_guide_screen.dart';
 import 'gps_info_popup.dart';
 import 'ui_kit.dart';
 
@@ -161,6 +162,31 @@ class _GameInfoSheet extends StatelessWidget {
                     icon: Icons.layers_outlined,
                     label: 'Loaded Data',
                     value: _formatLoadedData(game),
+                  ),
+                  const SizedBox(height: 6),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: OutlinedButton.icon(
+                      key: const Key('game_info_open_rules_btn'),
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        minimumSize: const Size(0, 32),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () {
+                        appHapticSelection();
+                        openGameRulesGuideScreen(
+                          context,
+                          controller: controller,
+                        );
+                      },
+                      icon: const Icon(Icons.menu_book_outlined, size: 16),
+                      label: const Text('Rules & Strategy Guide'),
+                    ),
                   ),
                   const SizedBox(height: 8),
                   Row(

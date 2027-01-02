@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/game_models.dart';
+import '../models/geo_models.dart';
 import '../models/question_models.dart';
 import '../services/background_lobby_service.dart';
 import '../state/game_controller.dart';
@@ -250,6 +251,37 @@ class MapVisualSettingsSection extends StatelessWidget {
           value: game.showRailsOnMap,
           onChanged: controller.setShowRailsOnMap,
         ),
+        SwitchListTile.adaptive(
+          key: const Key('settings_gps_trail_switch'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('My GPS Trail (Local)'),
+          subtitle: Text(
+            game.gpsTrail.isNotEmpty
+                ? '${GeoMath.formatMeters(game.gpsTrailDistanceMeters)} • ${game.gpsTrail.length} pts (device only)'
+                : 'Draws your local travel path (never shared)',
+          ),
+          value: controller.showGpsTrail,
+          onChanged: controller.setShowGpsTrail,
+        ),
+        if (game.gpsTrail.isNotEmpty)
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              key: const Key('settings_clear_gps_trail_btn'),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                minimumSize: const Size(0, 30),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: () {
+                appHapticLight();
+                controller.clearGpsTrail();
+              },
+              icon: const Icon(Icons.delete_outline, size: 16),
+              label: const Text('Clear Trail'),
+            ),
+          ),
       ],
     );
   }

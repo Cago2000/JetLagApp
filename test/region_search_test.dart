@@ -688,88 +688,113 @@ void main() {
     });
 
     test(
-        'Larger region (Ruhrgebiet) loads constituent cities, enables City Matching, and formats pin info as [City]-[District]',
+        'parseNominatimResponse accepts only cities/towns/municipalities and filters out regions, states, counties, and countries',
+        () {
+      final raw = [
+        {
+          'osm_type': 'relation',
+          'osm_id': 8888,
+          'name': 'Ruhrgebiet',
+          'display_name': 'Ruhrgebiet, Nordrhein-Westfalen, Deutschland',
+          'addresstype': 'region',
+          'lat': '51.45',
+          'lon': '7.10',
+          'boundingbox': ['51.30', '51.70', '6.60', '7.60'],
+        },
+        {
+          'osm_type': 'relation',
+          'osm_id': 62761,
+          'name': 'Nordrhein-Westfalen',
+          'display_name': 'Nordrhein-Westfalen, Deutschland',
+          'addresstype': 'state',
+          'lat': '51.43',
+          'lon': '7.66',
+          'boundingbox': ['50.32', '52.53', '5.86', '9.46'],
+        },
+        {
+          'osm_type': 'relation',
+          'osm_id': 62770,
+          'name': 'Kreis Recklinghausen',
+          'display_name': 'Kreis Recklinghausen, Nordrhein-Westfalen, Deutschland',
+          'addresstype': 'county',
+          'lat': '51.62',
+          'lon': '7.15',
+          'boundingbox': ['51.54', '51.75', '6.90', '7.40'],
+        },
+        {
+          'osm_type': 'relation',
+          'osm_id': 51477,
+          'name': 'Deutschland',
+          'display_name': 'Deutschland',
+          'addresstype': 'country',
+          'lat': '51.16',
+          'lon': '10.45',
+          'boundingbox': ['47.27', '55.09', '5.86', '15.04'],
+        },
+        {
+          'osm_type': 'relation',
+          'osm_id': 62713,
+          'name': 'Essen',
+          'display_name': 'Essen, North Rhine-Westphalia, Germany',
+          'addresstype': 'city',
+          'address': {
+            'city': 'Essen',
+            'state': 'North Rhine-Westphalia',
+            'country': 'Germany',
+          },
+          'lat': '51.4556',
+          'lon': '7.0116',
+          'boundingbox': ['51.38', '51.52', '6.90', '7.12'],
+        },
+        {
+          'osm_type': 'relation',
+          'osm_id': 62456,
+          'name': 'Mülheim an der Ruhr',
+          'display_name': 'Mülheim an der Ruhr, Nordrhein-Westfalen, Deutschland',
+          'addresstype': 'city',
+          'lat': '51.4275',
+          'lon': '6.8825',
+          'boundingbox': ['51.38', '51.48', '6.80', '6.94'],
+        },
+        {
+          'osm_type': 'relation',
+          'osm_id': 62599,
+          'name': 'Witten',
+          'display_name': 'Witten, Ennepe-Ruhr-Kreis, Nordrhein-Westfalen, Deutschland',
+          'addresstype': 'town',
+          'lat': '51.44',
+          'lon': '7.33',
+          'boundingbox': ['51.40', '51.48', '7.28', '7.38'],
+        },
+      ];
+
+      final places = RegionSearchService.parseNominatimResponse(raw);
+      expect(
+        places.map((p) => p.name).toList(),
+        ['Essen', 'Mülheim an der Ruhr', 'Witten'],
+      );
+      // Structured address preferred when present
+      expect(places[0].country, 'Germany');
+      expect(places[0].state, 'North Rhine-Westphalia');
+      // Falls back to display_name parsing when address object is absent
+      expect(places[1].country, 'Deutschland');
+      expect(places[1].state, 'Nordrhein-Westfalen');
+      expect(places[2].country, 'Deutschland');
+      expect(places[2].state, 'Nordrhein-Westfalen');
+    });
+
+    test(
+        'Multiple selected cities (Mülheim, Essen, Duisburg) render all cities with distinct colors, enable City Matching, format pin info as [City]-[District], and cluster wide Overpass district queries',
         () async {
       SharedPreferences.setMockInitialValues({});
+      final recordedQueries = <String>[];
       final client = MockClient((request) async {
-        if (request.url.host.contains('nominatim') &&
-            request.url.path.contains('/search')) {
-          return http.Response.bytes(
-            utf8.encode(
-              jsonEncode([
-                {
-                  'osm_type': 'relation',
-                  'osm_id': 8888,
-                  'name': 'Ruhrgebiet',
-                  'display_name': 'Ruhrgebiet, Nordrhein-Westfalen, Deutschland',
-                  'addresstype': 'region',
-                  'lat': '51.45',
-                  'lon': '7.10',
-                  'geojson': {
-                    'type': 'Polygon',
-                    'coordinates': [
-                      [
-                        [6.90, 51.35],
-                        [7.30, 51.35],
-                        [7.30, 51.55],
-                        [6.90, 51.55],
-                        [6.90, 51.35],
-                      ],
-                    ],
-                  },
-                },
-              ]),
-            ),
-            200,
-            headers: {'content-type': 'application/json; charset=utf-8'},
-          );
-        }
+        final data = request.bodyFields['data'] ?? '';
+        recordedQueries.add(data);
         return http.Response.bytes(
           utf8.encode(
             jsonEncode({
               'elements': [
-                {
-                  'type': 'relation',
-                  'id': 62713,
-                  'tags': {
-                    'name': 'Essen',
-                    'boundary': 'administrative',
-                    'admin_level': '8',
-                  },
-                  'members': [
-                    {
-                      'role': 'outer',
-                      'geometry': [
-                        {'lat': 51.40, 'lon': 6.95},
-                        {'lat': 51.40, 'lon': 7.08},
-                        {'lat': 51.50, 'lon': 7.08},
-                        {'lat': 51.50, 'lon': 6.95},
-                        {'lat': 51.40, 'lon': 6.95},
-                      ],
-                    },
-                  ],
-                },
-                {
-                  'type': 'relation',
-                  'id': 62644,
-                  'tags': {
-                    'name': 'Bochum',
-                    'boundary': 'administrative',
-                    'admin_level': '8',
-                  },
-                  'members': [
-                    {
-                      'role': 'outer',
-                      'geometry': [
-                        {'lat': 51.40, 'lon': 7.12},
-                        {'lat': 51.40, 'lon': 7.26},
-                        {'lat': 51.50, 'lon': 7.26},
-                        {'lat': 51.50, 'lon': 7.12},
-                        {'lat': 51.40, 'lon': 7.12},
-                      ],
-                    },
-                  ],
-                },
                 {
                   'type': 'relation',
                   'id': 9101,
@@ -791,6 +816,48 @@ void main() {
                     },
                   ],
                 },
+                {
+                  'type': 'relation',
+                  'id': 9102,
+                  'tags': {
+                    'name': 'Broich',
+                    'boundary': 'administrative',
+                    'admin_level': '10',
+                  },
+                  'members': [
+                    {
+                      'role': 'outer',
+                      'geometry': [
+                        {'lat': 51.41, 'lon': 6.84},
+                        {'lat': 51.41, 'lon': 6.88},
+                        {'lat': 51.44, 'lon': 6.88},
+                        {'lat': 51.44, 'lon': 6.84},
+                        {'lat': 51.41, 'lon': 6.84},
+                      ],
+                    },
+                  ],
+                },
+                {
+                  'type': 'relation',
+                  'id': 9103,
+                  'tags': {
+                    'name': 'Neudorf',
+                    'boundary': 'administrative',
+                    'admin_level': '10',
+                  },
+                  'members': [
+                    {
+                      'role': 'outer',
+                      'geometry': [
+                        {'lat': 51.41, 'lon': 6.72},
+                        {'lat': 51.41, 'lon': 6.77},
+                        {'lat': 51.44, 'lon': 6.77},
+                        {'lat': 51.44, 'lon': 6.72},
+                        {'lat': 51.41, 'lon': 6.72},
+                      ],
+                    },
+                  ],
+                },
               ],
             }),
           ),
@@ -805,296 +872,149 @@ void main() {
       );
       await controller.initialize();
 
-      final searchRes = await controller.searchRegions('Ruhrgebiet');
-      expect(searchRes.isSuccess, isTrue);
-      expect(searchRes.places.single.placeType, 'region');
+      const duisburg = RegionPlace(
+        id: 'rel_duisburg',
+        name: 'Duisburg',
+        displayName: 'Duisburg, Nordrhein-Westfalen, Deutschland',
+        placeType: 'city',
+        center: GeoPoint(51.43, 6.75),
+        boundaryPolygon: [
+          GeoPoint(51.38, 6.65),
+          GeoPoint(51.38, 6.80),
+          GeoPoint(51.48, 6.80),
+          GeoPoint(51.48, 6.65),
+        ],
+        hasExactPolygon: true,
+      );
+      const mulheim = RegionPlace(
+        id: 'rel_mulheim',
+        name: 'Mülheim an der Ruhr',
+        displayName: 'Mülheim an der Ruhr, Nordrhein-Westfalen, Deutschland',
+        placeType: 'city',
+        center: GeoPoint(51.43, 6.88),
+        boundaryPolygon: [
+          GeoPoint(51.38, 6.81),
+          GeoPoint(51.38, 6.94),
+          GeoPoint(51.48, 6.94),
+          GeoPoint(51.48, 6.81),
+        ],
+        hasExactPolygon: true,
+      );
+      const essen = RegionPlace(
+        id: 'rel_essen',
+        name: 'Essen',
+        displayName: 'Essen, Nordrhein-Westfalen, Deutschland',
+        placeType: 'city',
+        center: GeoPoint(51.45, 7.04),
+        boundaryPolygon: [
+          GeoPoint(51.38, 6.95),
+          GeoPoint(51.38, 7.15),
+          GeoPoint(51.50, 7.15),
+          GeoPoint(51.50, 6.95),
+        ],
+        hasExactPolygon: true,
+      );
 
-      await controller.applyRegionPlace(searchRes.places.single);
-      expect(controller.activeGame.selectedRegions.single.isCityPlace, isFalse);
-
-      // Before loading Overpass cities, Ruhrgebiet must NOT appear as city in pin info
-      const frohnhausenPt = GeoPoint(51.445, 6.99);
-      expect(controller.localLocationInfo(frohnhausenPt).city, isNull);
+      // Single city: City Matching stays hidden/unavailable
+      await controller.applyRegionPlace(duisburg);
+      expect(controller.activeGame.isSingleCityRegion, isTrue);
+      expect(controller.activeGame.supportsCityMatchingQuestion, isFalse);
       expect(controller.activeGame.hasCityMatchingData, isFalse);
 
-      // Loading districts fetches both districts and constituent cities
-      await controller.fetchDistrictsInRegion();
-      expect(controller.activeGame.districts.map((d) => d.name), ['Frohnhausen']);
-      expect(
-        controller.activeGame.cities.map((c) => c.name).toSet(),
-        {'Essen', 'Bochum'},
-      );
+      // Add Mülheim and Essen -> all 3 cities appear on map and City Matching is ready immediately
+      await controller.applyRegionPlace(mulheim);
+      await controller.applyRegionPlace(essen);
+      expect(controller.activeGame.isSingleCityRegion, isFalse);
+      expect(controller.activeGame.supportsCityMatchingQuestion, isTrue);
       expect(controller.activeGame.hasCityMatchingData, isTrue);
 
-      // Ruhrgebiet expands into its constituent city polygons and divides cities by color
       final effectiveCities = controller.activeGame.effectiveCityRegions;
-      expect(effectiveCities.map((c) => c.name).toSet(), {'Essen', 'Bochum'});
-      expect(controller.activeGame.effectiveRegionPolygons.length, 2);
-      expect(buildMultiCityBorderPolylines(effectiveCities).length, 2);
-      expect(buildMultiCityFillPolygons(effectiveCities).length, 2);
-      const bochumPt = GeoPoint(51.48, 7.22);
-      final essenColor = cityColorForPoint(frohnhausenPt, effectiveCities);
-      final bochumColor = cityColorForPoint(bochumPt, effectiveCities);
-      expect(essenColor, isNotNull);
-      expect(bochumColor, isNotNull);
-      expect(essenColor, isNot(equals(bochumColor)));
-
-      final info = controller.localLocationInfo(frohnhausenPt);
-      expect(info.city, 'Essen');
-      expect(info.district, 'Frohnhausen');
-      expect(info.placeLabel, 'Essen-Frohnhausen');
-
-      controller.dispose();
-    });
-
-    test(
-        'Large region (Ruhrgebiet bbox > 0.45 deg) loads cities first then fetches districts for those cities per-city',
-        () async {
-      var callIndex = 0;
-      final recordedQueries = <String>[];
-      final client = MockClient((request) async {
-        callIndex++;
-        final data = request.bodyFields['data'] ?? '';
-        recordedQueries.add(data);
-        if (callIndex == 1) {
-          // Stage 1: Constituent cities in Ruhrgebiet (Essen admin_level=6+place=city, Witten admin_level=8, outside neighbor)
-          return http.Response.bytes(
-            utf8.encode(
-              jsonEncode({
-                'elements': [
-                  {
-                    'type': 'relation',
-                    'id': 62713,
-                    'tags': {
-                      'name': 'Essen',
-                      'boundary': 'administrative',
-                      'admin_level': '6',
-                      'place': 'city',
-                    },
-                    'members': [
-                      {
-                        'role': 'outer',
-                        'geometry': [
-                          {'lat': 51.40, 'lon': 6.95},
-                          {'lat': 51.40, 'lon': 7.08},
-                          {'lat': 51.50, 'lon': 7.08},
-                          {'lat': 51.50, 'lon': 6.95},
-                          {'lat': 51.40, 'lon': 6.95},
-                        ],
-                      },
-                    ],
-                  },
-                  {
-                    'type': 'relation',
-                    'id': 62599,
-                    'tags': {
-                      'name': 'Witten',
-                      'boundary': 'administrative',
-                      'admin_level': '8',
-                    },
-                    'members': [
-                      {
-                        'role': 'outer',
-                        'geometry': [
-                          {'lat': 51.40, 'lon': 7.18},
-                          {'lat': 51.40, 'lon': 7.34},
-                          {'lat': 51.48, 'lon': 7.34},
-                          {'lat': 51.48, 'lon': 7.18},
-                          {'lat': 51.40, 'lon': 7.18},
-                        ],
-                      },
-                    ],
-                  },
-                  {
-                    'type': 'relation',
-                    'id': 62539,
-                    'tags': {
-                      'name': 'NeighborOutside',
-                      'boundary': 'administrative',
-                      'admin_level': '6',
-                      'place': 'city',
-                    },
-                    'members': [
-                      {
-                        'role': 'outer',
-                        'geometry': [
-                          {'lat': 51.20, 'lon': 6.30},
-                          {'lat': 51.20, 'lon': 6.35},
-                          {'lat': 51.24, 'lon': 6.35},
-                          {'lat': 51.24, 'lon': 6.30},
-                          {'lat': 51.20, 'lon': 6.30},
-                        ],
-                      },
-                    ],
-                  },
-                ],
-              }),
-            ),
-            200,
-            headers: {'content-type': 'application/json; charset=utf-8'},
-          );
-        }
-        // Stage 2: Districts inside the loaded city cluster(s)
-        return http.Response.bytes(
-          utf8.encode(
-            jsonEncode({
-              'elements': [
-                {
-                  'type': 'relation',
-                  'id': 1001,
-                  'tags': {
-                    'name': 'Frohnhausen',
-                    'boundary': 'administrative',
-                    'admin_level': '10',
-                  },
-                  'members': [
-                    {
-                      'role': 'outer',
-                      'geometry': [
-                        {'lat': 51.43, 'lon': 6.97},
-                        {'lat': 51.43, 'lon': 7.00},
-                        {'lat': 51.46, 'lon': 7.00},
-                        {'lat': 51.46, 'lon': 6.97},
-                        {'lat': 51.43, 'lon': 6.97},
-                      ],
-                    },
-                  ],
-                },
-                {
-                  'type': 'relation',
-                  'id': 1002,
-                  'tags': {
-                    'name': 'Mitte',
-                    'boundary': 'administrative',
-                    'admin_level': '10',
-                  },
-                  'members': [
-                    {
-                      'role': 'outer',
-                      'geometry': [
-                        {'lat': 51.44, 'lon': 7.01},
-                        {'lat': 51.44, 'lon': 7.04},
-                        {'lat': 51.47, 'lon': 7.04},
-                        {'lat': 51.47, 'lon': 7.01},
-                        {'lat': 51.44, 'lon': 7.01},
-                      ],
-                    },
-                  ],
-                },
-                {
-                  'type': 'relation',
-                  'id': 1003,
-                  'tags': {
-                    'name': 'Stadtbezirk I (Essen L9)',
-                    'boundary': 'administrative',
-                    'admin_level': '9',
-                  },
-                  'members': [
-                    {
-                      'role': 'outer',
-                      'geometry': [
-                        {'lat': 51.44, 'lon': 7.00},
-                        {'lat': 51.44, 'lon': 7.05},
-                        {'lat': 51.47, 'lon': 7.05},
-                        {'lat': 51.47, 'lon': 7.00},
-                        {'lat': 51.44, 'lon': 7.00},
-                      ],
-                    },
-                  ],
-                },
-                {
-                  'type': 'relation',
-                  'id': 2001,
-                  'tags': {
-                    'name': 'Mitte',
-                    'boundary': 'administrative',
-                    'admin_level': '9',
-                  },
-                  'members': [
-                    {
-                      'role': 'outer',
-                      'geometry': [
-                        {'lat': 51.43, 'lon': 7.22},
-                        {'lat': 51.43, 'lon': 7.28},
-                        {'lat': 51.46, 'lon': 7.28},
-                        {'lat': 51.46, 'lon': 7.22},
-                        {'lat': 51.43, 'lon': 7.22},
-                      ],
-                    },
-                  ],
-                },
-                {
-                  'type': 'relation',
-                  'id': 2002,
-                  'tags': {
-                    'name': 'Heven',
-                    'place': 'suburb',
-                  },
-                  'members': [
-                    {
-                      'role': 'outer',
-                      'geometry': [
-                        {'lat': 51.42, 'lon': 7.20},
-                        {'lat': 51.42, 'lon': 7.25},
-                        {'lat': 51.45, 'lon': 7.25},
-                        {'lat': 51.45, 'lon': 7.20},
-                        {'lat': 51.42, 'lon': 7.20},
-                      ],
-                    },
-                  ],
-                },
-              ],
-            }),
-          ),
-          200,
-          headers: {'content-type': 'application/json; charset=utf-8'},
-        );
-      });
-
-      final service = RegionSearchService(client: client);
-      final ruhrPoly = [
-        const GeoPoint(51.30, 6.60),
-        const GeoPoint(51.30, 7.60),
-        const GeoPoint(51.70, 7.60),
-        const GeoPoint(51.70, 6.60),
-      ];
-      final statuses = <String>[];
-      final result = await service.fetchDistrictsAndCitiesInRegions(
-        [ruhrPoly],
-        onProgress: statuses.add,
-      );
-
-      expect(callIndex, greaterThanOrEqualTo(2));
-      expect(recordedQueries.first, contains('"place"="city"'));
-      expect(recordedQueries.first, isNot(contains('"admin_level"="10"')));
-      expect(recordedQueries[1], contains('"admin_level"="10"'));
-      expect(statuses, contains('Loading cities in region...'));
-
-      expect(result.cities.map((c) => c.name).toSet(), {'Essen', 'Witten'});
       expect(
-        result.districts.map((d) => d.name).toList(),
-        ['Frohnhausen', 'Heven', 'Mitte', 'Mitte'],
+        effectiveCities.map((c) => c.name).toSet(),
+        {'Duisburg', 'Mülheim an der Ruhr', 'Essen'},
+      );
+      expect(controller.activeGame.effectiveRegionPolygons.length, 3);
+      expect(buildMultiCityBorderPolylines(effectiveCities).length, 3);
+      expect(buildMultiCityFillPolygons(effectiveCities).length, 3);
+
+      const duisburgPt = GeoPoint(51.425, 6.74);
+      const mulheimPt = GeoPoint(51.425, 6.86);
+      const essenPt = GeoPoint(51.445, 6.99);
+      expect(
+        MapGeometryEngine.isPointInValidRegion(duisburgPt, controller.analysis),
+        isTrue,
+      );
+      expect(
+        MapGeometryEngine.isPointInValidRegion(mulheimPt, controller.analysis),
+        isTrue,
+      );
+      expect(
+        MapGeometryEngine.isPointInValidRegion(essenPt, controller.analysis),
+        isTrue,
       );
 
-      // GameController.loadSelectedRegionData keeps button status on a single Districts step (x/y)
-      SharedPreferences.setMockInitialValues({});
-      callIndex = 0;
-      final controller = GameController(
-        locationService: _FakeLocationService(),
-        regionSearchService: RegionSearchService(client: client),
+      final dColor = cityColorForPoint(duisburgPt, effectiveCities);
+      final mColor = cityColorForPoint(mulheimPt, effectiveCities);
+      final eColor = cityColorForPoint(essenPt, effectiveCities);
+      expect(dColor, isNotNull);
+      expect(mColor, isNotNull);
+      expect(eColor, isNotNull);
+      expect(dColor, isNot(equals(mColor)));
+      expect(mColor, isNot(equals(eColor)));
+
+      // Fetching districts queries ONLY districts (no admin_level=6/8 city query)
+      // and clusters wide multi-city bboxes (> 0.45 deg lng span)
+      await controller.fetchDistrictsInRegion();
+      expect(recordedQueries, isNotEmpty);
+      for (final q in recordedQueries) {
+        expect(q, contains('"admin_level"="10"'));
+        expect(q, isNot(contains('"admin_level"="6"')));
+        expect(q, isNot(contains('"admin_level"="8"')));
+      }
+      expect(
+        controller.activeGame.districts.map((d) => d.name).toSet(),
+        {'Broich', 'Frohnhausen', 'Neudorf'},
       );
-      await controller.initialize();
-      await controller.setGameAreaPoints(ruhrPoly);
-      final recordedStatuses = <String>[];
-      controller.addListener(() {
-        final s = controller.regionDataLoadStatus;
-        if (s != null &&
-            (recordedStatuses.isEmpty || recordedStatuses.last != s)) {
-          recordedStatuses.add(s);
-        }
-      });
-      await controller.loadSelectedRegionData(includeDistricts: true);
-      expect(recordedStatuses, ['Loading Districts (1/1)...']);
+
+      final essenInfo = controller.localLocationInfo(essenPt);
+      expect(essenInfo.city, 'Essen');
+      expect(essenInfo.district, 'Frohnhausen');
+      expect(essenInfo.placeLabel, 'Essen-Frohnhausen');
+
+      final mulheimInfo = controller.localLocationInfo(mulheimPt);
+      expect(mulheimInfo.city, 'Mülheim an der Ruhr');
+      expect(mulheimInfo.district, 'Broich');
+      expect(mulheimInfo.placeLabel, 'Mülheim an der Ruhr-Broich');
+
+      // Each city is cached individually, so re-selecting all 3 reloads offline with 0 network calls
+      expect(
+        controller.cachedRegions.map((c) => c.name).toSet(),
+        {'Duisburg', 'Mülheim an der Ruhr', 'Essen'},
+      );
+      final callsBeforeReload = recordedQueries.length;
+      await controller.clearGameArea();
+      await controller.applyRegionPlace(duisburg);
+      await controller.applyRegionPlace(mulheim);
+      await controller.applyRegionPlace(essen);
+      final loadRes = await controller.loadSelectedRegionData(
+        includeDistricts: true,
+      );
+      expect(recordedQueries.length, callsBeforeReload);
+      expect(loadRes.districtsFetched, 3);
+      expect(controller.activeGame.effectiveRegionPolygons.length, 3);
+      expect(
+        MapGeometryEngine.isPointInValidRegion(duisburgPt, controller.analysis),
+        isTrue,
+      );
+      expect(
+        MapGeometryEngine.isPointInValidRegion(mulheimPt, controller.analysis),
+        isTrue,
+      );
+      expect(
+        MapGeometryEngine.isPointInValidRegion(essenPt, controller.analysis),
+        isTrue,
+      );
+
       controller.dispose();
     });
 
@@ -1471,210 +1391,5 @@ void main() {
       }
     });
 
-    test(
-        'parseOverpassCities loads admin_level=6 Kreisfreie Städte without place tag, suppresses parent Kreise, picks largest outer ring over exclave, and re-fetching queries full selected region',
-        () async {
-      final ruhrPoly = [
-        const GeoPoint(51.35, 6.65),
-        const GeoPoint(51.35, 7.65),
-        const GeoPoint(51.75, 7.65),
-        const GeoPoint(51.75, 6.65),
-      ];
-
-      final overpassPayload = {
-        'elements': [
-          // Kreisfreie Stadt WITHOUT place=city tag (like Dortmund / Duisburg)
-          // AND with a tiny exclave listed BEFORE its main city ring
-          {
-            'type': 'relation',
-            'id': 1829065,
-            'tags': {
-              'name': 'Dortmund',
-              'boundary': 'administrative',
-              'admin_level': '6',
-            },
-            'members': [
-              {
-                'role': 'outer',
-                'geometry': [
-                  {'lat': 51.400, 'lon': 7.400},
-                  {'lat': 51.400, 'lon': 7.402},
-                  {'lat': 51.402, 'lon': 7.402},
-                  {'lat': 51.402, 'lon': 7.400},
-                  {'lat': 51.400, 'lon': 7.400},
-                ],
-              },
-              {
-                'role': 'outer',
-                'geometry': [
-                  {'lat': 51.44, 'lon': 7.36},
-                  {'lat': 51.44, 'lon': 7.58},
-                  {'lat': 51.58, 'lon': 7.58},
-                  {'lat': 51.58, 'lon': 7.36},
-                  {'lat': 51.44, 'lon': 7.36},
-                ],
-              },
-            ],
-          },
-          // Kreisfreie Stadt WITH place=city tag (like Essen)
-          {
-            'type': 'relation',
-            'id': 62713,
-            'tags': {
-              'name': 'Essen',
-              'boundary': 'administrative',
-              'admin_level': '6',
-              'place': 'city',
-            },
-            'members': [
-              {
-                'role': 'outer',
-                'geometry': [
-                  {'lat': 51.38, 'lon': 6.90},
-                  {'lat': 51.38, 'lon': 7.12},
-                  {'lat': 51.52, 'lon': 7.12},
-                  {'lat': 51.52, 'lon': 6.90},
-                  {'lat': 51.38, 'lon': 6.90},
-                ],
-              },
-            ],
-          },
-          // Parent county (Kreis Recklinghausen): admin_level=6 containing admin_level=8 towns -> must be suppressed
-          {
-            'type': 'relation',
-            'id': 62770,
-            'tags': {
-              'name': 'Kreis Recklinghausen',
-              'boundary': 'administrative',
-              'admin_level': '6',
-            },
-            'members': [
-              {
-                'role': 'outer',
-                'geometry': [
-                  {'lat': 51.54, 'lon': 6.95},
-                  {'lat': 51.54, 'lon': 7.35},
-                  {'lat': 51.72, 'lon': 7.35},
-                  {'lat': 51.72, 'lon': 6.95},
-                  {'lat': 51.54, 'lon': 6.95},
-                ],
-              },
-            ],
-          },
-          // Constituent admin_level=8 towns inside Kreis Recklinghausen
-          {
-            'type': 'relation',
-            'id': 56665,
-            'tags': {
-              'name': 'Recklinghausen',
-              'boundary': 'administrative',
-              'admin_level': '8',
-            },
-            'members': [
-              {
-                'role': 'outer',
-                'geometry': [
-                  {'lat': 51.55, 'lon': 7.14},
-                  {'lat': 51.55, 'lon': 7.26},
-                  {'lat': 51.64, 'lon': 7.26},
-                  {'lat': 51.64, 'lon': 7.14},
-                  {'lat': 51.55, 'lon': 7.14},
-                ],
-              },
-            ],
-          },
-          {
-            'type': 'relation',
-            'id': 63460,
-            'tags': {
-              'name': 'Marl',
-              'boundary': 'administrative',
-              'admin_level': '8',
-            },
-            'members': [
-              {
-                'role': 'outer',
-                'geometry': [
-                  {'lat': 51.62, 'lon': 7.00},
-                  {'lat': 51.62, 'lon': 7.14},
-                  {'lat': 51.70, 'lon': 7.14},
-                  {'lat': 51.70, 'lon': 7.00},
-                  {'lat': 51.62, 'lon': 7.00},
-                ],
-              },
-            ],
-          },
-        ],
-      };
-
-      final parsed = RegionSearchService.parseOverpassCities(
-        overpassPayload,
-        [ruhrPoly],
-      );
-      expect(
-        parsed.map((c) => c.name).toList(),
-        ['Dortmund', 'Essen', 'Marl', 'Recklinghausen'],
-      );
-      // Dortmund must have picked the main city ring (~0.14 x 0.22 deg), not the tiny exclave
-      final dortmund = parsed.firstWhere((c) => c.name == 'Dortmund');
-      final bb = MapGeometryEngine.boundingBox(dortmund.points)!;
-      expect(bb.maxLat - bb.minLat, greaterThan(0.10));
-      expect(bb.maxLng - bb.minLng, greaterThan(0.18));
-
-      // Verify fetchDistrictsInRegion re-queries against the original Ruhrgebiet
-      // selectedRegion even if an older partial cities list (missing Dortmund) was loaded.
-      final recordedQueries = <String>[];
-      final client = MockClient((request) async {
-        final q = request.bodyFields['data'] ?? '';
-        recordedQueries.add(q);
-        return http.Response.bytes(
-          utf8.encode(jsonEncode(overpassPayload)),
-          200,
-          headers: {'content-type': 'application/json; charset=utf-8'},
-        );
-      });
-
-      final controller = GameController(
-        locationService: _FakeLocationService(),
-        regionSearchService: RegionSearchService(client: client),
-      );
-      await controller.initialize();
-      await controller.applyRegionPlace(
-        RegionPlace(
-          id: 'rel_ruhr',
-          name: 'Ruhrgebiet',
-          displayName: 'Ruhrgebiet',
-          placeType: 'region',
-          center: const GeoPoint(51.55, 7.15),
-          boundaryPolygon: ruhrPoly,
-          hasExactPolygon: true,
-        ),
-      );
-      // Seed an incomplete cached cities subset (only Essen + Marl, missing Dortmund)
-      await controller.setStationsAndDistrictsForTest(
-        cities: parsed.where((c) => c.name == 'Essen' || c.name == 'Marl').toList(),
-      );
-      expect(
-        controller.activeGame.effectiveCityRegions.map((c) => c.name).toSet(),
-        {'Essen', 'Marl'},
-      );
-
-      // Re-fetching districts must rediscover Dortmund & Recklinghausen via full Ruhrgebiet polygon
-      await controller.fetchDistrictsInRegion();
-      expect(recordedQueries.first, contains('"admin_level"="6"'));
-      expect(
-        controller.activeGame.cities.map((c) => c.name).toSet(),
-        {'Dortmund', 'Essen', 'Marl', 'Recklinghausen'},
-      );
-      // Dortmund center must now be inside the valid region (not eliminated from the start)
-      expect(
-        MapGeometryEngine.isPointInValidRegion(
-          const GeoPoint(51.51, 7.47),
-          controller.analysis,
-        ),
-        isTrue,
-      );
-      controller.dispose();
-    });
   });
 }

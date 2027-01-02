@@ -3,6 +3,9 @@ enum MapTerrainLayer {
   /// Plain OpenStreetMap tiles (default).
   standard('Standard'),
 
+  /// High-resolution Esri World Imagery satellite tiles.
+  satellite('Satellite'),
+
   /// Clean street-free map showing only district borders on a neutral canvas.
   simple('Simple'),
 
